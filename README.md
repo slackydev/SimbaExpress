@@ -20,9 +20,10 @@ for var group in tpa.Cluster(5).SortBySize(True) do
   windows, mouse and keyboard. All of it is in `library/simba`, and can be read there.
 - **Editor**: errors while you type, completion, hints, go to declaration, search in all files. The
   explorer lists every file a script uses, and shows a function as a whole in the language it was
-  written in.
+  written in. A double click opens the source.
 - **Target**: hold the Target button and drag it over a window. A frame shows what will be picked.
 - **Colours**: auto colour aid (ACA), F7. Click on colours and it finds the space, the multipliers and the tolerance.
+  The wheel zooms, a drag moves the picture, and a drag with Shift takes all colours of an area.
 
 | | |
 |---|---|

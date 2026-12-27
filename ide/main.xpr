@@ -77,7 +77,7 @@ type
     var dock: TDock
     var log: TLog
     var tree: TFileTree
-    var names: TTree                 // of the library and the script
+    var names: TNameTree               // of the library and the script
     var definition: TEditor          // the whole of the one that is picked
     var defined: TText               // where it is
     var shown: TSymbol
@@ -121,9 +121,14 @@ type
       if not FolderExists(folder) then folder := JoinPath(self.home, 'scripts')
       if not FolderExists(folder) then folder := HomeFolder()
       self.tree  := FileTree(folder, SCRIPTS).OnOpen(addr(self.Open))
-      self.names := Tree([])
+      self.tree.MenuFrom(lambda(): array of TCommand
+        var n := self.tree.Node
+        if (n = nil) or n.HasKids then return []
+        return [self.OpenCommand(n.Data, 'Open'), CopyCommand('Copy the path', n.Data)])
+      self.names := new TNameTree([])
       self.names.OnPick(addr(self.Describe_))
       self.names.OnOpen(addr(self.GoToName))
+      self.names.MenuFrom(addr(self.NameMenu))
       self.definition := Editor('').Gutter('numbers')
       self.definition.ReadOnly := True
       self.definition.NumberOf(lambda(line: Int): String
@@ -352,8 +357,8 @@ type
     func RecentMenu(): array of TCommand
       for var path in self.settings.List_('recent') do
         Result.Append(self.OpenCommand(path))
-    func OpenCommand(path: String): TCommand
-      return Command(path, '', lambda()
+    func OpenCommand(path: String; title: String = ''): TCommand
+      return Command(if(title = '') path else title, '', lambda()
         self.Open(path))
 
     // A script runs in its own folder, where a relative path means something else
@@ -621,11 +626,13 @@ type
 
     // The tree of names: the script first, then the library by its files and types
     func FillNames(filter: String)
+      var again := (filter = '') and (self.asked = '')
       self.asked := filter
       var small := Lowercase(filter)
       var roots: array of TNode
       for var source in self.index.Sources() do
         var root := Node(if(source = self.index.Script) 'This script' else NameOfFile(source.Path), 'file')
+        root.Data := source.Path
         var types := new TNodeTable()
         for var s in source.Symbols do
           if s.Kind = ESymbolKind.Kind then types.Put(s.Low, new TNameNode(s))
@@ -642,6 +649,7 @@ type
         if root.HasKids or ((small = '') and (source in self.index.Included)) then
           if small != '' then root.IsOpen := True
           roots.Append(root)
+      if again then KeepOpen(self.names.Nodes, roots)
       self.names.Nodes := roots
 
     // As it is written where it is declared, or in the language itself
@@ -671,8 +679,24 @@ type
       if s.Path = self.index.Script.Path then self.Current().GoTo_(s.Line)
       else self.OpenAt(s.Path, s.Line, 0, 0)
 
+    // A name where it is declared, or a file
     func GoToName(n: TNode)
       if n is TNameNode then self.OpenName(TNameNode(n).Symbol)
+      elif n.Data = self.index.Script.Path then self.Current().Focus()
+      elif n.Data != '' then self.Open(n.Data)
+
+    func NameMenu(): array of TCommand
+      var n := self.names.Node
+      if n = nil then return []
+      if (n is TNameNode) or (n.Data != '') then
+        Result.Append(Command(if(n is TNameNode) 'Go to declaration' else 'View source', '', lambda()
+          self.GoToName(n)).Icon('right'))
+      if n is TNameNode then
+        Result.Append(Command('Show all of it', '', lambda()
+          self.Describe_(n)).Icon('eye'))
+        Result.Append(CopyCommand('Copy the name', n.Title))
+      elif n.Data != '' then
+        Result.Append(CopyCommand('Copy the path', n.Data))
 
     func GoToAnyName()
       var all: array of TSymbol
@@ -819,6 +843,30 @@ type
       inherited(s.Name, IconOf(s.Kind))
       self.Symbol := s
 
+  // Files and names. A click anywhere on a row opens or closes it, a double click goes
+  // to its source
+  TNameTree = class(TTree)
+    @override
+    func Input(e: TInputEvent)
+      var i := if((e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) and (e.Clicks = 1)) self.RowAt(e.Pos.y) else -1
+      if i < 0 then
+        inherited(e)
+        return
+      var n := self.FShown[i]
+      var was := n.IsOpen
+      inherited(e)
+      // the arrow has done it already
+      if n.HasKids and (n.IsOpen = was) then self.SetOpen_(n, not was)
+
+    @override
+    func Open(i: Int): Bool
+      if (i >= 0) and (self.FOpenNode != nil) then
+        var n := self.FShown[i]
+        if (n is TNameNode) or (n.Data != '') then
+          self.FOpenNode(n)
+          return True
+      return inherited(i)
+
   // The node of each type, by its name in small letters
   TNodeTable = class
     private var FNames: array of String
@@ -831,6 +879,19 @@ type
         if self.FNames[i] = name then return self.FNodes[i]
       Result := Node(name, 'grid')
       self.Put(name, Result)
+
+// What was open stays open when the names are read again
+func KeepOpen(old, list: array of TNode)
+  for var o in old do
+    if not o.IsOpen then continue
+    for var n in list do
+      if (n.Title = o.Title) and (n.Data = o.Data) then
+        n.IsOpen := True
+        KeepOpen(o.Kids, n.Kids)
+
+func CopyCommand(title, what: String): TCommand
+  return Command(title, '', lambda()
+    Clipboard(what)).Icon('copy')
 
 func IconOf(kind: ESymbolKind): String
   switch kind of
