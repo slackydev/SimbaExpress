@@ -1,0 +1,117 @@
+// What the editor knows of a script: the type before a dot, and what it has
+import 'check.xpr' as *
+import 'ide/index.xpr' as *
+import 'ide/scope.xpr' as *
+import 'system/ui/disk.xpr' as *
+
+var index := new TIndex(__GetCurrentDir())
+
+func Join(lines: array of String): String
+  for var l in lines do Result += l + #10
+
+// The type of what stands at the end of the text
+func Kind(text: String; name: String = 'x.xpr'): String
+  ref index
+  index.Update(__GetCurrentDir() + '/tests/' + name, text)
+  var lines := SplitLines(text)
+  return index.KindOf(LinksOf(BeforeCaret(lines)), ScopeAt(lines, name != 'x.xpr'))
+
+func Expect(text, kind: String; name: String = 'x.xpr')
+  var got := Kind(text, name)
+  Check(got.ToLower() = kind.ToLower(), text + '  is ' + got + ', not ' + kind)
+
+func Has(kind, name: String)
+  ref index
+  for var s in index.Members(kind) do
+    if s.Name = name then return
+  Check(False, kind + ' has ' + name)
+
+const UI := "import 'system/ui.xpr' as *" + #10
+
+// a form: the type of a chain, of a call, and of what comes back from it
+Expect(UI + "var myForm := Window('a', 1, 2)" + #10 + 'myForm', 'TWindow')
+for var name in ['Content', 'Open', 'Close', 'OnClose', 'Title', 'Resize', 'Run', 'Menu', 'ClassName'] do Has('TWindow', name)
+Expect(UI + "var b := Button('a').Css('gap: 1').Icon('save')" + #10 + 'b', 'TButton')
+Expect(UI + "Button('a')" + #10 + '  .Grow()' + #10 + '  ', '')
+Expect(UI + 'var c := (Column([' + #10 + "  Text('a')," + #10 + "  Text('b')" + #10 + ']).Grow()', 'TColumn')
+for var name in ['Css', 'Grow', 'OnClick', 'Icon', 'Caption', 'Repaint', 'Enabled'] do Has('TButton', name)
+
+// the library
+Expect('var img := new TImage(1, 2)' + #10 + 'img', 'TImage')
+Expect('Target', 'TTarget')
+Expect('Target.GetImage().Finder.FindColor(1, 2)', 'TPointArray')
+Expect('Target.FindColor(1, 2)[0]', 'TPoint')
+Expect('var a := Target.FindColor(1, 2)[1..3]' + #10 + 'a', 'TPointArray')
+Expect('var m: TSingleMatrix' + #10 + 'm[1][2]', 'Single')
+Expect('var m: TSingleMatrix' + #10 + 'm[1, 2]', 'Single')
+Expect('Target.FindColor(1, 2).Cluster(2)', 'T2DPointArray')
+Expect('Target.FindColor(1, 2).Cluster(2)[0]', 'TPointArray')
+Expect('Target.FindColor(1, 2).Cluster(2).First()', 'TPointArray')
+Expect('Target.FindColor(1, 2).Pop()', 'TPoint')
+Expect('var p: TPolygon' + #10 + 'p[0]', 'TPoint')
+for var name in ['Bounds', 'Cluster', 'Append', 'Len', 'First', 'Sort'] do Has('TPointArray', name)
+for var name in ['Area', 'Bounds', 'Append'] do Has('TPolygon', name)
+for var name in ['Len', 'ToUpper', 'Before'] do Has('String', name)
+for var name in ['HSL', 'RGB'] do Has('EColorSpace', name)
+
+// loops, conditions and values
+Expect('for var g in Target.FindColor(1, 2).Cluster(3) do' + #10 + '  g', 'TPointArray')
+Expect('for var g in Target.FindColor(1, 2).Cluster(3) do' + #10 + '  for var p in g do' + #10 + '    p', 'TPoint')
+Expect('var s := [for var p in Target.FindColor(1, 2) do p', 'TPoint')
+Expect('var xs := [for var p in Target.FindColor(1, 2) do where (p.X > 1) p.X]' + #10 + 'xs', 'array of Int32')
+Expect("var s := 'a' + 5.ToStr()" + #10 + 's', 'String')
+Expect("'text'", 'String')
+Expect('var n := 5' + #10 + 'n', 'Int')
+Expect('var d := 5.5' + #10 + 'd', 'Double')
+Expect('var d := 2 * 5.5' + #10 + 'd', 'Double')
+Expect('var b := 5 > 3' + #10 + 'b', 'Bool')
+Expect('var l := [Point(1, 2), Point(2, 3)]' + #10 + 'l', 'array of TPoint')
+Expect('var x: TObject' + #10 + '(x as TImage)', 'TImage')
+Expect('var i := if(True) new TImage(1, 1) else new TImage(2, 2)' + #10 + 'i', 'TImage')
+
+// parameters, the own type and what others declared
+const CODE := Join(['type', '  TBot = class', '    var Img: TImage', '    private var FArea: TBox', '    var Last := new TImage(1, 1)',
+  '    func Look(area: TBox; list: TPointArray): TQuad', '      var a := 1'])
+Expect(CODE + '      area', 'TBox')
+Expect(CODE + '      list[0]', 'TPoint')
+Expect(CODE + '      self', 'TBot')
+Expect(CODE + '      self.Img', 'TImage')
+Expect(CODE + '      self.Last', 'TImage')
+Expect(CODE + '      self.FArea', 'TBox')
+Expect(CODE + '      Result', 'TQuad')
+Expect(CODE + #10 + 'var bot := new TBot()' + #10 + 'bot.Look([1, 1, 2, 2], [])', 'TQuad')
+Expect(CODE + #10 + 'var a: TBox' + #10 + 'a', 'TBox')
+Expect('func A(z: TBox)' + #10 + '  pass' + #10 + 'func B(z: TImage)' + #10 + '  z', 'TImage')
+Expect('func A(z: TBox)' + #10 + '  var y: TBox' + #10 + #10 + 'y', '')
+Expect('func T(' + #10 + '    one: TBox;' + #10 + '    two: TImage)' + #10 + '  two', 'TImage')
+Expect(UI + "Button('a').OnClick(lambda(t: TTab)" + #10 + '  t', 'TTab')
+
+// lists of a type
+Expect("import 'system/collections.xpr' as *" + #10 + 'var l := new TList<TImage>()' + #10 + 'l[0]', 'TImage')
+
+// Pascal
+const PAS := Join(['procedure Old(X: TBox);', 'begin', 'end;', '', 'function Find(Area: TBox; Img: TImage): TPointArray;', 'var', '  I, K: Integer;', '  TPA: TPointArray;', 'begin'])
+Expect(PAS + '  Img', 'TImage', 'x.simba')
+Expect(PAS + '  TPA', 'TPointArray', 'x.simba')
+Expect(PAS + '  TPA[0]', 'TPoint', 'x.simba')
+Expect(PAS + '  Result', 'TPointArray', 'x.simba')
+Expect(PAS + 'end;' + #10 + 'var' + #10 + '  Q: TQuad;' + #10 + 'begin' + #10 + '  Q', 'TQuad', 'x.simba')
+Expect(PAS + 'end;' + #10 + 'begin' + #10 + '  Find([1, 2, 3, 4], nil)[0]', 'TPoint', 'x.simba')
+
+// what can be seen from there, and the parameters of a call
+var names := ''
+for var s in index.Locals(ScopeAt(SplitLines(CODE + '      '), False)) do names += s.Text + '|'
+Check(names = 'Result: TQuad|self: TBot|a: Int|area: TBox|list: TPointArray|', 'Locals: ' + names)
+var params := ParamsIn("func A(ref a, b: array of TPoint; c: String = ';')")
+Check((params.Len() = 3) and (params[1].Kind = 'array of TPoint') and (params[2].Name = 'c'), 'ParamsIn')
+Check(index.Calls(index.Find('TImage', '')).Len() > 1, 'new TImage( has its constructors')
+
+// the whole user interface is read in a blink
+var watch := MarkTime()
+index := new TIndex(__GetCurrentDir())
+Kind(UI + 'Window')
+Check(MarkTime() - watch < 5000, 'reading all of it is quick')
+watch := MarkTime()
+Kind(UI + "var w := Window('a', 1, 1)" + #10 + 'w')
+Check(MarkTime() - watch < 500, 'and what it knows already at once')
+Done()

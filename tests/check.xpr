@@ -2,6 +2,7 @@
 unit Check
 
 interface
+{$hints off}
 var Failed: Int
 func Check(right: Bool; what: String)
   ref Failed

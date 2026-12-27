@@ -21,6 +21,7 @@ for var group in tpa.Cluster(5).SortBySize(True) do
 - **Editor**: errors while you type, completion, hints, go to declaration, search in all files. The
   explorer lists every file a script uses, and shows a function as a whole in the language it was
   written in. A double click opens the source.
+  Every panel and every script can pop out into a window of its own, with the button at the end of its tabs, and back in.
 - **Target**: hold the Target button and drag it over a window. A frame shows what will be picked.
 - **Colours**: auto colour aid (ACA), F7. Click on colours and it finds the space, the multipliers and the tolerance.
   The wheel zooms, a drag moves the picture, and a drag with Shift takes all colours of an area.
@@ -29,7 +30,8 @@ for var group in tpa.Cluster(5).SortBySize(True) do
 |---|---|
 | F9, Ctrl+F9, Ctrl+F2 | run, pause, stop |
 | F12, Alt+F12 | go to a declaration, show all of it |
-| Ctrl+Space | complete |
+| Ctrl+Space | complete (it opens by itself after a dot, and for the values of a parameter) |
+| Ctrl+, | settings: completion, the editor, and hue, saturation and light of the UI and the highlighter |
 | Ctrl+P, Ctrl+T | go to a file, go to a name |
 | Ctrl+Shift+F | find in files |
 
