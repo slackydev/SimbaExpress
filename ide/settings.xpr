@@ -1,0 +1,186 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What the editor remembers from one run to the next, and the window to change it.
+*)
+unit IDESettings
+
+interface
+{$hints off}
+import 'system/ui.xpr' as *
+import 'ide/scope.xpr' as *
+import 'ide/tune.xpr' as *
+
+type
+  // Key and value on a line each, in the folder for settings of the user
+  TSettings = class
+    private var FNames, FValues: array of String
+    var Folder: String
+
+    constructor Create()
+      var base := __GetEnv('APPDATA')
+      if base = '' then base := __GetEnv('XDG_CONFIG_HOME')
+      if base = '' then base := JoinPath(HomeFolder(), '.config')
+      if not FolderExists(base) then MakeFolder(base)
+      self.Folder := JoinPath(base, 'SimbaExpress')
+      if not FolderExists(self.Folder) then MakeFolder(self.Folder)
+      if not FileExists(self.Path) then return
+      for var line in SplitLines(ReadFile(self.Path)) do
+        var i := FindIn(line, '=', 0)
+        if i > 0 then self[line[0..i]] := line[i + 1..line.Len()]
+
+    property Path(): String
+      return JoinPath(self.Folder, 'settings.txt')
+
+    property __index__(name: String): String
+      for(var i := 0; i < self.FNames.Len(); i += 1) do
+        if self.FNames[i] = name then return self.FValues[i]
+      return ''
+    property __index__(name: String; value: String)
+      for(var i := 0; i < self.FNames.Len(); i += 1) do
+        if self.FNames[i] = name then
+          self.FValues[i] := value
+          return
+      self.FNames.Append(name)
+      self.FValues.Append(value)
+
+    // On unless it was turned off
+    func IsOn(name: String): Bool
+      return self[name] != 'off'
+
+    func Turn(name: String; yes: Bool)
+      self[name] := if(yes) 'on' else 'off'
+      self.Save()
+
+    // A place on the screen: x,y,w,h
+    func Rect(name: String): TRect
+      var n: array of Int
+      for var part in SplitOutside(self[name]) do n.Append(StrToInt(part, 0))
+      if n.Len() >= 4 then Result := [Double(n[0]), Double(n[1]), Double(n[2]), Double(n[3])]
+
+    func Rect(name: String; r: TRect)
+      self[name] := Int(Round(r.x)).ToStr() + ',' + Int(Round(r.y)).ToStr() + ',' + Int(Round(r.w)).ToStr() + ',' + Int(Round(r.h)).ToStr()
+
+    // The bars of the colours: name is 'ui' or 'words'
+    func Tune(name: String): TTune
+      Result.Hue   := StrToInt(self[name + '.hue'], 0)
+      Result.Sat   := StrToInt(self[name + '.sat'], 0)
+      Result.Light := StrToInt(self[name + '.light'], 0)
+
+    // Names of files, with | between them
+    func List_(name: String): array of String
+      var s := self[name]
+      while s != '' do
+        var i := FindIn(s, '|', 0)
+        if i < 0 then i := s.Len()
+        if i > 0 then Result.Append(s[0..i])
+        s := s[Min(i + 1, s.Len())..s.Len()]
+
+    func Save()
+      var text := ''
+      for(var i := 0; i < self.FNames.Len(); i += 1) do text += self.FNames[i] + '=' + self.FValues[i] + Chr(10)
+      WriteFile(self.Path, text)
+
+  // Opens a window where it was, and as large, and keeps track of that
+  TPlaceKeeper = class
+    private var FWindow: TWindow
+    private var FSettings: TSettings
+    private var FName: String
+
+    constructor Create(win: TWindow; settings: TSettings; name: String)
+      self.FWindow   := win
+      self.FSettings := settings
+      self.FName     := name
+      var r := settings.Rect(name)
+      if r.w > 0 then
+        win.Resize(Max(r.w, 300.0), Max(r.h, 200.0))
+        win.PlaceAt(r.x, r.y)
+      win.After(1, lambda()
+        if r.w <= 0 then return
+        // that screen may not be there any more
+        var desk := win.Desk
+        if (r.x > desk.x + desk.w - 60) or (r.y > desk.y + desk.h - 60) or (r.x + r.w < desk.x + 60) or (r.y < desk.y) then
+          win.MoveTo(desk.x + 40, desk.y + 40)
+        if settings[name + '.full'] = 'on' then win.State := EWindowState.Maximized)
+      win.Every(500, addr(self.Look))
+
+    // The size to go back to is not that of a maximized window
+    func Look()
+      var full := self.FWindow.State = EWindowState.Maximized
+      var before := self.FSettings[self.FName]
+      if self.FWindow.State = EWindowState.Normal then
+        self.FSettings.Rect(self.FName, [self.FWindow.Place.x, self.FWindow.Place.y, self.FWindow.Width, self.FWindow.Height])
+      if (before = self.FSettings[self.FName]) and (full = (self.FSettings[self.FName + '.full'] = 'on')) then return
+      self.FSettings.Turn(self.FName + '.full', full)
+
+  // The window. OnChange runs with each change, and it is saved at once
+  TSettingsForm = class
+    var Window: TWindow
+    var OnChange: TUIJob
+    private var FSettings: TSettings
+
+    constructor Create(settings: TSettings; zoom: Double; zoomed: TNumberProc; changed: TUIJob)
+      self.FSettings := settings
+      self.OnChange  := changed
+      var size := Text(Int(Round(zoom * 100)).ToStr() + '%').Css('min-width: 48; align: end')
+      self.Window := Window('Settings', 520, 620)
+      self.Window.Content(Scroll(Column([
+        Group('Completion', [
+          self.Switch_('dot',    'Open the list after a dot'),
+          self.Switch_('typing', 'Open the list while I type a name'),
+          self.Switch_('values', 'Offer the values of a parameter, as in EColorSpace.HSL'),
+          self.Switch_('calls',  'Show the parameters of a call'),
+          Text('Ctrl+Space opens the list at any time.').Style('hint')
+        ]),
+        Group('Editor', [
+          Row([Text('Size of the text').Grow(),
+            Slider(60, 220, zoom * 100).Step(10).Css('width: 180').OnChange(lambda(x: Double)
+              size.Text := Int(Round(x)).ToStr() + '%'
+              zoomed(x / 100)),
+            size]),
+          self.Switch_('numbers', 'Line numbers'),
+          self.Switch_('minimap', 'A small picture of the script at the right'),
+          self.Switch_('guides',  'Lines that show the blocks'),
+          self.Switch_('check',   'Check the script while I type')
+        ]),
+        Group('Colours', [
+          self.Switch_('dark', 'Dark theme'),
+          self.Bars_('ui', 'User interface'),
+          self.Bars_('words', 'Highlighter')
+        ]),
+        Group('Program', [
+          self.Switch_('reopen', 'Open the scripts of the last time')
+        ])
+      ]).Css('pad: 14; gap: 14')))
+      self.Window.Shortcuts([Command('Close', 'Escape', addr(self.Window.Close))])
+      new TPlaceKeeper(self.Window, settings, 'settings.window')
+
+    // Hue, saturation and light of a part of the theme
+    func Bars_(name, title: String): TWidget
+      var bars: array of TSlider
+      func Bar(part, text, kind: String; reach: Double): TWidget
+        var key := name + '.' + part
+        var says := Text(self.FSettings[key]).Css('min-width: 40; align: end')
+        if says.Text = '' then says.Text := '0'
+        var bar := Slider(-reach, reach, StrToInt(self.FSettings[key], 0)).Step(1).Style(kind).OnChange(lambda(x: Double)
+          says.Text := Int(Round(x)).ToStr()
+          self.FSettings[key] := says.Text
+          self.OnChange()
+          self.FSettings.Save())
+        bars.Append(bar)
+        return Row([Text(text).Css('min-width: 80'), bar.Grow(), says])
+
+      return Column([
+        Row([Text(title).Css('font: 13 600'), Spacer(), Button('Reset').Style('plain').OnClick(lambda()
+          for var b in bars do b.Move(0, True))]),
+        Bar('hue',   'Hue', 'hue-bar', 180),
+        Bar('sat',   'Saturation', 'sat-bar', 100),
+        Bar('light', 'Light', 'light-bar', 100)
+      ]).Css('gap: 6')
+
+    func Switch_(name, text: String): TToggle
+      return Toggle(text, self.FSettings.IsOn(name)).OnChange(lambda(yes: Bool)
+        self.FSettings.Turn(name, yes)
+        self.OnChange())
+
+implementation

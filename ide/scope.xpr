@@ -1,0 +1,392 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Reads pieces of a script by how they look: a type that is written somewhere, the
+  names that lead up to a dot, and the lines whose variables can be seen from a place.
+*)
+unit IDEScope
+
+interface
+{$hints off}
+import 'system/ui/document.xpr' as *
+{$jit max}
+
+type
+  // A name in 'Target.FindColor(..)[0].X'
+  TLink = record
+    Name: String
+    Inner: String             // what stands in brackets, if there is no name
+    Called: Bool
+    Indexed: array of Int     // for each [..] how many indices it has, 0 for a slice
+    Pointed: Int              // ^
+
+  // The lines that can declare what is seen at a place, the nearest one first
+  TScope = class
+    var Lines: array of String
+    var Header: String        // of the routine around it
+    var Owner: String         // the type that the routine or the place belongs to
+    var Pascal: Bool
+
+    // As it is above one of the lines
+    func Above(n: Int): TScope
+      Result := new TScope()
+      Result.Lines  := self.Lines[n + 1..self.Lines.Len()]
+      Result.Header := self.Header
+      Result.Owner  := self.Owner
+      Result.Pascal := self.Pascal
+
+  TNamed = record
+    Name, Kind: String
+
+func ScopeAt(lines: array of String; pascal: Bool): TScope
+// The end of lines as one text: a call or a chain can begin some lines above
+func BeforeCaret(lines: array of String): String
+
+// The names that lead up to the end of s
+func LinksOf(s: String): array of TLink
+// The type that is written at i, up to what can not be a part of it
+func TypeIn(s: String; i: Int): String
+// 'TList' and 'Int' of 'TList<Int>'
+func BaseOf(kind: String): String
+func ArgsOf(kind: String): array of String
+// The same type with this instead of one of its names
+func Swapped(kind, name, by: String): String
+// A value that goes on to the end of s, without what comes after it
+func ValueIn(s: String): String
+// The parts of 'a, f(b, c)' between commas, or another sign, outside of all brackets
+func SplitOutside(s: String; at_: String = ','): array of String
+// Where this is in s, outside of brackets and strings, or -1
+func FindOutside(s, what: String; last: Bool = False): Int
+// The parameters of 'func A(a, b: Int; c: String)'
+func ParamsIn(signature: String): array of TNamed
+// The type after the parameters
+func ResultIn(line: String; from: Int): String
+// How many brackets are open at the end of s
+func OpenAt_(s: String): Int
+
+func Begins(s, what: String): Bool
+func Trimmed(s: String): String
+func IsAt_(s: String; i, code: Int): Bool
+func NameAt(s: String; i: Int): String
+func IndentOf(line: String): Int
+func StartsRoutine(low: String): Bool
+
+implementation
+{$hints off}
+{$jit max}
+
+const QUOTE  := 39
+const DQUOTE := 34
+
+func Begins(s, what: String): Bool
+  if s.Len() < what.Len() then return False
+  for(var i := 0; i < what.Len(); i += 1) do
+    if s[i] != what[i] then return False
+  return True
+
+func IsAt_(s: String; i, code: Int): Bool
+  return (i >= 0) and (i < s.Len()) and (Ord(s[i]) = code)
+
+func Trimmed(s: String): String
+  var a := 0
+  var b := s.Len()
+  while (a < b) and (Ord(s[a]) <= 32) do a += 1
+  while (b > a) and (Ord(s[b - 1]) <= 32) do b -= 1
+  return s[a..b]
+
+func IndentOf(line: String): Int
+  Result := 0
+  while IsAt_(line, Result, 32) do Result += 1
+
+func NameAt(s: String; i: Int): String
+  var stop := i
+  while IsWordPart(s, stop) do stop += 1
+  return s[Min(i, s.Len())..stop]
+
+func StartsRoutine(low: String): Bool
+  if Begins(low, 'private ') then low := Trimmed(low[8..low.Len()])
+  return NameAt(low, 0) in ['func', 'function', 'procedure', 'constructor', 'destructor', 'property', 'operator']
+
+// Past the string that starts at i
+func PastString(s: String; i: Int): Int
+  var c := s[i]
+  i += 1
+  while (i < s.Len()) and (s[i] != c) do i += 1
+  return i + 1
+
+// Past the bracket that closes the one at i
+func PastBracket(s: String; i: Int): Int
+  var depth := 0
+  while i < s.Len() do
+    if IsAt_(s, i, QUOTE) or IsAt_(s, i, DQUOTE) then
+      i := PastString(s, i)
+      continue
+    if s[i] in ['(', '[', '<'] then depth += 1
+    if s[i] in [')', ']', '>'] then depth -= 1
+    i += 1
+    if depth = 0 then return i
+  return i
+
+func OpenAt_(s: String): Int
+  Result := 0
+  var i := 0
+  while i < s.Len() do
+    if IsAt_(s, i, QUOTE) or IsAt_(s, i, DQUOTE) then
+      i := PastString(s, i)
+      continue
+    if IsAt_(s, i, 47) and IsAt_(s, i + 1, 47) then return Result
+    if s[i] in ['(', '['] then Result += 1
+    if s[i] in [')', ']'] then Result -= 1
+    i += 1
+
+func FindOutside(s, what: String; last: Bool = False): Int
+  Result := -1
+  var depth := 0
+  var i := 0
+  while i < s.Len() do
+    if (depth = 0) and Begins(s[i..Min(s.Len(), i + what.Len())], what) then
+      Result := i
+      if not last then return
+    if IsAt_(s, i, QUOTE) or IsAt_(s, i, DQUOTE) then
+      i := PastString(s, i)
+      continue
+    if s[i] in ['(', '['] then depth += 1
+    if s[i] in [')', ']'] then depth -= 1
+    i += 1
+
+func SplitOutside(s: String; at_: String = ','): array of String
+  while True do
+    var i := FindOutside(s, at_)
+    if i < 0 then break
+    Result.Append(Trimmed(s[0..i]))
+    s := s[i + at_.Len()..s.Len()]
+  if Trimmed(s) != '' then Result.Append(Trimmed(s))
+
+func ValueIn(s: String): String
+  var depth := 0
+  var i := 0
+  while i < s.Len() do
+    if IsAt_(s, i, QUOTE) or IsAt_(s, i, DQUOTE) then
+      i := PastString(s, i)
+      continue
+    if s[i] in ['(', '['] then depth += 1
+    if s[i] in [')', ']'] then
+      depth -= 1
+      if depth < 0 then break
+    if (depth = 0) and (s[i] in [';', ',']) then break
+    if IsAt_(s, i, 47) and IsAt_(s, i + 1, 47) then break
+    if (depth = 0) and IsAt_(s, i, 32) and (NameAt(Lowercase(s[i + 1..Min(s.Len(), i + 7)]), 0) in ['do', 'then', 'where']) then break
+    i += 1
+  return Trimmed(s[0..Min(i, s.Len())])
+
+func TypeIn(s: String; i: Int): String
+  while IsAt_(s, i, 32) do i += 1
+  if IsAt_(s, i, 94) then return '^' + TypeIn(s, i + 1)
+  var name := NameAt(s, i)
+  var stop := i + name.Len()
+  switch Lowercase(name) of
+    case '': return ''
+    case 'specialize', 'type', 'packed', 'const': return TypeIn(s, stop)
+    case 'array':
+      while IsAt_(s, stop, 32) do stop += 1
+      if IsAt_(s, stop, 91) then stop := PastBracket(s, stop)
+      var of_ := FindIn(Lowercase(s), 'of ', stop)
+      return if((of_ < 0) or (of_ > stop + 1)) 'array' else 'array of ' + TypeIn(s, of_ + 3)
+    case 'set': return if(Begins(Lowercase(s[stop..s.Len()]), ' of ')) 'set of ' + TypeIn(s, stop + 4) else name
+    case 'lambda':
+      if IsAt_(s, stop, 40) then stop := PastBracket(s, stop)
+      var back := if(IsAt_(s, stop, 58)) TypeIn(s, stop + 1) else ''
+      return s[i..stop] + (if(back = '') '' else ': ' + back)
+  if IsAt_(s, stop, 60) then
+    // A<B>, and not a < b
+    var close := PastBracket(s, stop)
+    if IsAt_(s, close - 1, 62) then stop := close
+  return s[i..stop]
+
+func BaseOf(kind: String): String
+  return NameAt(kind, 0)
+
+func ArgsOf(kind: String): array of String
+  var a := BaseOf(kind).Len()
+  if not IsAt_(kind, a, 60) then return Result
+  return SplitOutside(kind[a + 1..PastBracket(kind, a) - 1])
+
+func Swapped(kind, name, by: String): String
+  Result := ''
+  var i := 0
+  while i < kind.Len() do
+    var word := NameAt(kind, i)
+    if word = '' then
+      Result += kind[i]
+      i += 1
+    else
+      Result += if(word = name) by else word
+      i += word.Len()
+
+func ParamsIn(signature: String): array of TNamed
+  var i := FindIn(signature, '(', 0)
+  if i < 0 then return Result
+  var stop := PastBracket(signature, i)
+  if IsAt_(signature, stop - 1, 41) then stop -= 1
+  for var part in SplitOutside(signature[i + 1..stop], ';') do
+    var colon := FindOutside(part, ':')
+    var kind := if(colon < 0) '' else TypeIn(part, colon + 1)
+    for var name in SplitOutside(if(colon < 0) part else part[0..colon]) do
+      var p: TNamed
+      if NameAt(Lowercase(name), 0) in ['ref', 'var', 'const', 'constref', 'out'] then name := Trimmed(name[NameAt(name, 0).Len()..name.Len()])
+      p.Name := NameAt(name, 0)
+      p.Kind := kind
+      // the parameters of a lambda type have no names
+      if colon < 0 then p.Kind := TypeIn(name, 0)
+      Result.Append(p)
+
+func ResultIn(line: String; from: Int): String
+  var depth := 0
+  for(var i := from; i < line.Len(); i += 1) do
+    if line[i] in ['(', '['] then depth += 1
+    if line[i] in [')', ']'] then depth -= 1
+    if (depth = 0) and IsAt_(line, i, 58) then return TypeIn(line, i + 1)
+    if (depth = 0) and IsAt_(line, i, 59) then return ''
+  return ''
+
+func LinksOf(s: String): array of TLink
+  var i := s.Len()
+  while True do
+    var link: TLink
+    if IsAt_(s, i - 1, QUOTE) or IsAt_(s, i - 1, DQUOTE) then
+      link.Name := 'String'
+      Result.Insert(0, link)
+      return Result
+    // what is in brackets, from the end
+    var items := ''
+    while (i > 0) and (s[i - 1] in [')', ']', '^']) do
+      if IsAt_(s, i - 1, 94) then
+        link.Pointed += 1
+        i -= 1
+        continue
+      var round := IsAt_(s, i - 1, 41)
+      var stop := i - 1
+      var depth := 0
+      while i > 0 do
+        i -= 1
+        if IsAt_(s, i, QUOTE) or IsAt_(s, i, DQUOTE) then
+          var c := s[i]
+          i -= 1
+          while (i > 0) and (s[i] != c) do i -= 1
+          continue
+        if s[i] in [')', ']'] then depth += 1
+        if s[i] in ['(', '['] then
+          depth -= 1
+          if depth = 0 then break
+      if depth != 0 then return []
+      var inside := s[i + 1..stop]
+      if round then
+        link.Called := True
+        link.Inner  := inside
+      else
+        items := inside
+        link.Indexed.Insert(0, if(FindOutside(inside, '..') >= 0) 0 else SplitOutside(inside).Len())
+    var stop := i
+    while (i > 0) and IsWordPart(s, i - 1) do i -= 1
+    link.Name := s[i..stop]
+    if link.Name = '' then
+      if link.Called then
+        Result.Insert(0, link)
+      elif link.Indexed.Len() > 0 then
+        // an array that is written there
+        link.Inner := '[' + items + ']'
+        link.Indexed.Delete(0)
+        Result.Insert(0, link)
+      else
+        return []
+      return Result
+    link.Inner := ''
+    Result.Insert(0, link)
+    if IsAt_(s, i - 1, 58) and IsAt_(s, i - 2, 58) then
+      // 'self.system::Len()' is the one of the language
+      i -= 2
+      while (i > 0) and IsWordPart(s, i - 1) do i -= 1
+    if not IsAt_(s, i - 1, 46) or IsAt_(s, i - 2, 46) then return Result
+    i -= 1
+
+func BeforeCaret(lines: array of String): String
+  if lines.Len() = 0 then return ''
+  var n := lines.High()
+  Result := Trimmed(lines[n])
+  while (n > 0) and (lines.High() - n < 60) and (Begins(Result, '.') or (OpenAt_(Result) < 0)) do
+    n -= 1
+    var line := Trimmed(lines[n])
+    if Begins(line, '//') then continue
+    var note := FindOutside(line, '//')
+    if note >= 0 then line := Trimmed(line[0..note])
+    Result := line + Result
+
+// The whole of a declaration whose parameters go on in the next lines
+func Joined(lines: array of String; n: Int): String
+  Result := Trimmed(lines[n])
+  while (OpenAt_(Result) > 0) and (n < lines.High()) do
+    n += 1
+    Result += ' ' + Trimmed(lines[n])
+
+// 'TFoo' of 'func TFoo.Bar(..)'
+func OwnerOf(header: String): String
+  if Begins(Lowercase(header), 'private ') then header := Trimmed(header[8..header.Len()])
+  if Begins(Lowercase(header), 'class ') then header := Trimmed(header[6..header.Len()])
+  var i := NameAt(header, 0).Len()
+  while IsAt_(header, i, 32) do i += 1
+  var name := NameAt(header, i)
+  i += name.Len()
+  if IsAt_(header, i, 60) then i := PastBracket(header, i)
+  return if(IsAt_(header, i, 46)) name else ''
+
+func PascalScope(lines: array of String): TScope
+  Result := new TScope()
+  Result.Pascal := True
+  for(var n := lines.High(); n >= 0; n -= 1) do
+    var t := Trimmed(lines[n])
+    var low := Lowercase(t)
+    if (t = '') or Begins(t, '//') then continue
+    if (n < lines.High()) and (IndentOf(lines[n]) = 0) and ((low = 'end;') or Begins(low, 'type')) then return
+    if Begins(low, 'class ') then low := Trimmed(low[6..low.Len()])
+    if StartsRoutine(low) then
+      Result.Header := Joined(lines, n)
+      Result.Owner  := OwnerOf(Result.Header)
+      Result.Lines.Append(Result.Header)
+      return
+    Result.Lines.Append(lines[n])
+
+func ScopeAt(lines: array of String; pascal: Bool): TScope
+  if pascal then return PascalScope(lines)
+  Result := new TScope()
+  if lines.Len() = 0 then return
+  var last := lines.High()
+  var level := IndentOf(lines[last])
+  Result.Lines.Append(lines[last])
+  // what is further in belongs to something else, unless it is below a var alone
+  var deeper: array of String
+  for(var n := last - 1; n >= 0; n -= 1) do
+    var t := Trimmed(lines[n])
+    if (t = '') or Begins(t, '//') or Begins(t, '{$$') then continue
+    var indent := IndentOf(lines[n])
+    if indent > level then
+      deeper.Append(lines[n])
+      continue
+    var low := Lowercase(t)
+    if (low = 'var') or (low = 'const') then
+      for var d in deeper do Result.Lines.Append('var ' + Trimmed(d))
+    deeper := []
+    var routine := StartsRoutine(low)
+    if (indent = level) and routine then continue // one that ended before this
+    if indent < level then
+      level := indent
+      if routine and (Result.Header = '') then
+        Result.Header := Joined(lines, n)
+        Result.Owner  := OwnerOf(Result.Header)
+        Result.Lines.Append(Result.Header)
+        if Result.Owner != '' then return
+        continue
+      if (FindIn(low, '= class', 0) > 0) or (FindIn(low, '= record', 0) > 0) then
+        if Begins(low, 'type ') then t := Trimmed(t[5..t.Len()])
+        Result.Owner := NameAt(t, 0)
+        return
+    if Result.Header = '' then Result.Lines.Append(lines[n])

@@ -6,62 +6,21 @@
 *)
 import 'system/ui.xpr' as *
 import 'ide/host.xpr' as *
+import 'ide/look.xpr' as *
+import 'ide/settings.xpr' as *
+import 'ide/scope.xpr' as *
 import 'ide/index.xpr' as *
+import 'ide/complete.xpr' as *
 import 'ide/run.xpr' as *
 import 'ide/target.xpr' as *
 import 'ide/colors.xpr' as *
+import 'ide/tune.xpr' as *
 {$hints off}
 {$jit max}
 
 const SCRIPTS := '*.xpr;*.simba;*.pas;*.inc;*.txt;*.md'
 
 type
-  // Key and value on a line each, in the folder for settings of the user
-  TSettings = class
-    private var FNames, FValues: array of String
-    var Folder: String
-
-    constructor Create()
-      var base := __GetEnv('APPDATA')
-      if base = '' then base := __GetEnv('XDG_CONFIG_HOME')
-      if base = '' then base := JoinPath(HomeFolder(), '.config')
-      if not FolderExists(base) then MakeFolder(base)
-      self.Folder := JoinPath(base, 'SimbaExpress')
-      if not FolderExists(self.Folder) then MakeFolder(self.Folder)
-      if not FileExists(self.Path) then return
-      for var line in SplitLines(ReadFile(self.Path)) do
-        var i := FindIn(line, '=', 0)
-        if i > 0 then self[line[0..i]] := line[i + 1..line.Len()]
-
-    property Path(): String
-      return JoinPath(self.Folder, 'settings.txt')
-
-    property __index__(name: String): String
-      for(var i := 0; i < self.FNames.Len(); i += 1) do
-        if self.FNames[i] = name then return self.FValues[i]
-      return ''
-    property __index__(name: String; value: String)
-      for(var i := 0; i < self.FNames.Len(); i += 1) do
-        if self.FNames[i] = name then
-          self.FValues[i] := value
-          return
-      self.FNames.Append(name)
-      self.FValues.Append(value)
-
-    // Names of files, with | between them
-    func List_(name: String): array of String
-      var s := self[name]
-      while s != '' do
-        var i := FindIn(s, '|', 0)
-        if i < 0 then i := s.Len()
-        if i > 0 then Result.Append(s[0..i])
-        s := s[Min(i + 1, s.Len())..s.Len()]
-
-    func Save()
-      var text := ''
-      for(var i := 0; i < self.FNames.Len(); i += 1) do text += self.FNames[i] + '=' + self.FValues[i] + Chr(10)
-      WriteFile(self.Path, text)
-
   // A place where something was found
   TFoundLine = class
     var Path, Text: String
@@ -86,7 +45,10 @@ type
     var foundAt: array of TFoundLine
     var find, replace: TInput
     var bar: TRow
-    var status, place, mouse, aim: TText
+    var status, place, mouse, aim, color, clock: TText
+    var swatch, timing: TWidget
+    var aimer: TTargetButton
+    var started: Double              // when the script began
     var language: TButton            // of the script: a click changes that of an unsaved one
     var picture: TShotView           // the debug image
     var colors: TColorTool
@@ -94,22 +56,30 @@ type
     var run, pause, stop, save, dark: TCommand
     var index: TIndex
     var settings: TSettings
+    var form: TSettingsForm
     var target: TWindowId
     var home: String                 // where the program is
     var zoom: Double
+    var colorsNow: String            // of the theme in use
     var asked: String                // what is looked for in the names
 
     constructor Create()
+      UseIcons()
+      AddTheme('bars', BARS)
       self.home     := FolderOf(ThisProgram())
       self.settings := new TSettings()
-      self.index    := new TIndex(JoinPath(self.home, 'library'))
+      self.index    := new TIndex(self.home)
       self.run   := Command('Run',   'F9',      addr(self.DoRun)).Icon('play')
       self.pause := Command('Pause', 'Ctrl+F9', addr(self.DoPause)).Icon('pause').Disabled()
       self.stop  := Command('Stop',  'Ctrl+F2', addr(self.DoStop)).Icon('stop').Disabled()
       self.save  := Command('Save',  'Ctrl+S',  addr(self.DoSave)).Icon('save')
-      self.dark  := Command('Dark',  '',        addr(self.DoTheme)).Checkable(self.settings['theme'] != 'light')
-      self.tabs  := Tabs().Closable().Movable().WhenEmpty('Open a script at the left, or press Ctrl+N')
+      self.dark  := Command('Dark',  '',        addr(self.DoTheme)).Checkable(self.settings.IsOn('dark'))
+      self.tabs  := Tabs().Closable().Movable().Detachable().WhenEmpty('Open a script at the left, or press Ctrl+N')
       self.tabs.OnClose(addr(self.MayClose))
+      self.tabs.AwayAt   := self.settings.Rect('script.window')
+      self.tabs.OnPopped := lambda()
+        self.settings.Rect('script.window', self.tabs.AwayAt)
+        self.settings.Save()
       self.tabs.OnPick(lambda(t: TTab)
         self.Changed_())
       self.log := Log().MaxLines(100000)
@@ -137,7 +107,12 @@ type
       self.status := Text('Ready').Style('muted')
       self.place  := Text('').Style('muted')
       self.mouse  := Text('').Style('muted')
-      self.aim    := Text('Desktop')
+      self.aim    := Text('').Style('muted')
+      self.color  := Text('').Style('muted')
+      self.clock  := Text('').Style('muted')
+      self.timing := Part_('play', self.clock, 'How long the script runs')
+      self.timing.Visible := False
+      self.swatch := Text('').Css('width: 14; height: 14; radius: 3; border: 1 line')
       self.language := Button('').Style('plain').Css('pad: 0 6').OnClick(addr(self.SwitchLanguage))
       self.target := DesktopWindow()
       self.find    := Input().Hint('Find').OnChange(addr(self.ShowHits)).OnEnter(addr(self.FindNext))
@@ -154,8 +129,9 @@ type
       self.picture.OnArea := addr(self.CopyArea)
 
       var aimer := new TTargetButton()
+      self.aimer := aimer
       aimer.OnMoved  := lambda(w: TWindowId)
-        self.aim.Text := WindowName(w)
+        aimer.Caption := ShortName(w)
       aimer.OnPicked := lambda(w: TWindowId)
         self.SetTarget(if(w = 0) self.target else w)
 
@@ -163,10 +139,10 @@ type
       self.win.Menu([
         SubMenu('File', [
           Command('New', 'Ctrl+N', addr(self.NewScript)).Icon('new'),
-          Command('New Simba script', '', addr(self.NewSimba)),
+          Command('New Simba script', '', addr(self.NewSimba)).Icon('new'),
           Command('Open ..', 'Ctrl+O', addr(self.DoOpen)).Icon('open'),
           SubMenu('Recent', []).Fill(addr(self.RecentMenu)),
-          Command('Folder of scripts ..', '', addr(self.PickFolder)),
+          Command('Folder of scripts ..', '', addr(self.PickFolder)).Icon('folder'),
           Separator(),
           self.save,
           Command('Save as ..', 'Ctrl+Shift+S', addr(self.SaveAs)),
@@ -176,15 +152,17 @@ type
         ]),
         SubMenu('Edit', [
           Command('Find and replace', 'Ctrl+F', addr(self.ShowFind)).Icon('search'),
-          Command('Find in files', 'Ctrl+Shift+F', addr(self.ShowSearch)),
+          Command('Find in files', 'Ctrl+Shift+F', addr(self.ShowSearch)).Icon('search'),
           Separator(),
           Command('Go to line ..', 'Ctrl+G', addr(self.GoToLine)),
-          Command('Go to file ..', 'Ctrl+P', addr(self.GoToFile)),
-          Command('Go to name ..', 'Ctrl+T', addr(self.GoToAnyName))
+          Command('Go to file ..', 'Ctrl+P', addr(self.GoToFile)).Icon('file'),
+          Command('Go to name ..', 'Ctrl+T', addr(self.GoToAnyName)).Icon('name-routine'),
+          Separator(),
+          Command('Settings ..', 'Ctrl+,', addr(self.ShowSettings)).Icon('settings')
         ]),
         SubMenu('Script', [
           self.run, self.pause, self.stop, Separator(),
-          Command('Check only', 'Shift+F9', addr(self.CheckNow)),
+          Command('Check only', 'Shift+F9', addr(self.CheckNow)).Icon('done'),
           Command('Clear the output', '', addr(self.log.Clear))
         ]),
         SubMenu('Target', [
@@ -209,7 +187,7 @@ type
           self.tree.Grow()]).Css('gap: 6; pad: 6'), 290, 'folder')
         .Behind('Scripts', 'Explorer', Column([
           Input().Hint('Search names').OnChange(addr(self.FillNames)).Debounce(150),
-          self.names.Grow()]).Css('gap: 6; pad: 6'), 'code')
+          self.names.Grow()]).Css('gap: 6; pad: 6'), 'name-type')
         .Behind('Scripts', 'Search', Column([search, self.found.Grow()]).Css('gap: 6; pad: 6'), 'search')
         .Center(self.tabs)
         .Bottom('Output', self.log, 190, 'terminal')
@@ -220,22 +198,37 @@ type
       self.dock.Show('Scripts')
       self.dock.Show('Output')
       self.dock.Remember(JoinPath(self.settings.Folder, 'layout.txt'))
+      new TPlaceKeeper(self.win, self.settings, 'window')
       self.win.Content(Column([
         Row([
-          Button(self.run).Style('primary'), Button(self.pause), Button(self.stop), Button(self.save),
+          IconButton('new',  'New script (Ctrl+N)').OnClick(addr(self.NewScript)),
+          IconButton('open', 'Open (Ctrl+O)').OnClick(addr(self.DoOpen)),
+          Button(self.save).IconOnly(),
           Divider(),
-          aimer, self.aim,
-          IconButton('image', 'Show a picture of the target (F6)').OnClick(addr(self.ShowTarget)),
+          Button(self.run).IconOnly(), Button(self.pause).IconOnly(), Button(self.stop).IconOnly(),
+          Divider(),
+          aimer,
+          IconButton('image',   'Show a picture of the target (F6)').OnClick(addr(self.ShowTarget)),
           IconButton('pipette', 'Find colours (F7)').OnClick(addr(self.ShowColors)),
-          Spacer()
+          Spacer(),
+          IconButton('settings', 'Settings (Ctrl+,)').OnClick(addr(self.ShowSettings))
         ]).Style('toolbar'),
         self.bar,
         self.dock.Grow(),
-        Row([self.status, Spacer(), self.mouse, self.place, self.language]).Css('pad: 4 10; gap: 24; back: panel; border-top: 1 line')
+        Row([
+          self.status, Spacer(),
+          self.timing,
+          Part_('select',   self.aim,   'The target and its size'),
+          Part_('move',     self.mouse, 'The mouse, in the target'),
+          Row([self.swatch, self.color]).Css('gap: 6; align: center; min-width: 86').Tip('The colour under the mouse'),
+          Part_('edit',     self.place, 'The caret'),
+          self.language
+        ]).Css('pad: 3 10; gap: 18; align: center; back: panel; border-top: 1 line')
       ]).Style('full'))
       self.win.OnClose(addr(self.MayQuit))
-      if not self.dark.Checked then UseTheme('light')
+      self.UseColors()
       self.zoom := Max(StrToInt(self.settings['zoom'], 100) / 100.0, 0.3)
+      self.SetTarget(DesktopWindow())
       self.FillNames('')
       self.OpenLast()
       self.win.Every(100, addr(self.LookAtMouse))
@@ -247,25 +240,21 @@ type
 
     // -- files ------------------------------------------------------------------
 
-    func Current(): TEditor
-      return self.tabs.Active as TEditor
+    func Current(): TScriptEditor
+      return self.tabs.Active as TScriptEditor
 
-    func EditorAt(i: Int): TEditor
-      return self.tabs.Tabs[i].Content as TEditor
+    func EditorAt(i: Int): TScriptEditor
+      return self.tabs.Tabs[i].Content as TScriptEditor
 
     // An editor in a tab. The path is '' for a new script
-    func AddEditor(path, text: String; name: String = ''): TEditor
+    func AddEditor(path, text: String; name: String = ''): TScriptEditor
       if name = '' then name := if(path = '') 'new.xpr' else NameOfFile(path)
-      var ed := Editor(text).Language(LanguageOf(name)).Gutter('numbers folds signs')
-      ed.HighlightSelection().Declarations().Guides().StickyLines().Minimap().Overview().ShowTips().ChangesFrom(text)
-      ed.OnComplete(lambda(before: String): array of TSuggestion
-        return self.Suggestions(ed, before))
-      ed.OnHint(lambda(word: String; p: TPos): String
-        return self.HintOf(ed, word, p))
-      ed.OnCall(lambda(word: String; p: TPos): String
-        var all := self.NamesAt(ed, word, p)
-        if all.Len() = 0 then return if(ed.DeclarationOf(word, p, True).line < 0) '' else ed.HintFor(word, p)
-        return all[0].Text)
+      var ed := new TScriptEditor(text, self.index, self.settings)
+      ed.SpeaksAs(name)
+      ed.PathNow := lambda(): String
+        return self.PathOf(ed)
+      ed.HighlightSelection().StickyLines().Overview().ShowTips().ChangesFrom(text)
+      self.Dress(ed)
       ed.OnGo(lambda(word: String; p: TPos)
         self.GoTo_(ed, word, p))
       ed.OnMenu(lambda(word: String; p: TPos): array of TCommand
@@ -273,8 +262,8 @@ type
         return [
           Command('Go to declaration', 'F12', addr(ed.GoToDeclaration)).Icon('right'),
           Command('Show all of it', 'Alt+F12', lambda()
-            var all := self.NamesAt(ed, word, p)
-            if all.Len() > 0 then self.ShowWhole(all[0])).Icon('eye'),
+            var all := ed.NamesAt(word, p)
+            if (all.Len() > 0) and (all[0].Kind != ESymbolKind.Local) then self.ShowWhole(all[0])).Icon('eye'),
           Command('Find in files', '', lambda()
             self.ShowSearch()
             self.SearchFiles(word)),
@@ -288,12 +277,41 @@ type
         self.CheckSoon())
       ed.Zoom := self.zoom
       ed.OnZoom(lambda()
-        self.zoom := ed.Zoom
-        for(var i := 0; i < self.tabs.Count; i += 1) do
-          if self.EditorAt(i).Zoom != self.zoom then self.EditorAt(i).Zoom := self.zoom)
+        if ed.Zoom != self.zoom then self.SetZoom(ed.Zoom))
       ed.Focus()
       self.Changed_()
       return ed
+
+    // As the settings say
+    func Dress(ed: TScriptEditor)
+      ed.Gutter((if(self.settings.IsOn('numbers')) 'numbers ' else '') + 'folds signs')
+      ed.Minimap(self.settings.IsOn('minimap')).Guides(self.settings.IsOn('guides'))
+
+    // The theme, and what the bars in the settings make of it
+    func UseColors()
+      var dark := self.settings.IsOn('dark')
+      var now := (if(dark) 'dark ' else 'light ') + TunedTheme(dark, self.settings.Tune('ui'), self.settings.Tune('words'))
+      if now = self.colorsNow then return
+      self.colorsNow := now
+      UseTheme(if(dark) 'dark' else 'light')
+      AddTheme('tuned', now[FindIn(now, ' ', 0) + 1..now.Len()])
+
+    func SettingsChanged()
+      for(var i := 0; i < self.tabs.Count; i += 1) do self.Dress(self.EditorAt(i))
+      self.dark.Checked := self.settings.IsOn('dark')
+      self.UseColors()
+      self.CheckSoon()
+
+    func ShowSettings()
+      if (self.form != nil) and self.form.Window.IsOpen then return
+      self.form := new TSettingsForm(self.settings, self.zoom, addr(self.SetZoom), addr(self.SettingsChanged))
+      self.form.Window.Open()
+
+    func SetZoom(z: Double)
+      self.zoom := z
+      for(var i := 0; i < self.tabs.Count; i += 1) do
+        if self.EditorAt(i).Zoom != z then self.EditorAt(i).Zoom := z
+      self.settings['zoom'] := Int(Round(z * 100)).ToStr()
 
     // Another text is in front
     func Changed_()
@@ -313,7 +331,7 @@ type
       var pascal := ExtensionOf(tab.Caption) = '.xpr'
       tab.Caption := if(pascal) 'new.simba' else 'new.xpr'
       if ed.Text = Template(not pascal) then ed.Text := Template(pascal)
-      ed.Language(LanguageOf(tab.Caption))
+      ed.SpeaksAs(tab.Caption)
       self.Changed_()
 
     func ShowPlace()
@@ -371,8 +389,9 @@ type
       for(var i := 1; i <= __ArgCount(); i += 1) do
         if FileExists(__Arg(i)) then self.Open(self.FullPath(__Arg(i)))
       if self.tabs.Count > 0 then return
-      for var path in self.settings.List_('open') do
-        if FileExists(path) then self.Open(path)
+      if self.settings.IsOn('reopen') then
+        for var path in self.settings.List_('open') do
+          if FileExists(path) then self.Open(path)
       if self.tabs.Count = 0 then self.NewScript()
 
     func DoOpen()
@@ -412,7 +431,7 @@ type
       var path := SaveFile('Save the script', 'Scripts|' + SCRIPTS + '|All files|*', name)
       if path = '' then return
       ed.Tag := path
-      ed.Language(LanguageOf(path))
+      ed.SpeaksAs(path)
       self.tabs.ActiveTab.Caption := NameOfFile(path)
       self.Remember_(path)
       self.DoSave()
@@ -438,7 +457,9 @@ type
       self.settings['open'] := open
       self.settings['zoom'] := Int(Round(self.zoom * 100)).ToStr()
       self.settings.Save()
+      self.dock.Save()
       if self.colors != nil then self.colors.Window.Close()
+      if self.form != nil then self.form.Window.Close()
       return True
 
     // -- running and checking -------------------------------------------------------
@@ -469,11 +490,14 @@ type
       self.stop.Enabled  := True
       self.status.Text   := 'Running ' + NameOfFile(path)
       var start := MarkTime()
+      self.started := start
+      self.timing.Visible := True
       s.OnText := lambda(line: String)
         self.log.Post(line, LookOfLine(line))
       s.OnTell := addr(self.Told)
       s.OnDone(lambda()
         var ms := Int(Round(MarkTime() - start))
+        self.clock.Text := DurationText(ms)
         self.log.Post('Ended after ' + DurationText(ms), 'muted')
         self.Ended(if(s.ExitCode = 0) 'Ended after ' + DurationText(ms) else 'Ended with an error')
         if source != path then EraseFile(source))
@@ -524,7 +548,7 @@ type
       if ed = nil then return
       self.index.Update(self.PathOf(ed), ed.Text)
       if self.asked = '' then self.FillNames('')
-      if not (Lowercase(ExtensionOf(self.tabs.ActiveTab.Caption)) in ['.xpr', '.simba', '.pas']) then return
+      if not self.settings.IsOn('check') or not (Lowercase(ExtensionOf(self.tabs.ActiveTab.Caption)) in ['.xpr', '.simba', '.pas']) then return
       if FolderOf(ed.Tag) = JoinPath(JoinPath(self.home, 'library'), 'simba') then return
       if self.checking != nil then self.checking.Cancel()
       var path, source: String
@@ -568,28 +592,9 @@ type
 
     // -- names ------------------------------------------------------------------------
 
-    func LinesTo(ed: TEditor; p: TPos): array of String
-      for(var i := 0; i < p.line; i += 1) do Result.Append(ed.Document.Lines[i])
-      Result.Append(ed.Document.Lines[p.line][0..p.col])
-
-    // What the word can be: of the type before the dot, if there is one
-    func NamesAt(ed: TEditor; word: String; p: TPos): array of TSymbol
-      var line := ed.Document.Lines[p.line]
-      if (p.col > 0) and (Ord(line[p.col - 1]) = 46) then
-        var t := self.index.KindOf(LinksOf(line[0..p.col - 1]), self.LinesTo(ed, p))
-        return if(t = '') Result else self.index.FindIn_(word, t)
-      return self.index.Find(word, '')
-
-    func HintOf(ed: TEditor; word: String; p: TPos): String
-      var all := self.NamesAt(ed, word, p)
-      if all.Len() = 0 then
-        var line := ed.Document.Lines[p.line]
-        return if((p.col > 0) and (Ord(line[p.col - 1]) = 46)) '' else ed.HintFor(word, p)
-      return AboutNames(all)
-
-    func GoTo_(ed: TEditor; word: String; p: TPos)
-      var all := self.NamesAt(ed, word, p)
-      if all.Len() = 0 then
+    func GoTo_(ed: TScriptEditor; word: String; p: TPos)
+      var all := ed.NamesAt(word, p)
+      if (all.Len() = 0) or (all[0].Kind = ESymbolKind.Local) then
         var d := ed.DeclarationOf(word, p)
         if d.line >= 0 then
           ed.Select(d, PosAt(d.line, d.col + word.Len()))
@@ -599,30 +604,6 @@ type
         ed.GoTo_(all[0].Line)
       else
         self.OpenAt(all[0].Path, all[0].Line, 0, 0)
-
-    func Suggestions(ed: TEditor; before: String): array of TSuggestion
-      var i := before.Len()
-      while (i > 0) and IsWordPart(before, i - 1) do i -= 1
-      var list: array of TSymbol
-      if (i > 0) and (Ord(before[i - 1]) = 46) then
-        var p := ed.Caret
-        var t := self.index.KindOf(LinksOf(before[0..i - 1]), self.LinesTo(ed, PosAt(p.line, i)))
-        if t = '' then return ed.AllWords()
-        list := self.index.Members(t)
-      else
-        Result := Snippets(LanguageOf(self.tabs.TabOf(ed).Caption))
-        for var source in self.index.Sources() do
-          for var s in source.Symbols do
-            if s.Owner = '' then list.Append(s)
-      // each name once, with how it is declared
-      var seen := new TWordTable()
-      for var s in list do
-        var what := s.Text
-        var i := FindIn(what, s.Name, 0)
-        if i >= 0 then what := Trimmed(what[i + s.Name.Len()..what.Len()])
-        seen.Put(s.Name, IconOf(s.Kind), if(what.Len() > 60) what[0..60] + ' ..' else what)
-      Result += seen.List
-      if (i = 0) or (Ord(before[i - 1]) != 46) then Result += ed.AllWords()
 
     // The tree of names: the script first, then the library by its files and types
     func FillNames(filter: String)
@@ -637,6 +618,7 @@ type
         for var s in source.Symbols do
           if s.Kind = ESymbolKind.Kind then types.Put(s.Low, new TNameNode(s))
         for var s in source.Symbols do
+          if s.Hidden then continue
           if (small != '') and (FindIn(s.Low, small, 0) < 0) then continue
           var n: TNode := if(s.Kind = ESymbolKind.Kind) types.Get(s.Low) else new TNameNode(s)
           var home := root
@@ -781,8 +763,7 @@ type
 
     func SetTarget(w: TWindowId)
       self.target := w
-      var a := WindowArea(w)
-      self.aim.Text := WindowName(w) + '  ' + (a.X2 - a.X1 + 1).ToStr() + ' x ' + (a.Y2 - a.Y1 + 1).ToStr()
+      self.aimer.Caption := ShortName(w)
 
     func ListWindows()
       var ids: array of TWindowId
@@ -804,10 +785,17 @@ type
       var a := WindowArea(self.target)
       var x := p.X - a.X1
       var y := p.Y - a.Y1
-      var s := x.ToStr() + ', ' + y.ToStr()
+      self.aim.Text   := (a.X2 - a.X1 + 1).ToStr() + ' x ' + (a.Y2 - a.Y1 + 1).ToStr()
+      self.mouse.Text := x.ToStr() + ', ' + y.ToStr()
       if (x >= 0) and (y >= 0) and (p.X <= a.X2) and (p.Y <= a.Y2) then
-        s += '   $$' + HexText(Capture(self.target, [x, y, x, y]).Pixel(0, 0), 6)
-      self.mouse.Text := s
+        var color := Capture(self.target, [x, y, x, y]).Pixel(0, 0)
+        var text  := '$$' + HexText(color, 6)
+        if text != self.color.Text then
+          self.color.Text := text
+          self.swatch.SetCss('width: 14; height: 14; radius: 3; border: 1 line; back: #' + HexText(SwapRed(color), 6))
+      else
+        self.color.Text := 'outside'
+      if self.script != nil then self.clock.Text := DurationText(Int(Round(MarkTime() - self.started)))
 
     func ShowTarget()
       self.picture.Show_(ShotOf(self.target))
@@ -833,14 +821,13 @@ type
       self.colors.Take()
 
     func DoTheme()
-      self.dark.Checked := not self.dark.Checked
-      self.settings['theme'] := if(self.dark.Checked) 'dark' else 'light'
-      UseTheme(self.settings['theme'])
+      self.settings.Turn('dark', not self.settings.IsOn('dark'))
+      self.SettingsChanged()
 
   TNameNode = class(TNode)
     var Symbol: TSymbol
     constructor Create(s: TSymbol)
-      inherited(s.Name, IconOf(s.Kind))
+      inherited(s.Name, IconOf(s))
       self.Symbol := s
 
   // Files and names. A click anywhere on a row opens or closes it, a double click goes
@@ -877,7 +864,7 @@ type
     func Get(name: String): TNode
       for(var i := self.FNames.High(); i >= 0; i -= 1) do
         if self.FNames[i] = name then return self.FNodes[i]
-      Result := Node(name, 'grid')
+      Result := Node(name, 'name-type')
       self.Put(name, Result)
 
 // What was open stays open when the names are read again
@@ -893,20 +880,13 @@ func CopyCommand(title, what: String): TCommand
   return Command(title, '', lambda()
     Clipboard(what)).Icon('copy')
 
-func IconOf(kind: ESymbolKind): String
-  switch kind of
-    case ESymbolKind.Routine: return 'code'
-    case ESymbolKind.Kind:    return 'grid'
-  return 'hash'
+// A part of the bar at the bottom
+func Part_(icon: String; text: TText; tip: String): TWidget
+  return Row([Icon(icon), text]).Css('gap: 6; align: center').Tip(tip)
 
-func AboutNames(all: array of TSymbol): String
-  Result := ''
-  var doc := ''
-  for(var i := 0; i < Min(all.Len(), 8); i += 1) do
-    if Result != '' then Result += Chr(10)
-    Result += all[i].Text
-    if doc = '' then doc := all[i].Doc
-  if doc != '' then Result += Chr(10) + Chr(10) + doc
+func ShortName(w: TWindowId): String
+  var name := WindowName(w)
+  return if(name.Len() > 40) name[0..38] + ' ..' else name
 
 func LookOfLine(s: String): String
   if FindIn(s, ': error: ', 0) >= 0 then return 'error'
@@ -931,20 +911,5 @@ func AllFiles(folder: String; depth: Int; ref found: array of String)
       if depth < 8 then AllFiles(f.Path, depth + 1, found)
     elif FitsMask(f.Name, SCRIPTS) then
       found.Append(f.Path)
-
-func Snippets(l: TLanguage): array of TSuggestion
-  var nl := Chr(10)
-  if l = PascalLanguage() then return [
-    Snippet('for', 'for {1:I} := 0 to {2:High(Arr)} do' + nl + '  {0}', 'counts'),
-    Snippet('function', 'function {1:Name}({2}): {3:Integer};' + nl + 'begin' + nl + '  {0}' + nl + 'end;', 'a function'),
-    Snippet('procedure', 'procedure {1:Name}({2});' + nl + 'begin' + nl + '  {0}' + nl + 'end;', 'a procedure'),
-    Snippet('begin', 'begin' + nl + '  {0}' + nl + 'end;', 'a block'),
-    Snippet('try', 'try' + nl + '  {1}' + nl + 'except' + nl + '  {0}' + nl + 'end;', 'catches errors')]
-  return [
-    Snippet('for', 'for var {1:x} in {2:list} do' + nl + '  {0}', 'each of a list'),
-    Snippet('fori', 'for(var {1:i} := 0; {1} < {2:n}; {1} += 1) do' + nl + '  {0}', 'counts'),
-    Snippet('func', 'func {1:Name}({2}): {3:Int}' + nl + '  {0}', 'a function'),
-    Snippet('class', 'type' + nl + '  {1:TName} = class' + nl + '    {0}', 'a class'),
-    Snippet('try', 'try' + nl + '  {1}' + nl + 'except on e: Exception do' + nl + '  {0}', 'catches errors')]
 
 new TIDE().win.Run()

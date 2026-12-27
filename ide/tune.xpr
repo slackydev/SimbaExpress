@@ -1,0 +1,68 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Hue, saturation and light of the theme: one set for the user interface, and one for
+  the words that the highlighter colours. Each goes from -100 to 100, and 0 is the theme
+  as it is; a hue is in degrees, from -180 to 180.
+*)
+unit IDETune
+
+interface
+{$hints off}
+import 'system/ui.xpr' as *
+import 'system/ui/style.xpr' as *
+import 'ide/scope.xpr' as *
+
+type
+  TTune = record
+    Hue, Sat, Light: Double
+
+// The lines of a theme that change the dark or the light one, '' if there is nothing to change
+func TunedTheme(dark: Bool; ui, words: TTune): String
+func Tuned(color: TColor; hue, sat, light: Double): TColor
+
+implementation
+{$hints off}
+
+const SURFACES := ['bg', 'panel', 'control', 'line', 'field', 'code']
+const LETTERS  := ['text', 'muted', 'caret']
+const ACCENTS  := ['accent', 'selection']
+
+// sat and light are from -1 to 1: towards gray and full colour, black and white
+func Tuned(color: TColor; hue, sat, light: Double): TColor
+  var h, s, v: Double
+  ToHSV(color, h, s, v)
+  h := h + hue + 360
+  while h >= 360 do h -= 360
+  s := if(sat < 0) s * (1 + sat) else s + (1 - s) * sat
+  Result := FromHSV(h, s, v)
+  if light > 0 then Result := Mix(Result, $FFFFFF, light)
+  if light < 0 then Result := Mix(Result, $000000, -light)
+
+func TunedTheme(dark: Bool; ui, words: TTune): String
+  func IsZero(t: TTune): Bool
+    return (t.Hue = 0) and (t.Sat = 0) and (t.Light = 0)
+
+  if IsZero(ui) and IsZero(words) then return ''
+  var up   := if(dark) 0.3 else 1.0  // the text has to stay readable on it
+  var down := if(dark) 0.8 else 0.3
+  var text := (if(dark) DarkTheme() else LightTheme()).Text
+  for var part in SplitOutside(text, ';') do
+    var line := Trimmed(part)
+    var i := FindIn(line, ':', 0)
+    if (i < 2) or (Ord(line[0]) != 36) then continue
+    var name := line[1..i]
+    var color: TColor
+    if not ReadColor(Trimmed(line[i + 1..line.Len()]), color) then continue
+    if Opacity(color) < 1 then continue
+    if name in SURFACES then
+      color := Tuned(color, ui.Hue, if(ui.Sat > 0) ui.Sat / 180 else ui.Sat / 100, ui.Light / 100 * (if(ui.Light > 0) up else down))
+    elif name in LETTERS then
+      color := Tuned(color, ui.Hue, if(ui.Sat > 0) ui.Sat / 600 else ui.Sat / 100, 0)
+    elif name in ACCENTS then
+      color := Tuned(color, ui.Hue, ui.Sat / 100, 0)
+    elif (name.Len() > 5) and (name[0..5] = 'code-') then
+      color := Tuned(color, words.Hue, words.Sat / 100, words.Light / 100 * 0.7)
+    else
+      continue
+    Result += '$$' + name + ': ' + ColorText(color) + '; '

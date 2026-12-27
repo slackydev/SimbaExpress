@@ -1,0 +1,219 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The editor of a script: what can come at the caret, what a word is, and what the
+  call around the caret takes. What there is to know comes from ide/index.xpr.
+*)
+unit IDEComplete
+
+interface
+{$hints off}
+import 'system/ui/editor.xpr' as *
+import 'system/ui/disk.xpr' as *
+import 'ide/scope.xpr' as *
+import 'ide/index.xpr' as *
+import 'ide/settings.xpr' as *
+{$jit max}
+
+type
+  TPathFunc = lambda(): String
+
+  TScriptEditor = class(TEditor)
+    var Index: TIndex
+    var Settings: TSettings
+    var PathNow: TPathFunc           // of the script, also if it was not saved
+    var IsPascal: Bool
+    private var FTyping: Bool        // the list opens by itself, nobody asked for it
+
+    constructor Create(text: String; index: TIndex; settings: TSettings)
+      inherited(text)
+      self.Index    := index
+      self.Settings := settings
+      self.Declarations()
+      self.OnComplete(addr(self.Suggestions))
+      self.OnHint(addr(self.HintOf))
+      self.OnCall(addr(self.CallOf))
+
+    // By the name of the file
+    func SpeaksAs(name: String)
+      self.IsPascal := Lowercase(ExtensionOf(name)) in ['.simba', '.pas', '.inc']
+      self.Language(LanguageOf(name))
+
+    @override
+    func Typed(s: String)
+      self.FTyping := True
+      inherited(s)
+      if (s in ['(', ',', ' ']) and self.Settings.IsOn('values') and self.InCode() then
+        var before := Trimmed(self.LineBefore())
+        if (before != '') and (before[before.High()] in ['(', ',']) and (self.Values(self.Wanted()).Len() > 0) then self.Complete()
+      self.FTyping := False
+
+    func LineBefore(): String
+      return self.Document.Lines[self.Caret.line][0..self.Caret.col]
+
+    // Not in a string or a comment
+    func InCode(): Bool
+      var p := self.Caret
+      if p.col = 0 then return True
+      var line := self.Document.Lines[p.line]
+      return (Ord(line[p.col - 1]) = 32) or (Ord(self.CodeOf(p.line)[p.col - 1]) != 32)
+
+    func LinesTo(p: TPos): array of String
+      for(var i := 0; i < p.line; i += 1) do Result.Append(self.Document.Lines[i])
+      Result.Append(self.Document.Lines[p.line][0..p.col])
+
+    func AfterDot(p: TPos): Bool
+      return (p.col > 0) and IsAt_(self.Document.Lines[p.line], p.col - 1, 46)
+
+    // The type of what stands before the dot at p
+    func KindBefore(p: TPos): String
+      var lines := self.LinesTo(PosAt(p.line, p.col - 1))
+      return self.Index.KindOf(LinksOf(BeforeCaret(lines)), ScopeAt(lines, self.IsPascal))
+
+    // What the word can be: of the type before the dot, if there is one
+    func NamesAt(word: String; p: TPos): array of TSymbol
+      if self.PathNow != nil then self.Index.Refresh(self.PathNow(), self.Text)
+      if self.AfterDot(p) then
+        var t := self.KindBefore(p)
+        return if(t = '') Result else self.Index.FindIn_(word, t)
+      // the line itself can declare it
+      var scope := ScopeAt(self.LinesTo(PosAt(p.line, self.Document.Lines[p.line].Len())), self.IsPascal)
+      for var s in self.Index.Locals(scope) do
+        if s.Low = Lowercase(word) then return [s]
+      Result := self.Index.Find(word, '')
+      if (Result.Len() = 0) and scope.Pascal and (scope.Owner != '') then Result := self.Index.FindIn_(word, scope.Owner)
+
+    func HintOf(word: String; p: TPos): String
+      var all := self.NamesAt(word, p)
+      if all.Len() > 0 then return AboutNames(all)
+      return if(self.AfterDot(p)) '' else self.HintFor(word, p)
+
+    // The calls that this name can be, one below the other
+    func Calls(word: String; p: TPos): array of TSymbol
+      var all := self.NamesAt(word, p)
+      Result := self.Index.Calls(all)
+      // a lambda in a variable says itself what it takes
+      if (Result.Len() = 0) and (all.Len() > 0) then
+        for var t in self.Index.Family(self.Index.SymbolType(all[0])) do
+          if not Begins(Lowercase(t), 'lambda') then continue
+          var s := new TSymbol()
+          s.Text := word + t[6..t.Len()]
+          return [s]
+
+    func CallOf(word: String; p: TPos): String
+      if not self.Settings.IsOn('calls') then return ''
+      Result := ''
+      var all := self.Calls(word, p)
+      for(var i := 0; i < Min(all.Len(), 8); i += 1) do
+        if i > 0 then Result += Chr(10)
+        Result += all[i].Text
+      if (Result = '') and not self.AfterDot(p) and (self.DeclarationOf(word, p, True).line >= 0) then Result := self.HintFor(word, p)
+
+    // The type of the parameter that the caret is at
+    func Wanted(): String
+      var call := self.CallHere()
+      if call = nil then return ''
+      for var s in self.Calls(call.Name, PosAt(call.Line, call.Col - call.Name.Len())) do
+        var takes := ParamsIn(s.Text)
+        if (call.Part < takes.Len()) and (takes[call.Part].Kind != '') then return takes[call.Part].Kind
+      return ''
+
+    // All that something of this type can be, if they are few: an enum and a Bool
+    func Values(kind: String): array of TSuggestion
+      if Lowercase(kind) = 'bool' then return [Suggest('True', 'name-choice', kind), Suggest('False', 'name-choice', kind)]
+      var s := self.Index.KindNamed(BaseOf(kind))
+      if (s = nil) or (s.Result_ != 'enum') then return Result
+      for var item in self.Index.Members(s.Name) do
+        Result.Append(Suggest(s.Name + '.' + item.Name, 'name-choice', ''))
+
+    func Suggestions(before: String): array of TSuggestion
+      var p := self.Caret
+      if self.FTyping and not self.InCode() then return Result
+      if self.PathNow != nil then self.Index.Refresh(self.PathNow(), self.Text)
+      var i := before.Len()
+      while IsWordPart(before, i - 1) do i -= 1
+      var seen := new TWordTable()
+      if IsAt_(before, i - 1, 46) then
+        if self.FTyping and not self.Settings.IsOn('dot') then return Result
+        var kind := self.KindBefore(PosAt(p.line, i))
+        // without a type any word is better than none, when it is asked for
+        if kind = '' then return if(self.FTyping) Result else self.AllWords()
+        var owner := ScopeAt(self.LinesTo(p), self.IsPascal).Owner
+        self.Put(seen, self.Index.Members(kind, Lowercase(owner) = Lowercase(BaseOf(kind))), kind)
+        return seen.List
+
+      if self.FTyping and not (self.Settings.IsOn('typing') or (i = before.Len())) then return Result
+      var scope := ScopeAt(self.LinesTo(p), self.IsPascal)
+      var locals := self.Index.Locals(scope)
+      // what the parameter takes comes first, and after it what has that type
+      var kind := self.Wanted()
+      if kind != '' then
+        for var v in self.Values(kind) do seen.Put(v.Text, v.Icon, v.Detail)
+        var fits: array of TSymbol
+        for var s in locals do
+          if Lowercase(s.Result_) = Lowercase(kind) then fits.Append(s)
+        self.Put(seen, fits)
+        if self.FTyping and (i = before.Len()) then return seen.List
+      self.Put(seen, locals)
+      if scope.Pascal and (scope.Owner != '') then self.Put(seen, self.Index.Members(scope.Owner, True), scope.Owner)
+      for var source in self.Index.Everything() do
+        var some: array of TSymbol
+        for var s in source.Symbols do
+          if (s.Owner = '') and not Begins(s.Name, '__') then some.Append(s)
+        self.Put(seen, some)
+      for var w in self.AllWords() do seen.Put(w.Text, w.Icon, w.Detail)
+      Result := seen.List
+      Result += Snippets(self.IsPascal)
+
+    // Each name once, with how it is declared
+    func Put(seen: TWordTable; list: array of TSymbol; kind: String = '')
+      for var s in list do
+        var what := s.Text
+        var i := FindIn(what, s.Name, 0)
+        if i >= 0 then what := Trimmed(what[i + s.Name.Len()..what.Len()])
+        if s.Kind in [ESymbolKind.Member, ESymbolKind.Value, ESymbolKind.Local] then
+          what := self.Index.SymbolType(s, kind)
+        elif Begins(what, '():') then
+          what := Trimmed(what[3..what.Len()])
+        seen.Put(s.Name, IconOf(s), if(what.Len() > 60) what[0..60] + ' ..' else what)
+
+func IconOf(s: TSymbol): String
+func AboutNames(all: array of TSymbol): String
+func Snippets(pascal: Bool): array of TSuggestion
+
+implementation
+{$hints off}
+{$jit max}
+
+func IconOf(s: TSymbol): String
+  switch s.Kind of
+    case ESymbolKind.Routine: return if(Begins(s.Text, 'property')) 'name-member' else 'name-routine'
+    case ESymbolKind.Kind:    return 'name-type'
+    case ESymbolKind.Value:   return 'name-value'
+    case ESymbolKind.Local:   return 'name-local'
+  return if(Lowercase(s.Result_) = s.Owner) 'name-choice' else 'name-member'
+
+func AboutNames(all: array of TSymbol): String
+  Result := ''
+  var doc := ''
+  for(var i := 0; i < Min(all.Len(), 8); i += 1) do
+    if Result != '' then Result += Chr(10)
+    Result += all[i].Text
+    if doc = '' then doc := all[i].Doc
+  if doc != '' then Result += Chr(10) + Chr(10) + doc
+
+func Snippets(pascal: Bool): array of TSuggestion
+  var nl := Chr(10)
+  if pascal then return [
+    Snippet('for', 'for {1:I} := 0 to {2:High(Arr)} do' + nl + '  {0}', 'counts'),
+    Snippet('function', 'function {1:Name}({2}): {3:Integer};' + nl + 'begin' + nl + '  {0}' + nl + 'end;', 'a function'),
+    Snippet('procedure', 'procedure {1:Name}({2});' + nl + 'begin' + nl + '  {0}' + nl + 'end;', 'a procedure'),
+    Snippet('begin', 'begin' + nl + '  {0}' + nl + 'end;', 'a block'),
+    Snippet('try', 'try' + nl + '  {1}' + nl + 'except' + nl + '  {0}' + nl + 'end;', 'catches errors')]
+  return [
+    Snippet('for', 'for var {1:x} in {2:list} do' + nl + '  {0}', 'each of a list'),
+    Snippet('fori', 'for(var {1:i} := 0; {1} < {2:n}; {1} += 1) do' + nl + '  {0}', 'counts'),
+    Snippet('func', 'func {1:Name}({2}): {3:Int}' + nl + '  {0}', 'a function'),
+    Snippet('class', 'type' + nl + '  {1:TName} = class' + nl + '    {0}', 'a class'),
+    Snippet('try', 'try' + nl + '  {1}' + nl + 'except on e: Exception do' + nl + '  {0}', 'catches errors')]
+

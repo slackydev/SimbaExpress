@@ -1,0 +1,99 @@
+// What the language itself has: these are made by the compiler. This file is not
+// run, it is only here for the editor to know them
+
+type
+  String = String
+  Int = Int
+  Double = Double
+  Bool = Bool
+  Char = Char
+  Pointer = Pointer
+  Variant = Variant
+  Int32 = Int
+  Int64 = Int
+  Int16 = Int
+  Int8 = Int
+  UInt64 = Int
+  UInt32 = Int
+  UInt16 = Int
+  UInt8 = Int
+  Byte = Int
+  Integer = Int
+  Cardinal = Int
+  PtrUInt = Int
+  Single = Double
+  Extended = Double
+  Boolean = Bool
+  AnsiString = String
+  UnicodeString = String
+  WideString = String
+  WideChar = Char
+
+// How many items there are
+func array.Len(): Int
+// The index of the last item, -1 if there is none
+func array.High(): Int
+func array.Low(): Int
+// Gives it another length. What is new is empty
+func array.SetLen(n: Int)
+// Puts one more at the end
+func array.Append(item: T)
+// Puts it before the item that is there now
+func array.Insert(index: Int; item: T)
+func array.Delete(index: Int)
+// Takes the first item that is equal to it away
+func array.Remove(item: T)
+// Takes the last one away, and returns it
+func array.Pop(): T
+// The items from start up to stop, without stop
+func array.Slice(start, stop: Int): array of T
+// One of its own, so that a change to it leaves this one as it is
+func array.Copy(): array of T
+func array.Contains(item: T): Bool
+// Where the first one is, or -1
+func array.IndexOf(item: T): Int
+func array.Reverse()
+func array.Reversed(): array of T
+func array.Concat(other: array of T): array of T
+// Smallest first, or in the order that compare says
+func array.Sort()
+func array.Sort(compare: lambda(T, T): Int)
+func array.Sorted(): array of T
+func array.Sorted(compare: lambda(T, T): Int): array of T
+func array.Sum(): T
+func array.Min(): T
+func array.Max(): T
+func array.Mean(): Double
+func array.Median(): Double
+func array.Variance(): Double
+func array.StdDev(): Double
+func array.ToStr(): String
+
+func set.Include(item: T)
+func set.Exclude(item: T)
+func set.Contains(item: T): Bool
+func set.Len(): Int
+func set.ToArray(): array of T
+func set.ToStr(): String
+
+func String.Len(): Int
+func String.High(): Int
+func String.Low(): Int
+func String.SetLen(n: Int)
+func String.Append(c: Char)
+func String.Insert(index: Int; c: Char)
+func String.Delete(index: Int)
+func String.Slice(start, stop: Int): String
+func String.Copy(): String
+func String.Contains(c: Char): Bool
+func String.IndexOf(c: Char): Int
+func String.Reversed(): String
+func String.Format(args: array of Variant): String
+
+func Int.ToStr(): String
+func Int.Next(): Int
+func Int.Prev(): Int
+func Double.ToStr(): String
+func Bool.ToStr(): String
+func Char.ToStr(): String
+func Pointer.ToStr(): String
