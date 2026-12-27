@@ -28,9 +28,14 @@ jobs:
             fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-linux
 
     steps:
-      - uses: actions/checkout@v6.0.1
+      # this repository has SHA-256 hashes, which actions/checkout does not get
+      - name: Get SimbaExpress
+        run: |
+          git init -q --object-format=sha256 .
+          git fetch -q --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
 
-      # no submodule: this repository is a SHA-256 one, and that of Express is not
+      # so it can be no submodule either: Express has SHA-1 hashes
       - name: Get Express
         run: |
           git clone -q https://github.com/slackydev/Express.git express

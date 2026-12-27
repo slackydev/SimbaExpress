@@ -365,7 +365,7 @@ func __ExpandPolygon(poly: TPointArray; amount: Double): TPointArray
     var k := Max(1 + n1x * n2x + n1y * n2y, 0.1)
     Result[i] := Point(Int32(Round(b.X + amount * (n1x + n2x) / k)), Int32(Round(b.Y + amount * (n1y + n2y) / k)))
 
-func TPolygon.Bounds(): TBox
+func TPointArray.Bounds(): TBox
   if self.system::Len() = 0 then return [0, 0, -1, -1]
   Result := [self[0].X, self[0].Y, self[0].X, self[0].Y]
   for var p in self do

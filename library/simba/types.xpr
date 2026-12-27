@@ -30,7 +30,7 @@ type
   TCircleArray   = array of TCircle
   TTriangleArray = array of TTriangle
 
-  TPolygon      = TPointArray // to be a type of its own, once Express has those
+  TPolygon      = type TPointArray
   TPolygonArray = array of TPolygon
 
   TByteArray    = array of UInt8
