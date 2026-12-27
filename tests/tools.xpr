@@ -1,3 +1,7 @@
+// Uses the library without a word
+func Corner(tpa: TPointArray): TPoint
+  return Point(tpa.Bounds().X1, tpa.Bounds().Y1)
+
 // Twice as much, in Express
 func Twice(n: Int32): Int32
   var x := n * 2

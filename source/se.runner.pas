@@ -28,7 +28,7 @@ uses
 
 const
   Prefix: array[Boolean] of string = (
-    'import ''simba.xpr'' as *; ',
+    'uses simba; ',
     '{$mode lape}uses simba; ');
 
 type
@@ -220,6 +220,7 @@ begin
       X := Prepare;
       X.OnOutput := @Output.Write_;
       X.OnRuntimeError := @Output.Error;
+      X.Context.ImplicitUnit := 'simba'; // imported files have the library as well
       X.Compile(Prefix[Output.IsPascal] + TextOf(FileName), FileName, Languages[Output.IsPascal]);
       if not Check then
       begin

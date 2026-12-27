@@ -6,4 +6,5 @@ var tpa: TPointArray := [Point(1, 1), Point(3, 5)]
 Check(AddUp(2, 3) = 5, 'a function in Pascal')
 Check(Twice(4) = 8, 'one in Express')
 Check(Middle(tpa) = Point(2, 3), 'the points are the same type')
+Check(Corner(tpa) = Point(1, 1), 'the library in an imported file')
 Done()
