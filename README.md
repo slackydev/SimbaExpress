@@ -39,8 +39,7 @@ for var group in tpa.Cluster(5).SortBySize(True) do
 `.xpr` files are Express, `.simba` and `.pas` files are Pascal. Either can be the main script, and
 either can use the other. For a script that was not saved yet, click on the language in the status bar.
 
-A main script has the library already. A file that is imported names what it uses: `uses simba;` in
-Pascal, `import 'simba.xpr' as *` in Express.
+Every script has the library already, and so has every file it imports.
 
 ## Building
 

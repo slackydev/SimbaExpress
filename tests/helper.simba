@@ -1,4 +1,3 @@
-uses simba;
 // Adds two numbers, in Pascal
 function AddUp(A, B: Integer): Integer;
 begin
