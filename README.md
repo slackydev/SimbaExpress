@@ -23,6 +23,7 @@ for var group in tpa.Cluster(5).SortBySize(True) do
   written in.
 - **Target**: hold the Target button and drag it over a window. A frame shows what will be picked.
 - **Colours**: auto colour aid (ACA), F7. Click on colours and it finds the space, the multipliers and the tolerance.
+  The wheel zooms, a drag moves the picture, and a drag with Shift takes all colours of an area.
 
 | | |
 |---|---|

@@ -21,7 +21,11 @@ import 'ide/host.xpr' as *
 type
   TAreaProc = lambda(TArea)
 
-  // A picture with its toolbar. A click tells the pixel, and a drag an area
+  // What the held button does: nothing yet, it moves the picture or takes an area
+  EHold = enum(None, Press, Pan, Area)
+
+  // A picture with its toolbar. A click takes the pixel, a drag moves the picture,
+  // and a drag with Shift takes an area
   TShotView = class(TColumn)
     var Shot: TShot
     var View: TImageView
@@ -29,7 +33,8 @@ type
     var Info: TText
     var OnArea: TAreaProc
     private var FFrom, FTo: TPlace
-    private var FDrags: Bool
+    private var FHold: EHold
+    private var FX, FY: Double         // of the picture, where the button went down
 
     @override
     constructor Create(tools: array of TWidget)
@@ -69,20 +74,33 @@ type
       var at_: TPlace := [Int32(Floor(p.X)), Int32(Floor(p.Y))]
       var inside := (at_.X >= 0) and (at_.Y >= 0) and (at_.X < self.Shot.Width) and (at_.Y < self.Shot.Height)
       if p.Kind = EPen.Down then
-        self.FFrom  := at_
-        self.FDrags := True
-      if self.FDrags then
+        self.FHold := if(p.Shift) EHold.Area else EHold.Press
+        self.FFrom := at_
+        self.FTo   := at_
+        self.FX    := p.X
+        self.FY    := p.Y
+      // how far it went in the window: a hand is never quite still in a click
+      var dx := (p.X - self.FX) * self.View.Zoom
+      var dy := (p.Y - self.FY) * self.View.Zoom
+      if (self.FHold = EHold.Press) and (dx * dx + dy * dy > 16) then
+        self.FHold := EHold.Pan
+        self.View.SetCss('cursor: move')
+      if self.FHold = EHold.Pan then self.View.Pan(dx, dy)
+      if self.FHold = EHold.Area then
         self.FTo := at_
         self.View.Repaint()
+
       var a := self.Area()
-      if self.FDrags and ((a.X2 > a.X1) or (a.Y2 > a.Y1)) then
+      if self.FHold = EHold.Area then
         self.Info.Text := AreaText(a) + '   ' + (a.X2 - a.X1 + 1).ToStr() + ' x ' + (a.Y2 - a.Y1 + 1).ToStr()
-      elif inside then
+      elif inside and (self.FHold != EHold.Pan) then
         self.Info.Text := at_.X.ToStr() + ', ' + at_.Y.ToStr() + '   $$' + HexText(self.Shot.Pixel(at_.X, at_.Y), 6)
-      if (p.Kind = EPen.Up) and self.FDrags then
-        self.FDrags := False
+      if (p.Kind = EPen.Up) and (self.FHold != EHold.None) then
+        var took := self.FHold != EHold.Pan
+        self.FHold := EHold.None
+        self.View.SetCss('')
         self.View.Repaint()
-        if (a.X2 >= a.X1) and (a.Y2 >= a.Y1) and (self.OnArea != nil) then self.OnArea(a)
+        if took and (a.X2 >= a.X1) and (a.Y2 >= a.Y1) and (self.OnArea != nil) then self.OnArea(a)
 
     // What is being dragged, as far as there is a picture
     func Area(): TArea
@@ -90,7 +108,7 @@ type
               Min(Max(self.FFrom.X, self.FTo.X), self.Shot.Width - 1), Min(Max(self.FFrom.Y, self.FTo.Y), self.Shot.Height - 1)]
 
     func PaintArea(c: TCanvas)
-      if not self.FDrags then return
+      if self.FHold != EHold.Area then return
       var a := self.Area()
       var p := self.View.FromWorld(a.X1, a.Y1)
       var q := self.View.FromWorld(a.X2 + 1, a.Y2 + 1)
@@ -124,6 +142,7 @@ type
       self.FList := new TColorList(none, lambda(c: Int32): TWidget
         return Row([Text('').Css('width: 34; height: 16; radius: 3; back: #' + HexText(SwapRed(c), 6)), Text('$$' + HexText(c, 6))]).Css('gap: 10; align: center'))
       self.FList.WhenEmpty('Click on what to find')
+      self.View.Info.Text := 'Drag to move, Shift+drag to take an area'
       self.FList.OnPick(lambda(i: Int)
         self.View.Info.Text := '$$' + HexText(self.Colors[i], 6))
       self.FSpace := Select(['RGB', 'HSV', 'HSL', 'XYZ', 'LAB', 'LCH', 'DELTAE'], 2).OnChange(lambda(i: Int)
