@@ -1,0 +1,13 @@
+// Finds colours in the window that was picked with the Target button
+var tpa := Target.FindColor($FFFFFF, 5)
+print tpa.Len(), 'pixels are nearly white'
+
+// groups of them that are near each other, the largest first
+var groups := tpa.Cluster(5).SortBySize(False)
+for(var i := 0; i < Min(groups.Len(), 5); i += 1) do
+  print groups[i].Len(), 'in', groups[i].Bounds()
+
+var img := Target.GetImage()
+img.DrawColor := $2020E0
+for var group in groups do img.DrawBox(group.Bounds())
+img.Show()

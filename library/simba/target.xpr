@@ -1,0 +1,446 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  TFinder finds things in pixels; TTarget is a finder over a window, the screen or an
+  image, that also has a mouse and a keyboard. Both take a box to look in; without one
+  it is all of it.
+*)
+unit SimbaTarget
+
+interface
+{$hints off}
+{$jit max}
+import 'simba/image.xpr' as *
+import 'simba/window.xpr' as *
+
+type
+  ETMFormula      = enum(CCORR, CCORR_NORMED, CCOEFF, CCOEFF_NORMED, SQDIFF, SQDIFF_NORMED)
+  EBrightnessAlgo = enum(MEAN, MIN, MAX)
+
+  // a box of an image, whose (0, 0) is at Offset for the script
+  TView = record
+    Pixels: array of UInt32
+    Width, Height: Int32
+    Box: TBox
+    Offset: TPoint
+
+@native('!host::FindColor')
+func __FindColor(ref v: TView; color: TColorTolerance): TPointArray
+@native('!host::CountColor')
+func __CountColor(ref v: TView; color: TColorTolerance; enough: Int32): Int32
+@native('!host::MatchColor')
+func __MatchColor(ref v: TView; color: TColor; space: EColorSpace; mul: TChannelMultipliers): TSingleMatrix
+@native('!host::FindImage')
+func __FindImage(ref v: TView; ref needle: TPicture; tolerance: Single; space: EColorSpace; mul: TChannelMultipliers; most: Int32): TPointArray
+@native('!host::FindEdges')
+func __FindEdges(ref v: TView; minDiff: Single; space: EColorSpace; mul: TChannelMultipliers): TPointArray
+@native('!host::FindDifference')
+func __FindDifference(ref a, b: TView; tolerance: Single): TPointArray
+@native('!host::Brightness')
+func __Brightness(ref v: TView; algo: Int32): Int32
+@native('!host::MatchTemplate')
+func __MatchTemplate(ref v: TView; ref templ: TPicture; formula: Int32; masked: Bool): TSingleMatrix
+
+const TM_SQDIFF := ETMFormula.SQDIFF
+const TM_SQDIFF_NORMED := ETMFormula.SQDIFF_NORMED
+const TM_CCORR := ETMFormula.CCORR
+const TM_CCORR_NORMED := ETMFormula.CCORR_NORMED
+const TM_CCOEFF := ETMFormula.CCOEFF
+const TM_CCOEFF_NORMED := ETMFormula.CCOEFF_NORMED
+
+const __ALL: TBox := [-1, -1, -1, -1]
+
+type
+  TFinder = class
+    var Image: TImage
+
+    @virtual
+    constructor Create()
+      pass
+    constructor Create(image: TImage)
+      self.Image := image
+
+    // the pixels in the box
+    @virtual
+    func View(bounds: TBox): TView
+      if self.Image = nil then raise new Exception('This finder has no image')
+      Result.Pixels := self.Image.P.Pixels
+      Result.Width := self.Image.P.Width
+      Result.Height := self.Image.P.Height
+      Result.Box := if(bounds = __ALL) self.Image.Bounds() else bounds
+
+    func MatchColor(color: TColor; colorSpace: EColorSpace; multipliers: TChannelMultipliers; bounds: TBox = __ALL): TSingleMatrix
+      var v := self.View(bounds)
+      return __MatchColor(v, color, colorSpace, multipliers)
+
+    func FindColor(color: TColorTolerance; bounds: TBox = __ALL): TPointArray
+      var v := self.View(bounds)
+      return __FindColor(v, color)
+    func FindColor(color: TColor; tolerance: Single; bounds: TBox = __ALL): TPointArray
+      return self.FindColor(ColorTolerance(color, tolerance), bounds)
+
+    func CountColor(color: TColorTolerance; bounds: TBox = __ALL): Int32
+      var v := self.View(bounds)
+      return __CountColor(v, color, -1)
+    func CountColor(color: TColor; tolerance: Single; bounds: TBox = __ALL): Int32
+      return self.CountColor(ColorTolerance(color, tolerance), bounds)
+
+    // stops at minCount
+    func HasColor(color: TColorTolerance; minCount: Int32 = 1; bounds: TBox = __ALL): Bool
+      var v := self.View(bounds)
+      return __CountColor(v, color, minCount) >= minCount
+    func HasColor(color: TColor; tolerance: Single; minCount: Int32 = 1; bounds: TBox = __ALL): Bool
+      return self.HasColor(ColorTolerance(color, tolerance), minCount, bounds)
+
+    func GetColor(p: TPoint): TColor
+      var v := self.View([p.X, p.Y, p.X, p.Y])
+      p := [p.X - v.Offset.X, p.Y - v.Offset.Y]
+      if (p.X < 0) or (p.Y < 0) or (p.X >= v.Width) or (p.Y >= v.Height) then return -1
+      return __Color(v.Pixels[p.Y * v.Width + p.X])
+    // of the points that are on it
+    func GetColors(points: TPointArray): TColorArray
+      if points.Len() = 0 then return Result
+      var v := self.View(points.Bounds())
+      for var p in points do
+        var x := p.X - v.Offset.X
+        var y := p.Y - v.Offset.Y
+        if (x >= 0) and (y >= 0) and (x < v.Width) and (y < v.Height) then Result += __Color(v.Pixels[y * v.Width + x])
+    func GetColorsMatrix(bounds: TBox = __ALL): TIntegerMatrix
+      return self.GetImage(bounds).ToMatrix()
+
+    func GetImage(bounds: TBox = __ALL): TImage
+      var v := self.View(bounds)
+      Result := new TImage()
+      Result.P := [v.Pixels, v.Width, v.Height]
+      return Result.Copy(v.Box)
+
+    func FindImageEx(image: TImage; tolerance: Single; colorSpace: EColorSpace; multipliers: TChannelMultipliers; maxToFind: Int32 = -1; bounds: TBox = __ALL): TPointArray
+      var v := self.View(bounds)
+      return __FindImage(v, image.P, tolerance, colorSpace, multipliers, maxToFind)
+    func FindImageEx(image: TImage; tolerance: Single; maxToFind: Int32 = -1; bounds: TBox = __ALL): TPointArray
+      return self.FindImageEx(image, tolerance, EColorSpace.RGB, DEFAULT_MULTIPLIERS, maxToFind, bounds)
+    // (-1, -1) when it is not there
+    func FindImage(image: TImage; tolerance: Single; colorSpace: EColorSpace; multipliers: TChannelMultipliers; bounds: TBox = __ALL): TPoint
+      var found := self.FindImageEx(image, tolerance, colorSpace, multipliers, 1, bounds)
+      return if(found.Len() > 0) found[0] else Point(-1, -1)
+    func FindImage(image: TImage; tolerance: Single; bounds: TBox = __ALL): TPoint
+      return self.FindImage(image, tolerance, EColorSpace.RGB, DEFAULT_MULTIPLIERS, bounds)
+
+    // where it fits best, and how well: 1 is the same
+    func FindTemplate(templ: TImage; ref match: Single; bounds: TBox = __ALL): TPoint
+      var v := self.View(bounds)
+      var m := __MatchTemplate(v, templ.P, Int32(ETMFormula.CCOEFF_NORMED), False)
+      match := 0
+      if m.Len() = 0 then return [-1, -1]
+      Result := m.ArgMax()
+      match := m[Result.Y][Result.X]
+      Result.X += Max(v.Box.X1, 0) + v.Offset.X
+      Result.Y += Max(v.Box.Y1, 0) + v.Offset.Y
+
+    func FindEdges(minDiff: Single; colorSpace: EColorSpace; multipliers: TChannelMultipliers; bounds: TBox = __ALL): TPointArray
+      var v := self.View(bounds)
+      return __FindEdges(v, minDiff, colorSpace, multipliers)
+    func FindEdges(minDiff: Single; bounds: TBox = __ALL): TPointArray
+      return self.FindEdges(minDiff, EColorSpace.RGB, DEFAULT_MULTIPLIERS, bounds)
+
+    func GetBrightness(algo: EBrightnessAlgo; bounds: TBox = __ALL): Int32
+      var v := self.View(bounds)
+      return __Brightness(v, Int32(algo))
+
+  ETargetKind = enum(DESKTOP, WINDOW, IMAGE)
+
+  TTargetOptions = class
+    var ForceFocus: Bool            // the window comes to the front before a click or key
+    var MousePressMin, MousePressMax: Int32
+    var MouseSpeed, MouseGravity, MouseWind: Double
+    var MouseTimeout: Int32
+    var KeyPressMin, KeyPressMax: Int32
+    constructor Create()
+      self.MousePressMin := 40
+      self.MousePressMax := 220
+      self.MouseSpeed := 10
+      self.MouseGravity := 11
+      self.MouseWind := 3
+      self.MouseTimeout := 15000
+      self.KeyPressMin := 20
+      self.KeyPressMax := 125
+
+  TTarget = class(TFinder)
+    var Kind: ETargetKind
+    var Window: TWindowHandle
+    var Options: TTargetOptions
+    // the part of the window that is (0, 0) for the script and all that it sees
+    var CustomClientArea: TBox
+    private var Frozen: TPicture
+    private var FrozenBox: TBox
+    private var IsFrozen: Bool
+    private var ImageMouse: TPoint  // of an image: it has no real one
+
+    @override
+    constructor Create()
+      self.Options := new TTargetOptions()
+      self.SetDesktop()
+
+    func SetDesktop()
+      self.SetWindow(GetDesktopWindow())
+      self.Kind := ETargetKind.DESKTOP
+    func SetWindow(window: TWindowHandle)
+      self.Kind := ETargetKind.WINDOW
+      self.Window := window
+      self.Image := nil
+      self.IsFrozen := False
+      self.CustomClientArea := __ALL
+    func SetImage(image: TImage)
+      self.Kind := ETargetKind.IMAGE
+      self.Image := image
+      self.IsFrozen := False
+      self.CustomClientArea := __ALL
+
+    // where it is on the screen
+    func ScreenBox(): TBox
+      if not self.Window.IsValid() then raise new Exception('The target window is gone')
+      Result := self.Window.GetBounds()
+      if self.CustomClientArea != __ALL then
+        Result := self.CustomClientArea.Offset(Result.TopLeft).Clip(Result)
+
+    property Width(): Int32
+      return if(self.Kind = ETargetKind.IMAGE) self.Image.P.Width else self.ScreenBox().Width
+    property Height(): Int32
+      return if(self.Kind = ETargetKind.IMAGE) self.Image.P.Height else self.ScreenBox().Height
+    property Size(): TSize
+      var b := self.Bounds
+      return [b.X2 + 1, b.Y2 + 1]
+    property Bounds(): TBox
+      if self.Kind = ETargetKind.IMAGE then return self.Image.Bounds()
+      var b := self.ScreenBox()
+      return [0, 0, b.X2 - b.X1, b.Y2 - b.Y1]
+
+    @override
+    func View(bounds: TBox): TView
+      if (self.Kind = ETargetKind.IMAGE) and not self.IsFrozen then return inherited(bounds)
+      var b: TBox
+      if self.IsFrozen then
+        b := self.FrozenBox
+        if bounds != __ALL then
+          b := [Max(bounds.X1, b.X1), Max(bounds.Y1, b.Y1), Min(bounds.X2, b.X2), Min(bounds.Y2, b.Y2)]
+          if (b.X2 < b.X1) or (b.Y2 < b.Y1) then return Result
+        Result.Pixels := self.Frozen.Pixels
+        Result.Width := self.Frozen.Width
+        Result.Height := self.Frozen.Height
+        Result.Offset := self.FrozenBox.TopLeft
+      else
+        var place := self.ScreenBox()
+        b := Box(0, 0, place.X2 - place.X1, place.Y2 - place.Y1)
+        if bounds != __ALL then b := [Max(bounds.X1, 0), Max(bounds.Y1, 0), Min(bounds.X2, b.X2), Min(bounds.Y2, b.Y2)]
+        if (b.X2 < b.X1) or (b.Y2 < b.Y1) then return Result
+        var inWindow := place.TopLeft - self.Window.GetBounds().TopLeft
+        var p := __Capture(self.Window, b.Offset(inWindow))
+        if p.Width = 0 then raise new Exception('The target could not be captured')
+        Result.Pixels := p.Pixels
+        Result.Width := p.Width
+        Result.Height := p.Height
+        Result.Offset := b.TopLeft
+      Result.Box := b.Offset(Point(-Result.Offset.X, -Result.Offset.Y))
+
+    // all finders see this picture of it, until UnFreezeImage
+    func FreezeImage(bounds: TBox = __ALL)
+      var v := self.View(bounds)
+      var whole := new TImage()
+      whole.P := [v.Pixels, v.Width, v.Height]
+      var b := v.Box.Clip(whole.Bounds())
+      // a copy: what is drawn on an image from now on is not to be seen
+      self.Frozen := whole.Part(b)
+      self.FrozenBox := b.Offset(v.Offset)
+      self.IsFrozen := True
+    func UnFreezeImage()
+      self.IsFrozen := False
+      self.Frozen.Pixels := nil
+    func IsImageFrozen(): Bool
+      return self.IsFrozen
+
+    func IsValid(): Bool
+      return if(self.Kind = ETargetKind.IMAGE) self.Image != nil else self.Window.IsValid()
+    func IsFocused(): Bool
+      return (self.Kind != ETargetKind.WINDOW) or self.Window.IsActive()
+    func Focus(): Bool
+      return (self.Kind != ETargetKind.WINDOW) or self.Window.Activate()
+
+    func ToStr(): String
+      if self.Kind = ETargetKind.IMAGE then return 'TTarget(' + self.Image.ToStr() + ')'
+      if self.Kind = ETargetKind.DESKTOP then return 'TTarget(desktop)'
+      return 'TTarget(' + self.Window.GetTitle() + ')'
+
+    // what changes in a time
+    func GetPixelDifference(waitTime: Int32; tolerance: Single; bounds: TBox = __ALL): TPointArray
+      var a := self.View(bounds)
+      Sleep(waitTime)
+      var b := self.View(bounds)
+      return __FindDifference(a, b, tolerance)
+    func GetPixelDifference(waitTime: Int32; bounds: TBox = __ALL): TPointArray
+      return self.GetPixelDifference(waitTime, 0, bounds)
+
+    // -- mouse ---------------------------------------------------------------------
+
+    func Ready()
+      if self.Options.ForceFocus and not self.IsFocused() then self.Focus()
+
+    property MouseXY(): TPoint
+      if self.Kind = ETargetKind.IMAGE then return self.ImageMouse
+      return __MousePosition() - self.ScreenBox().TopLeft
+    property MouseXY(p: TPoint)
+      self.MouseTeleport(p)
+    property MouseX(): Int32
+      return self.MouseXY.X
+    property MouseX(x: Int32)
+      self.MouseTeleport([x, self.MouseXY.Y])
+    property MouseY(): Int32
+      return self.MouseXY.Y
+    property MouseY(y: Int32)
+      self.MouseTeleport([self.MouseXY.X, y])
+
+    func MouseTeleport(p: TPoint)
+      if self.Kind = ETargetKind.IMAGE then
+        self.ImageMouse := p
+        return
+      self.Ready()
+      __MoveMouse(p + self.ScreenBox().TopLeft)
+
+    // Moves like a hand does, see TTargetOptions
+    func MouseMove(dest: TPoint)
+      if not self.__StartMove(dest, 0.5) then return
+      while __MoveState() = __MOVING do Sleep(2)
+      if __MoveState() = __TIMED_OUT then raise new Exception('MouseMove took longer than MouseTimeout')
+    func __StartMove(dest: TPoint; accuracy: Double): Bool
+      if self.Kind = ETargetKind.IMAGE then
+        self.ImageMouse := dest
+        return False
+      self.Ready()
+      var o := self.Options
+      var m: __TMouseMove
+      m.Window := self.Window
+      m.Offset := self.ScreenBox().TopLeft - self.Window.GetBounds().TopLeft
+      m.Dest := dest
+      m.Speed := o.MouseSpeed
+      m.Gravity := o.MouseGravity
+      m.Wind := o.MouseWind
+      m.Accuracy := accuracy
+      m.Timeout := o.MouseTimeout
+      __StartMove(m)
+      return True
+    // to a place in it, and not when the mouse is in it already
+    func MouseMove(b: TBox; forcedMove: Bool = False)
+      if forcedMove or not b.Contains(self.MouseXY) then self.MouseMove(b.RandomPointCenter())
+    func MouseMove(quad: TQuad; forcedMove: Bool = False)
+      if forcedMove or not quad.Contains(self.MouseXY) then self.MouseMove(quad.RandomPointCenter())
+
+    func MouseDown(button: EMouseButton)
+      self.Ready()
+      if self.Kind != ETargetKind.IMAGE then __MouseButton(Int32(button), True)
+    func MouseUp(button: EMouseButton)
+      if self.Kind != ETargetKind.IMAGE then __MouseButton(Int32(button), False)
+    func MouseClick(button: EMouseButton = EMouseButton.LEFT)
+      self.MouseDown(button)
+      Sleep(RandomLeft(Int64(self.Options.MousePressMin), Int64(self.Options.MousePressMax)))
+      self.MouseUp(button)
+    // more than 0 is down
+    func MouseScroll(scrolls: Int32)
+      var button := if(scrolls > 0) EMouseButton.SCROLL_DOWN else EMouseButton.SCROLL_UP
+      for(var i := 0; i < Abs(scrolls); i += 1) do
+        self.MouseDown(button)
+        self.MouseUp(button)
+        Sleep(Random(25, 90))
+    func MousePressed(button: EMouseButton): Bool
+      return (self.Kind != ETargetKind.IMAGE) and __MouseIsDown(Int32(button))
+
+    // -- keyboard ------------------------------------------------------------------
+
+    func KeyDown(key: EKeyCode)
+      self.Ready()
+      if self.Kind != ETargetKind.IMAGE then __Key(Int32(key), True)
+    func KeyUp(key: EKeyCode)
+      if self.Kind != ETargetKind.IMAGE then __Key(Int32(key), False)
+    func KeyPress(key: EKeyCode)
+      self.KeyDown(key)
+      Sleep(RandomLeft(Int64(self.Options.KeyPressMin), Int64(self.Options.KeyPressMax)))
+      self.KeyUp(key)
+    func KeyPressed(key: EKeyCode): Bool
+      return (self.Kind != ETargetKind.IMAGE) and __KeyIsDown(Int32(key))
+    func KeyCodeFromChar(c: Char): EKeyCode
+      var k := __KeyOfChar(c)
+      return EKeyCode(if(k < 0) 0 else k and $FFFF)
+    func KeySend(text: String)
+      const HELD: array[0..2] of EKeyCode := [EKeyCode.SHIFT, EKeyCode.CONTROL, EKeyCode.MENU]
+      for var c in text do
+        if c = #13 then continue
+        var k := if(c = #10) 13 else __KeyOfChar(c)
+        if k < 0 then raise new Exception('No key of this keyboard types "' + c + '"')
+        for(var i := 0; i < 3; i += 1) do
+          if ((k shr (16 + i)) and 1) != 0 then self.KeyDown(HELD[i])
+        self.KeyPress(EKeyCode(k and $FFFF))
+        for(var i := 2; i >= 0; i -= 1) do
+          if ((k shr (16 + i)) and 1) != 0 then self.KeyUp(HELD[i])
+        Sleep(RandomLeft(Int64(self.Options.KeyPressMin), Int64(self.Options.KeyPressMax)))
+
+// Moves the mouse while the script goes on with something else:
+//
+//   var mouse := new TASyncMouse(Target)
+//   mouse.Move([300, 200])
+//   while mouse.IsMoving do mouse.Destination := Target.FindColor(255, 5).Mean()
+//
+// There is one mouse: a new move, of any kind, takes over from the one before
+type
+  TASyncMouse = class
+    private var Owner: TTarget
+    private var Goal: TPoint
+    constructor Create(target: TTarget)
+      self.Owner := target
+    // it is there when it is this near
+    func Move(dest: TPoint; accuracy: Double = 1)
+      self.Goal := dest
+      self.Owner.__StartMove(dest, accuracy)
+    property IsMoving(): Bool
+      return __MoveState() = __MOVING
+    property Destination(): TPoint
+      return self.Goal
+    // it can be moved on the way
+    property Destination(dest: TPoint)
+      self.Goal := dest
+      __RedirectMove(dest)
+    // False if it was still going after timeout
+    func Wait(timeout: Int64 = -1): Bool
+      var stop := system::GetTickCount() + timeout
+      while self.IsMoving do
+        if (timeout >= 0) and (system::GetTickCount() > stop) then return False
+        Sleep(2)
+      return True
+    func Stop()
+      __StopMove()
+
+property TImage.Finder(): TFinder
+  return new TFinder(self)
+
+// How well templ is matched at each place where it fits in the image. A mask leaves
+// out what is black in the template
+func MatchTemplate(image, templ: TImage; formula: ETMFormula = ETMFormula.CCOEFF_NORMED): TSingleMatrix
+  var v := new TFinder(image).View(__ALL)
+  return __MatchTemplate(v, templ.P, Int32(formula), False)
+func MatchTemplateMask(image, templ: TImage; formula: ETMFormula = ETMFormula.CCOEFF_NORMED): TSingleMatrix
+  var v := new TFinder(image).View(__ALL)
+  return __MatchTemplate(v, templ.P, Int32(formula), True)
+func __ImageOf(matrix: TIntegerMatrix): TImage
+  Result := new TImage()
+  Result.FromMatrix(matrix)
+func MatchTemplate(image, templ: TIntegerMatrix; formula: ETMFormula = ETMFormula.CCOEFF_NORMED): TSingleMatrix
+  return MatchTemplate(__ImageOf(image), __ImageOf(templ), formula)
+func MatchTemplateMask(image, templ: TIntegerMatrix; formula: ETMFormula = ETMFormula.CCOEFF_NORMED): TSingleMatrix
+  return MatchTemplateMask(__ImageOf(image), __ImageOf(templ), formula)
+
+// What the editor has picked, or --target=
+var Target: TTarget := new TTarget()
+
+implementation
+
+for(var i := 1; i <= __ArgCount(); i += 1) do
+  if __Arg(i).StartsWith('--target=') then
+    var w := TWindowHandle(__Arg(i).After('=').ToInt(0))
+    if (w != 0) and w.IsValid() and (w != GetDesktopWindow()) then Target.SetWindow(w)

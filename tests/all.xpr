@@ -1,0 +1,15 @@
+// Runs the tests that are beside it, each in a process of its own:
+//   SimbaExpress --run tests/all.xpr
+var failed := 0
+for var file in DirList('tests') do
+  var name := PathExtractName(file)
+  if not name.StartsWith('test_') then continue
+  var output: String
+  var watch := MarkTime()
+  if RunProcess(__Arg(0), ['--run', file], output) = 0 then
+    print 'ok     ' + name, Round(MarkTime() - watch), 'ms'
+  else
+    failed += 1
+    print 'FAILED ' + name
+    print output
+if failed > 0 then raise new Exception(failed.ToStr() + ' tests failed')

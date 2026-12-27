@@ -1,0 +1,36 @@
+import 'check.xpr' as *
+
+var img := new TImage(100, 80)
+img.Fill($202020)
+img.DrawColor := $2020E0
+img.DrawFilled := True
+img.DrawBox([10, 20, 29, 39])
+img.Pixel[60, 60] := $3020E0
+
+var tpa := img.Finder.FindColor($2020E0, 0)
+Check(tpa.Len() = 400, 'all pixels of the box')
+Check(tpa.Bounds() = TBox([10, 20, 29, 39]), 'where it is')
+Check(img.Finder.CountColor($2020E0, 10) = 401, 'one that is nearly the same')
+Check(img.Finder.FindColor($2020E0, 0, [0, 0, 19, 29]).Len() = 100, 'a part of the image')
+Check(not img.Finder.HasColor($00FF00, 5), 'what is not there')
+
+// every colour space: a colour is itself, and ACA finds what it was given
+var colors: TColorArray := [$2020E0, $3020E0, $2818D8]
+for(var i := 0; i <= 6; i += 1) do
+  var space := EColorSpace(i)
+  Check(ColorDistance($2020E0, $2020E0, space, [1, 1, 1]) = 0, 'no distance in space ' + i.ToStr())
+  var best := GetBestColor(space, colors)
+  for var c in colors do
+    Check(ColorDistance(best.Color, c, space, best.Mods) <= best.Tolerance + 0.01, 'ACA in space ' + i.ToStr())
+
+// an image in an image, and its best match
+var part := img.Copy([5, 15, 34, 44])
+Check(img.Finder.FindImage(part, 0) = Point(5, 15), 'FindImage')
+var match := MatchTemplate(img, part, ETMFormula.SQDIFF_NORMED)
+Check(match.ArgMin() = Point(5, 15), 'MatchTemplate')
+
+img.Save('test.png', True)
+var again := new TImage('test.png')
+Check(again.Equals(img), 'a png has all of it')
+FileDelete('test.png')
+Done()

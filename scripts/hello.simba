@@ -1,0 +1,15 @@
+// Scripts for Simba run as they are
+var
+  Img: TImage;
+  TPA: TPointArray;
+begin
+  Img := new TImage(200, 100);
+  Img.Fill($FFFFFF);
+  Img.DrawColor := $0000FF;
+  Img.DrawFilled := True;
+  Img.DrawCircle([100, 50], 30);
+
+  TPA := Img.Finder.FindColor($0000FF, 0);
+  WriteLn(Length(TPA), ' red pixels, in the middle at ', TPA.Mean);
+  Img.Show();
+end.

@@ -1,0 +1,727 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Matrices: arrays of rows, m[y][x]. What MatchTemplate, MatchColor and
+  DistanceTransform give, and what is done with it.
+*)
+unit SimbaMatrix
+
+interface
+{$hints off}
+{$jit max}
+import 'simba/types.xpr' as *
+import 'simba/shapes.xpr' as *
+import 'simba/points.xpr' as *
+
+// -- TSingleMatrix --------------------------------------------------------------
+
+property TSingleMatrix.Height(): Int32
+  return Int32(self.system::Len())
+property TSingleMatrix.Width(): Int32
+  return if(self.system::Len() > 0) Int32(self[0].system::Len()) else 0
+property TSingleMatrix.Area(): Int32
+  return self.Width * self.Height
+func TSingleMatrix.SetSize(newWidth, newHeight: Int32)
+  self.system::SetLen(newHeight)
+  for (var y := 0; y < newHeight; y += 1) do self[y].system::SetLen(newWidth)
+// False if there is nothing in it
+func TSingleMatrix.GetSize(ref width, height: Int32): Bool
+  height := self.Height
+  width := self.Width
+  return (width > 0) and (height > 0)
+func TSingleMatrix.Copy(): TSingleMatrix
+  Result.system::SetLen(self.system::Len())
+  for (var y := 0; y < self.system::Len(); y += 1) do Result[y] := self[y].system::Copy()
+// the rows y1..y2
+func TSingleMatrix.Copy(y1, y2: Int32): TSingleMatrix
+  for (var y := Max(0, y1); y <= Min(y2, self.Height - 1); y += 1) do Result.Append(self[y].system::Copy())
+func TSingleMatrix.Crop(area: TBox): TSingleMatrix
+  var b := area.Clip([0, 0, self.Width - 1, self.Height - 1])
+  for (var y := b.Y1; y <= b.Y2; y += 1) do Result.Append(self[y].system::Slice(b.X1, b.X2 + 1))
+func TSingleMatrix.Fill(area: TBox; value: Single)
+  for (var y := Max(0, area.Y1); y <= Min(area.Y2, self.Height - 1); y += 1) do
+    for (var x := Max(0, area.X1); x <= Min(area.X2, self.Width - 1); x += 1) do self[y][x] := value
+func TSingleMatrix.Fill(value: Single)
+  self.Fill([0, 0, self.Width - 1, self.Height - 1], value)
+func TSingleMatrix.Flatten(): TSingleArray
+  var w := self.Width
+  Result.system::SetLen(w * self.Height)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[y * w + x] := self[y][x]
+// of the places that are inside
+func TSingleMatrix.GetValues(indices: TPointArray): TSingleArray
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then Result.Append(self[p.Y][p.X])
+func TSingleMatrix.SetValues(indices: TPointArray; values: TSingleArray)
+  if indices.system::Len() != values.system::Len() then raise new Exception('SetValues: ' + indices.system::Len().ToStr() + ' places and ' + values.system::Len().ToStr() + ' values')
+  var w := self.Width
+  var h := self.Height
+  for (var i := 0; i < indices.system::Len(); i += 1) do
+    var p := indices[i]
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := values[i]
+func TSingleMatrix.SetValue(indices: TPointArray; value: Single)
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := value
+// turned on its side: m[y][x] is in [x][y]
+func TSingleMatrix.Rot90(): TSingleMatrix
+  var w := self.Width
+  var h := self.Height
+  Result.SetSize(h, w)
+  for (var y := 0; y < h; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[x][y] := self[y][x]
+
+func TSingleMatrix.MinMax(ref minValue, maxValue: Single)
+  if self.Area = 0 then return
+  minValue := self[0][0]
+  maxValue := self[0][0]
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := self[y][x]
+      if v < minValue then minValue := v
+      if v > maxValue then maxValue := v
+func TSingleMatrix.Min(): Single
+  var other: Single
+  self.MinMax(Result, other)
+func TSingleMatrix.Max(): Single
+  var other: Single
+  self.MinMax(other, Result)
+func TSingleMatrix.Sum(): Double
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do Result += self[y][x]
+func TSingleMatrix.Mean(): Single
+  if self.Area = 0 then return 0
+  return Single(self.Sum() / self.Area)
+func TSingleMatrix.MeanStdev(ref mean_, stdev: Double)
+  mean_ := 0
+  stdev := 0
+  if self.Area = 0 then return
+  var sum, squares: Double
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := Double(self[y][x])
+      sum += v
+      squares += v * v
+  mean_ := sum / self.Area
+  stdev := Sqrt(Max(0.0, squares / self.Area - mean_ * mean_))
+func TSingleMatrix.ArgMax(): TPoint
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if self[y][x] > self[Result.Y][Result.X] then Result := Point(x, y)
+func TSingleMatrix.ArgMin(): TPoint
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if self[y][x] < self[Result.Y][Result.X] then Result := Point(x, y)
+// where a value is less than Value, or equal to it ..
+func TSingleMatrix.Indices(value: Single; comparator: EComparator): TPointArray
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if __Compare(Double(self[y][x]), Double(value), comparator) then Result.Append(Point(x, y))
+// where the Count highest are (or the lowest), the best first
+func TSingleMatrix.ArgMulti(count: Int32; hiLo: Bool): TPointArray
+  var best: TDoubleArray // of Result, kept in order
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := if(hiLo) Double(self[y][x]) else -Double(self[y][x])
+      var n := best.system::Len()
+      if (n >= count) and ((count <= 0) or (v <= best[n - 1])) then continue
+      if n < count then
+        best.Append(v)
+        Result.Append(Point(x, y))
+        n += 1
+      var i := n - 1
+      while (i > 0) and (best[Max(i - 1, 0)] < v) do
+        best[i] := best[i - 1]
+        Result[i] := Result[i - 1]
+        i -= 1
+      best[i] := v
+      Result[i] := Point(x, y)
+
+// makes the lowest Alpha and the highest Beta
+func TSingleMatrix.NormMinMax(alpha, beta: Single)
+  var lo, hi: Single
+  self.MinMax(lo, hi)
+  var scale := if(hi > lo) Double(beta - alpha) / (hi - lo) else 0.0
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do self[y][x] := Single((self[y][x] - lo) * scale + alpha)
+func TSingleMatrix.ToIntegerMatrix(): TIntegerMatrix
+  Result.SetSize(self.Width, self.Height)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do Result[y][x] := Int32(Trunc(self[y][x]))
+func TSingleMatrix.Equals(other: TSingleMatrix; epsilon: Single = 0): Bool
+  if (self.Width != other.Width) or (self.Height != other.Height) then return False
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if Abs(self[y][x] - other[y][x]) > epsilon then return False
+  return True
+func TSingleMatrix.ReplaceNaNAndInf(replaceWith: Single)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := self[y][x]
+      if (v != v) or (v - v != 0) then self[y][x] := replaceWith
+// the mean of the block around each; Block is odd
+func TSingleMatrix.Smoothen(block: Int32)
+  if (block <= 1) or (block % 2 = 0) or (self.Area = 0) then return
+  var w := self.Width
+  var h := self.Height
+  var r := block div 2
+  // sums of all to the left and above, one wider and higher
+  var sums: TDoubleArray
+  sums.SetLen((w + 1) * (h + 1))
+  for (var y := 0; y < h; y += 1) do
+    var row := 0.0
+    for (var x := 0; x < w; x += 1) do
+      row += self[y][x]
+      sums[(y + 1) * (w + 1) + x + 1] := sums[y * (w + 1) + x + 1] + row
+  for (var y := 0; y < h; y += 1) do
+    var y1 := Max(0, y - r) * (w + 1)
+    var y2 := Min(h, y + r + 1) * (w + 1)
+    for (var x := 0; x < w; x += 1) do
+      var x1 := Max(0, x - r)
+      var x2 := Min(w, x + r + 1)
+      self[y][x] := Single((sums[y2 + x2] - sums[y1 + x2] - sums[y2 + x1] + sums[y1 + x1]) / ((x2 - x1) * ((y2 - y1) div (w + 1))))
+// The tops (or the bottoms) of the landscape: those that are the highest of their
+// row and of their column, or of either of the two, the best first
+func TSingleMatrix.ArgExtrema(count: Int32; hiLo: Bool = True; xyIntersection: Bool = True): TPointArray
+  var w := self.Width
+  var h := self.Height
+  var sign := if(hiLo) 1 else -1
+  var byRow, byCol: TPointArray
+  for (var y := 0; y < h; y += 1) do
+    var x := 1
+    while x < w do
+      while (x < w) and (self[y][Min(x, w - 1)] * sign >= self[y][x - 1] * sign) do x += 1
+      if x < w then byRow.Append(Point(x - 1, y))
+      while (x < w) and (self[y][Min(x, w - 1)] * sign <= self[y][x - 1] * sign) do x += 1
+  for (var x := 0; x < w; x += 1) do
+    var y := 1
+    while y < h do
+      while (y < h) and (self[Min(y, h - 1)][x] * sign >= self[y - 1][x] * sign) do y += 1
+      if y < h then byCol.Append(Point(x, y - 1))
+      while (y < h) and (self[Min(y, h - 1)][x] * sign <= self[y - 1][x] * sign) do y += 1
+  Result := if(xyIntersection) byRow.Intersection(byCol) else byRow.Concat(byCol).Unique()
+  Result := Result.Sort([for var p in Result do Double(self[p.Y][p.X])], not hiLo)
+  if Result.system::Len() > count then Result.system::SetLen(count)
+// Each value times, or plus, a number
+func TSingleMatrix.Scaled(factor: Double; offset: Double = 0): TSingleMatrix
+  Result := self.Copy()
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do Result[y][x] := Single(self[y][x] * factor + offset)
+
+// -- TDoubleMatrix --------------------------------------------------------------
+
+property TDoubleMatrix.Height(): Int32
+  return Int32(self.system::Len())
+property TDoubleMatrix.Width(): Int32
+  return if(self.system::Len() > 0) Int32(self[0].system::Len()) else 0
+property TDoubleMatrix.Area(): Int32
+  return self.Width * self.Height
+func TDoubleMatrix.SetSize(newWidth, newHeight: Int32)
+  self.system::SetLen(newHeight)
+  for (var y := 0; y < newHeight; y += 1) do self[y].system::SetLen(newWidth)
+// False if there is nothing in it
+func TDoubleMatrix.GetSize(ref width, height: Int32): Bool
+  height := self.Height
+  width := self.Width
+  return (width > 0) and (height > 0)
+func TDoubleMatrix.Copy(): TDoubleMatrix
+  Result.system::SetLen(self.system::Len())
+  for (var y := 0; y < self.system::Len(); y += 1) do Result[y] := self[y].system::Copy()
+// the rows y1..y2
+func TDoubleMatrix.Copy(y1, y2: Int32): TDoubleMatrix
+  for (var y := Max(0, y1); y <= Min(y2, self.Height - 1); y += 1) do Result.Append(self[y].system::Copy())
+func TDoubleMatrix.Crop(area: TBox): TDoubleMatrix
+  var b := area.Clip([0, 0, self.Width - 1, self.Height - 1])
+  for (var y := b.Y1; y <= b.Y2; y += 1) do Result.Append(self[y].system::Slice(b.X1, b.X2 + 1))
+func TDoubleMatrix.Fill(area: TBox; value: Double)
+  for (var y := Max(0, area.Y1); y <= Min(area.Y2, self.Height - 1); y += 1) do
+    for (var x := Max(0, area.X1); x <= Min(area.X2, self.Width - 1); x += 1) do self[y][x] := value
+func TDoubleMatrix.Fill(value: Double)
+  self.Fill([0, 0, self.Width - 1, self.Height - 1], value)
+func TDoubleMatrix.Flatten(): TDoubleArray
+  var w := self.Width
+  Result.system::SetLen(w * self.Height)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[y * w + x] := self[y][x]
+// of the places that are inside
+func TDoubleMatrix.GetValues(indices: TPointArray): TDoubleArray
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then Result.Append(self[p.Y][p.X])
+func TDoubleMatrix.SetValues(indices: TPointArray; values: TDoubleArray)
+  if indices.system::Len() != values.system::Len() then raise new Exception('SetValues: ' + indices.system::Len().ToStr() + ' places and ' + values.system::Len().ToStr() + ' values')
+  var w := self.Width
+  var h := self.Height
+  for (var i := 0; i < indices.system::Len(); i += 1) do
+    var p := indices[i]
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := values[i]
+func TDoubleMatrix.SetValue(indices: TPointArray; value: Double)
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := value
+// turned on its side: m[y][x] is in [x][y]
+func TDoubleMatrix.Rot90(): TDoubleMatrix
+  var w := self.Width
+  var h := self.Height
+  Result.SetSize(h, w)
+  for (var y := 0; y < h; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[x][y] := self[y][x]
+
+func TDoubleMatrix.MinMax(ref minValue, maxValue: Double)
+  if self.Area = 0 then return
+  minValue := self[0][0]
+  maxValue := self[0][0]
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := self[y][x]
+      if v < minValue then minValue := v
+      if v > maxValue then maxValue := v
+func TDoubleMatrix.Min(): Double
+  var other: Double
+  self.MinMax(Result, other)
+func TDoubleMatrix.Max(): Double
+  var other: Double
+  self.MinMax(other, Result)
+func TDoubleMatrix.Sum(): Double
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do Result += self[y][x]
+func TDoubleMatrix.Mean(): Double
+  if self.Area = 0 then return 0
+  return Double(self.Sum() / self.Area)
+func TDoubleMatrix.MeanStdev(ref mean_, stdev: Double)
+  mean_ := 0
+  stdev := 0
+  if self.Area = 0 then return
+  var sum, squares: Double
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := Double(self[y][x])
+      sum += v
+      squares += v * v
+  mean_ := sum / self.Area
+  stdev := Sqrt(Max(0.0, squares / self.Area - mean_ * mean_))
+func TDoubleMatrix.ArgMax(): TPoint
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if self[y][x] > self[Result.Y][Result.X] then Result := Point(x, y)
+func TDoubleMatrix.ArgMin(): TPoint
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if self[y][x] < self[Result.Y][Result.X] then Result := Point(x, y)
+// where a value is less than Value, or equal to it ..
+func TDoubleMatrix.Indices(value: Double; comparator: EComparator): TPointArray
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if __Compare(Double(self[y][x]), Double(value), comparator) then Result.Append(Point(x, y))
+// where the Count highest are (or the lowest), the best first
+func TDoubleMatrix.ArgMulti(count: Int32; hiLo: Bool): TPointArray
+  var best: TDoubleArray // of Result, kept in order
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := if(hiLo) Double(self[y][x]) else -Double(self[y][x])
+      var n := best.system::Len()
+      if (n >= count) and ((count <= 0) or (v <= best[n - 1])) then continue
+      if n < count then
+        best.Append(v)
+        Result.Append(Point(x, y))
+        n += 1
+      var i := n - 1
+      while (i > 0) and (best[Max(i - 1, 0)] < v) do
+        best[i] := best[i - 1]
+        Result[i] := Result[i - 1]
+        i -= 1
+      best[i] := v
+      Result[i] := Point(x, y)
+
+// makes the lowest Alpha and the highest Beta
+func TDoubleMatrix.NormMinMax(alpha, beta: Double)
+  var lo, hi: Double
+  self.MinMax(lo, hi)
+  var scale := if(hi > lo) Double(beta - alpha) / (hi - lo) else 0.0
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do self[y][x] := Double((self[y][x] - lo) * scale + alpha)
+func TDoubleMatrix.ToIntegerMatrix(): TIntegerMatrix
+  Result.SetSize(self.Width, self.Height)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do Result[y][x] := Int32(Trunc(self[y][x]))
+func TDoubleMatrix.Equals(other: TDoubleMatrix; epsilon: Double = 0): Bool
+  if (self.Width != other.Width) or (self.Height != other.Height) then return False
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if Abs(self[y][x] - other[y][x]) > epsilon then return False
+  return True
+func TDoubleMatrix.ReplaceNaNAndInf(replaceWith: Double)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := self[y][x]
+      if (v != v) or (v - v != 0) then self[y][x] := replaceWith
+// the mean of the block around each; Block is odd
+func TDoubleMatrix.Smoothen(block: Int32)
+  if (block <= 1) or (block % 2 = 0) or (self.Area = 0) then return
+  var w := self.Width
+  var h := self.Height
+  var r := block div 2
+  // sums of all to the left and above, one wider and higher
+  var sums: TDoubleArray
+  sums.SetLen((w + 1) * (h + 1))
+  for (var y := 0; y < h; y += 1) do
+    var row := 0.0
+    for (var x := 0; x < w; x += 1) do
+      row += self[y][x]
+      sums[(y + 1) * (w + 1) + x + 1] := sums[y * (w + 1) + x + 1] + row
+  for (var y := 0; y < h; y += 1) do
+    var y1 := Max(0, y - r) * (w + 1)
+    var y2 := Min(h, y + r + 1) * (w + 1)
+    for (var x := 0; x < w; x += 1) do
+      var x1 := Max(0, x - r)
+      var x2 := Min(w, x + r + 1)
+      self[y][x] := Double((sums[y2 + x2] - sums[y1 + x2] - sums[y2 + x1] + sums[y1 + x1]) / ((x2 - x1) * ((y2 - y1) div (w + 1))))
+// The tops (or the bottoms) of the landscape: those that are the highest of their
+// row and of their column, or of either of the two, the best first
+func TDoubleMatrix.ArgExtrema(count: Int32; hiLo: Bool = True; xyIntersection: Bool = True): TPointArray
+  var w := self.Width
+  var h := self.Height
+  var sign := if(hiLo) 1 else -1
+  var byRow, byCol: TPointArray
+  for (var y := 0; y < h; y += 1) do
+    var x := 1
+    while x < w do
+      while (x < w) and (self[y][Min(x, w - 1)] * sign >= self[y][x - 1] * sign) do x += 1
+      if x < w then byRow.Append(Point(x - 1, y))
+      while (x < w) and (self[y][Min(x, w - 1)] * sign <= self[y][x - 1] * sign) do x += 1
+  for (var x := 0; x < w; x += 1) do
+    var y := 1
+    while y < h do
+      while (y < h) and (self[Min(y, h - 1)][x] * sign >= self[y - 1][x] * sign) do y += 1
+      if y < h then byCol.Append(Point(x, y - 1))
+      while (y < h) and (self[Min(y, h - 1)][x] * sign <= self[y - 1][x] * sign) do y += 1
+  Result := if(xyIntersection) byRow.Intersection(byCol) else byRow.Concat(byCol).Unique()
+  Result := Result.Sort([for var p in Result do Double(self[p.Y][p.X])], not hiLo)
+  if Result.system::Len() > count then Result.system::SetLen(count)
+// Each value times, or plus, a number
+func TDoubleMatrix.Scaled(factor: Double; offset: Double = 0): TDoubleMatrix
+  Result := self.Copy()
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do Result[y][x] := Double(self[y][x] * factor + offset)
+
+// -- TIntegerMatrix -------------------------------------------------------------
+
+property TIntegerMatrix.Height(): Int32
+  return Int32(self.system::Len())
+property TIntegerMatrix.Width(): Int32
+  return if(self.system::Len() > 0) Int32(self[0].system::Len()) else 0
+property TIntegerMatrix.Area(): Int32
+  return self.Width * self.Height
+func TIntegerMatrix.SetSize(newWidth, newHeight: Int32)
+  self.system::SetLen(newHeight)
+  for (var y := 0; y < newHeight; y += 1) do self[y].system::SetLen(newWidth)
+// False if there is nothing in it
+func TIntegerMatrix.GetSize(ref width, height: Int32): Bool
+  height := self.Height
+  width := self.Width
+  return (width > 0) and (height > 0)
+func TIntegerMatrix.Copy(): TIntegerMatrix
+  Result.system::SetLen(self.system::Len())
+  for (var y := 0; y < self.system::Len(); y += 1) do Result[y] := self[y].system::Copy()
+// the rows y1..y2
+func TIntegerMatrix.Copy(y1, y2: Int32): TIntegerMatrix
+  for (var y := Max(0, y1); y <= Min(y2, self.Height - 1); y += 1) do Result.Append(self[y].system::Copy())
+func TIntegerMatrix.Crop(area: TBox): TIntegerMatrix
+  var b := area.Clip([0, 0, self.Width - 1, self.Height - 1])
+  for (var y := b.Y1; y <= b.Y2; y += 1) do Result.Append(self[y].system::Slice(b.X1, b.X2 + 1))
+func TIntegerMatrix.Fill(area: TBox; value: Int32)
+  for (var y := Max(0, area.Y1); y <= Min(area.Y2, self.Height - 1); y += 1) do
+    for (var x := Max(0, area.X1); x <= Min(area.X2, self.Width - 1); x += 1) do self[y][x] := value
+func TIntegerMatrix.Fill(value: Int32)
+  self.Fill([0, 0, self.Width - 1, self.Height - 1], value)
+func TIntegerMatrix.Flatten(): TIntegerArray
+  var w := self.Width
+  Result.system::SetLen(w * self.Height)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[y * w + x] := self[y][x]
+// of the places that are inside
+func TIntegerMatrix.GetValues(indices: TPointArray): TIntegerArray
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then Result.Append(self[p.Y][p.X])
+func TIntegerMatrix.SetValues(indices: TPointArray; values: TIntegerArray)
+  if indices.system::Len() != values.system::Len() then raise new Exception('SetValues: ' + indices.system::Len().ToStr() + ' places and ' + values.system::Len().ToStr() + ' values')
+  var w := self.Width
+  var h := self.Height
+  for (var i := 0; i < indices.system::Len(); i += 1) do
+    var p := indices[i]
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := values[i]
+func TIntegerMatrix.SetValue(indices: TPointArray; value: Int32)
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := value
+// turned on its side: m[y][x] is in [x][y]
+func TIntegerMatrix.Rot90(): TIntegerMatrix
+  var w := self.Width
+  var h := self.Height
+  Result.SetSize(h, w)
+  for (var y := 0; y < h; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[x][y] := self[y][x]
+
+func TIntegerMatrix.MinMax(ref minValue, maxValue: Int32)
+  if self.Area = 0 then return
+  minValue := self[0][0]
+  maxValue := self[0][0]
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := self[y][x]
+      if v < minValue then minValue := v
+      if v > maxValue then maxValue := v
+func TIntegerMatrix.Min(): Int32
+  var other: Int32
+  self.MinMax(Result, other)
+func TIntegerMatrix.Max(): Int32
+  var other: Int32
+  self.MinMax(other, Result)
+func TIntegerMatrix.Sum(): Double
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do Result += self[y][x]
+func TIntegerMatrix.Mean(): Double
+  if self.Area = 0 then return 0
+  return Double(self.Sum() / self.Area)
+func TIntegerMatrix.MeanStdev(ref mean_, stdev: Double)
+  mean_ := 0
+  stdev := 0
+  if self.Area = 0 then return
+  var sum, squares: Double
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := Double(self[y][x])
+      sum += v
+      squares += v * v
+  mean_ := sum / self.Area
+  stdev := Sqrt(Max(0.0, squares / self.Area - mean_ * mean_))
+func TIntegerMatrix.ArgMax(): TPoint
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if self[y][x] > self[Result.Y][Result.X] then Result := Point(x, y)
+func TIntegerMatrix.ArgMin(): TPoint
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if self[y][x] < self[Result.Y][Result.X] then Result := Point(x, y)
+// where a value is less than Value, or equal to it ..
+func TIntegerMatrix.Indices(value: Int32; comparator: EComparator): TPointArray
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if __Compare(Double(self[y][x]), Double(value), comparator) then Result.Append(Point(x, y))
+// where the Count highest are (or the lowest), the best first
+func TIntegerMatrix.ArgMulti(count: Int32; hiLo: Bool): TPointArray
+  var best: TDoubleArray // of Result, kept in order
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := if(hiLo) Double(self[y][x]) else -Double(self[y][x])
+      var n := best.system::Len()
+      if (n >= count) and ((count <= 0) or (v <= best[n - 1])) then continue
+      if n < count then
+        best.Append(v)
+        Result.Append(Point(x, y))
+        n += 1
+      var i := n - 1
+      while (i > 0) and (best[Max(i - 1, 0)] < v) do
+        best[i] := best[i - 1]
+        Result[i] := Result[i - 1]
+        i -= 1
+      best[i] := v
+      Result[i] := Point(x, y)
+
+// -- TByteMatrix ----------------------------------------------------------------
+
+property TByteMatrix.Height(): Int32
+  return Int32(self.system::Len())
+property TByteMatrix.Width(): Int32
+  return if(self.system::Len() > 0) Int32(self[0].system::Len()) else 0
+property TByteMatrix.Area(): Int32
+  return self.Width * self.Height
+func TByteMatrix.SetSize(newWidth, newHeight: Int32)
+  self.system::SetLen(newHeight)
+  for (var y := 0; y < newHeight; y += 1) do self[y].system::SetLen(newWidth)
+// False if there is nothing in it
+func TByteMatrix.GetSize(ref width, height: Int32): Bool
+  height := self.Height
+  width := self.Width
+  return (width > 0) and (height > 0)
+func TByteMatrix.Copy(): TByteMatrix
+  Result.system::SetLen(self.system::Len())
+  for (var y := 0; y < self.system::Len(); y += 1) do Result[y] := self[y].system::Copy()
+// the rows y1..y2
+func TByteMatrix.Copy(y1, y2: Int32): TByteMatrix
+  for (var y := Max(0, y1); y <= Min(y2, self.Height - 1); y += 1) do Result.Append(self[y].system::Copy())
+func TByteMatrix.Crop(area: TBox): TByteMatrix
+  var b := area.Clip([0, 0, self.Width - 1, self.Height - 1])
+  for (var y := b.Y1; y <= b.Y2; y += 1) do Result.Append(self[y].system::Slice(b.X1, b.X2 + 1))
+func TByteMatrix.Fill(area: TBox; value: UInt8)
+  for (var y := Max(0, area.Y1); y <= Min(area.Y2, self.Height - 1); y += 1) do
+    for (var x := Max(0, area.X1); x <= Min(area.X2, self.Width - 1); x += 1) do self[y][x] := value
+func TByteMatrix.Fill(value: UInt8)
+  self.Fill([0, 0, self.Width - 1, self.Height - 1], value)
+func TByteMatrix.Flatten(): TByteArray
+  var w := self.Width
+  Result.system::SetLen(w * self.Height)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[y * w + x] := self[y][x]
+// of the places that are inside
+func TByteMatrix.GetValues(indices: TPointArray): TByteArray
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then Result.Append(self[p.Y][p.X])
+func TByteMatrix.SetValues(indices: TPointArray; values: TByteArray)
+  if indices.system::Len() != values.system::Len() then raise new Exception('SetValues: ' + indices.system::Len().ToStr() + ' places and ' + values.system::Len().ToStr() + ' values')
+  var w := self.Width
+  var h := self.Height
+  for (var i := 0; i < indices.system::Len(); i += 1) do
+    var p := indices[i]
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := values[i]
+func TByteMatrix.SetValue(indices: TPointArray; value: UInt8)
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := value
+// turned on its side: m[y][x] is in [x][y]
+func TByteMatrix.Rot90(): TByteMatrix
+  var w := self.Width
+  var h := self.Height
+  Result.SetSize(h, w)
+  for (var y := 0; y < h; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[x][y] := self[y][x]
+
+func TByteMatrix.MinMax(ref minValue, maxValue: UInt8)
+  if self.Area = 0 then return
+  minValue := self[0][0]
+  maxValue := self[0][0]
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := self[y][x]
+      if v < minValue then minValue := v
+      if v > maxValue then maxValue := v
+func TByteMatrix.Min(): UInt8
+  var other: UInt8
+  self.MinMax(Result, other)
+func TByteMatrix.Max(): UInt8
+  var other: UInt8
+  self.MinMax(other, Result)
+func TByteMatrix.Sum(): Double
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do Result += self[y][x]
+func TByteMatrix.Mean(): Double
+  if self.Area = 0 then return 0
+  return Double(self.Sum() / self.Area)
+func TByteMatrix.MeanStdev(ref mean_, stdev: Double)
+  mean_ := 0
+  stdev := 0
+  if self.Area = 0 then return
+  var sum, squares: Double
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := Double(self[y][x])
+      sum += v
+      squares += v * v
+  mean_ := sum / self.Area
+  stdev := Sqrt(Max(0.0, squares / self.Area - mean_ * mean_))
+func TByteMatrix.ArgMax(): TPoint
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if self[y][x] > self[Result.Y][Result.X] then Result := Point(x, y)
+func TByteMatrix.ArgMin(): TPoint
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if self[y][x] < self[Result.Y][Result.X] then Result := Point(x, y)
+// where a value is less than Value, or equal to it ..
+func TByteMatrix.Indices(value: UInt8; comparator: EComparator): TPointArray
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      if __Compare(Double(self[y][x]), Double(value), comparator) then Result.Append(Point(x, y))
+// where the Count highest are (or the lowest), the best first
+func TByteMatrix.ArgMulti(count: Int32; hiLo: Bool): TPointArray
+  var best: TDoubleArray // of Result, kept in order
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < self.Width; x += 1) do
+      var v := if(hiLo) Double(self[y][x]) else -Double(self[y][x])
+      var n := best.system::Len()
+      if (n >= count) and ((count <= 0) or (v <= best[n - 1])) then continue
+      if n < count then
+        best.Append(v)
+        Result.Append(Point(x, y))
+        n += 1
+      var i := n - 1
+      while (i > 0) and (best[Max(i - 1, 0)] < v) do
+        best[i] := best[i - 1]
+        Result[i] := Result[i - 1]
+        i -= 1
+      best[i] := v
+      Result[i] := Point(x, y)
+
+// -- TBooleanMatrix -------------------------------------------------------------
+
+property TBooleanMatrix.Height(): Int32
+  return Int32(self.system::Len())
+property TBooleanMatrix.Width(): Int32
+  return if(self.system::Len() > 0) Int32(self[0].system::Len()) else 0
+property TBooleanMatrix.Area(): Int32
+  return self.Width * self.Height
+func TBooleanMatrix.SetSize(newWidth, newHeight: Int32)
+  self.system::SetLen(newHeight)
+  for (var y := 0; y < newHeight; y += 1) do self[y].system::SetLen(newWidth)
+// False if there is nothing in it
+func TBooleanMatrix.GetSize(ref width, height: Int32): Bool
+  height := self.Height
+  width := self.Width
+  return (width > 0) and (height > 0)
+func TBooleanMatrix.Copy(): TBooleanMatrix
+  Result.system::SetLen(self.system::Len())
+  for (var y := 0; y < self.system::Len(); y += 1) do Result[y] := self[y].system::Copy()
+// the rows y1..y2
+func TBooleanMatrix.Copy(y1, y2: Int32): TBooleanMatrix
+  for (var y := Max(0, y1); y <= Min(y2, self.Height - 1); y += 1) do Result.Append(self[y].system::Copy())
+func TBooleanMatrix.Crop(area: TBox): TBooleanMatrix
+  var b := area.Clip([0, 0, self.Width - 1, self.Height - 1])
+  for (var y := b.Y1; y <= b.Y2; y += 1) do Result.Append(self[y].system::Slice(b.X1, b.X2 + 1))
+func TBooleanMatrix.Fill(area: TBox; value: Bool)
+  for (var y := Max(0, area.Y1); y <= Min(area.Y2, self.Height - 1); y += 1) do
+    for (var x := Max(0, area.X1); x <= Min(area.X2, self.Width - 1); x += 1) do self[y][x] := value
+func TBooleanMatrix.Fill(value: Bool)
+  self.Fill([0, 0, self.Width - 1, self.Height - 1], value)
+func TBooleanMatrix.Flatten(): TBooleanArray
+  var w := self.Width
+  Result.system::SetLen(w * self.Height)
+  for (var y := 0; y < self.Height; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[y * w + x] := self[y][x]
+// of the places that are inside
+func TBooleanMatrix.GetValues(indices: TPointArray): TBooleanArray
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then Result.Append(self[p.Y][p.X])
+func TBooleanMatrix.SetValues(indices: TPointArray; values: TBooleanArray)
+  if indices.system::Len() != values.system::Len() then raise new Exception('SetValues: ' + indices.system::Len().ToStr() + ' places and ' + values.system::Len().ToStr() + ' values')
+  var w := self.Width
+  var h := self.Height
+  for (var i := 0; i < indices.system::Len(); i += 1) do
+    var p := indices[i]
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := values[i]
+func TBooleanMatrix.SetValue(indices: TPointArray; value: Bool)
+  var w := self.Width
+  var h := self.Height
+  for var p in indices do
+    if (p.X >= 0) and (p.Y >= 0) and (p.X < w) and (p.Y < h) then self[p.Y][p.X] := value
+// turned on its side: m[y][x] is in [x][y]
+func TBooleanMatrix.Rot90(): TBooleanMatrix
+  var w := self.Width
+  var h := self.Height
+  Result.SetSize(h, w)
+  for (var y := 0; y < h; y += 1) do
+    for (var x := 0; x < w; x += 1) do Result[x][y] := self[y][x]
+
+implementation

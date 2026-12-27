@@ -1,0 +1,21 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What every script has without asking.
+*)
+unit Simba
+
+interface
+import 'simba/types.xpr' as *
+import 'simba/strings.xpr' as *
+import 'simba/shapes.xpr' as *
+import 'simba/points.xpr' as *
+import 'simba/matrix.xpr' as *
+import 'simba/color.xpr' as *
+import 'simba/image.xpr' as *
+import 'simba/window.xpr' as *
+import 'simba/target.xpr' as *
+import 'simba/misc.xpr' as *
+import 'simba/ocr.xpr' as *
+
+implementation

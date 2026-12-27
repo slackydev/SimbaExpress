@@ -1,0 +1,10 @@
+{$mode objfpc}{$H+}
+{$modeswitch advancedrecords}
+{$modeswitch typehelpers}
+{$modeswitch nestedprocvars}
+{$macro on}
+{$inline on}
+{$COPERATORS ON}
+{$scopedenums on}
+{$hints off}
+{$optimization autoinline}

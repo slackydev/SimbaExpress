@@ -1,0 +1,9 @@
+// An Express script with a part in Pascal
+import 'check.xpr' as *
+import 'helper.simba' as *
+import 'tools.xpr' as *
+var tpa: TPointArray := [Point(1, 1), Point(3, 5)]
+Check(AddUp(2, 3) = 5, 'a function in Pascal')
+Check(Twice(4) = 8, 'one in Express')
+Check(Middle(tpa) = Point(2, 3), 'the points are the same type')
+Done()

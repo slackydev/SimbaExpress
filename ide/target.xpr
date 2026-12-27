@@ -1,0 +1,94 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Picks a window: press the button, drag to the window and let go. A frame shows
+  which one it is on the way.
+*)
+unit IDETarget
+
+interface
+{$hints off}
+import 'system/ui/controls.xpr' as *
+import 'ide/host.xpr' as *
+{$jit max}
+
+type
+  TWindowProc = lambda(TWindowId)
+
+  // A frame on the screen that the mouse goes through: four thin windows, as not
+  // every desktop can show one with a hole in it
+  TScreenFrame = class
+    private var FSides: array of TWindow
+
+    func Around(a: TArea)
+      const THICK := 3
+      var w := Max(a.X2 - a.X1 + 1, 2 * THICK)
+      var h := Max(a.Y2 - a.Y1 + 1, 2 * THICK)
+      var sides: array of TArea := [
+        [a.X1, a.Y1, w, THICK], [a.X1, a.Y1 + h - THICK, w, THICK],
+        [a.X1, a.Y1, THICK, h], [a.X1 + w - THICK, a.Y1, THICK, h]]
+      var new_ := self.FSides.Len() = 0
+      for(var i := 0; i < 4; i += 1) do
+        if new_ then
+          var side := Overlay(10, 10)
+          side.Background := $FF4030
+          self.FSides.Append(side)
+        var s := self.FSides[i]
+        var scale := Max(s.Scale, 0.1)
+        s.PlaceAt(sides[i].X1 / scale, sides[i].Y1 / scale)
+        s.Resize(sides[i].X2 / scale, sides[i].Y2 / scale)
+        if new_ then s.Open()
+
+    func Close()
+      for var s in self.FSides do s.Close()
+      self.FSides := []
+
+  TTargetButton = class(TButton)
+    var OnPicked: TWindowProc
+    var OnMoved: TWindowProc         // on the way
+    private var FFrame: TScreenFrame
+    private var FTimer: TTimer
+    private var FOver: TWindowId
+
+    constructor Create()
+      inherited('Target')
+      self.Icon('select')
+      self.Tip('Press, drag to a window and let go')
+
+    func Look()
+      var over := WindowAt(MousePlace(), ProcessId())
+      if over = self.FOver then return
+      self.FOver := over
+      self.FFrame.Around(WindowArea(over))
+      if self.OnMoved != nil then self.OnMoved(over)
+
+    func Stop()
+      if self.FTimer = nil then return
+      self.FTimer.Stop()
+      self.FTimer := nil
+      self.FFrame.Close()
+
+    @override
+    func Input(e: TInputEvent)
+      if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) then
+        self.Stop()
+        self.FOver  := 0
+        self.FFrame := new TScreenFrame()
+        self.FTimer := self.Every(30, addr(self.Look))
+        self.Css('cursor: cross')
+        e.Handled := True
+      elif (e.Kind = EEvent.MouseUp) and (self.FTimer != nil) then
+        // a click alone picks nothing
+        var inside := (e.Pos.x >= 0) and (e.Pos.y >= 0) and (e.Pos.x < self.Width) and (e.Pos.y < self.Height)
+        if not inside then self.Look()
+        self.Stop()
+        self.Css('cursor: arrow')
+        e.Handled := True
+        if self.OnPicked != nil then self.OnPicked(if(inside) 0 else self.FOver)
+      else
+        inherited(e)
+
+    @override
+    func Forget()
+      self.Stop()
+      inherited()

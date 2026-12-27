@@ -1,0 +1,373 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Reads the text of pixel fonts: those without antialiasing, where a letter has the
+  same pixels each time. After Jarl's SimpleOCR, and what Olly made of it in Simba.
+
+    var font := TPixelOCR.LoadFont('fonts/Plain 12', 3)
+    var ocr: TPixelOCR
+    ocr.Tolerance := 20
+    print ocr.RecognizeLines(Target.GetImage(), font)
+
+  A font is a folder of images, 32.bmp to 126.bmp by the code of the letter: white is
+  the letter, and red its shadow.
+*)
+unit SimbaOCR
+
+interface
+{$hints off}
+import 'simba/misc.xpr' as *
+{$jit max}
+
+type
+  TPixelGlyph = class
+    var Value: Char
+    var Width, Left: Int32              // of its image, and where the letter is in it
+    var Points, Shadow: TPointArray     // from Left on
+    var Around: TPointArray             // what is no letter, for one without a shadow
+    var Bounds: TBox                    // of the letter and its shadow
+    var Best: Int32                     // the hits of a perfect match
+    var P, S, A: TIntegerArray          // the same, as places in the pixels of an image
+
+  TPixelFont = class
+    var Glyphs: array of TPixelGlyph
+    var SpaceWidth: Int32
+    var Reach: TBox                     // all that any letter looks at
+    var HasShadow: Bool
+    private var Stride: Int32
+
+    func Find(c: Char): TPixelGlyph
+      for var g in self.Glyphs do
+        if g.Value = c then return g
+      raise new Exception('The font has no "' + c + '"')
+
+    func Prepare(width: Int32)
+      if self.Glyphs.Len() = 0 then raise new Exception('The font is empty')
+      if width = self.Stride then return
+      self.Stride := width
+      for var g in self.Glyphs do
+        g.P := [for var p in g.Points do p.Y * width + p.X]
+        g.S := [for var p in g.Shadow do p.Y * width + p.X]
+        g.A := [for var p in g.Around do p.Y * width + p.X]
+
+    func Add(c: Char; image: TImage)
+      var g := new TPixelGlyph()
+      g.Value := c
+      g.Width := image.Width
+      if c > #32 then
+        g.Points := image.Finder.FindColor($FFFFFF, 0)
+        if g.Points.Len() = 0 then return
+        g.Left := g.Points.Bounds().X1
+        g.Points := g.Points.Offset(-g.Left, 0)
+        g.Shadow := image.Finder.FindColor($0000FF, 0).Offset(-g.Left, 0)
+        g.Bounds := g.Points.Bounds()
+        if g.Shadow.Len() > 0 then
+          self.HasShadow := True
+          g.Bounds := g.Bounds.Combine(g.Shadow.Bounds())
+        else
+          g.Around := g.Points.Invert(g.Bounds.Expand(1))
+        g.Best := g.Points.Len() + g.Shadow.Len() + g.Around.Len()
+        self.Reach := self.Reach.Combine(g.Bounds.Expand(1))
+      self.Glyphs += g
+
+    // the pixels of a text, and the width of it. Its shadow as well
+    func Place(text: String; ref shadow: TPointArray; ref width: Int32): TPointArray
+      shadow := nil
+      width := 0
+      for var c in text do
+        var g := self.Find(c)
+        Result += g.Points.Offset(width + g.Left, 0)
+        shadow += g.Shadow.Offset(width + g.Left, 0)
+        width += g.Width
+
+  TPixelOCRMatch = record
+    Text: String
+    Hits: Int32
+    Bounds: TBox
+
+  TPixelOCR = record
+    Tolerance: Single                   // between the pixels of one letter
+    ShadowTolerance: Int32              // how light a shadow can be
+    Whitelist: set of Char              // only these letters, none is all
+    MaxWalk: Int32                      // stops after so many columns without a letter. 0: never
+    MaxLen: Int32                       // stops at so many letters. 0: never
+    Matches: array of TPixelOCRMatch    // of what was read last
+
+func __Scaled(points: TPointArray; offset: TPoint; scale: Int32): TPointArray
+  scale := Max(1, scale)
+  Result.SetLen(points.Len() * scale * scale)
+  var n := 0
+  for var p in points do
+    for(var y := 0; y < scale; y += 1) do
+      for(var x := 0; x < scale; x += 1) do
+        Result[n] := [offset.X + p.X * scale + x, offset.Y + p.Y * scale + y]
+        n += 1
+
+@static
+func TPixelOCR.LoadFont(folder: String; spaceWidth: Int32): TPixelFont
+  if not DirExists(folder) then raise new Exception('There is no folder "' + folder + '"')
+  Result := new TPixelFont()
+  Result.SpaceWidth := spaceWidth
+  for(var c := 32; c < 127; c += 1) do
+    for var ext in ['.bmp', '.png'] do
+      var name := PathJoin([folder, c.ToStr() + ext])
+      if FileExists(name) then
+        Result.Add(Chr(c), new TImage(name))
+        break
+@static
+func TPixelOCR.LoadFont(images: TImageArray; spaceWidth: Int32): TPixelFont
+  Result := new TPixelFont()
+  Result.SpaceWidth := spaceWidth
+  for(var c := 32; c < Min(127, images.Len()); c += 1) do
+    if images[c] != nil then Result.Add(Chr(c), images[c])
+@static
+func TPixelOCR.LoadFont(zipFile, zipDir: String; spaceWidth: Int32): TPixelFont
+  Result := new TPixelFont()
+  Result.SpaceWidth := spaceWidth
+  for(var c := 32; c < 127; c += 1) do
+    var data := ZipRead(zipFile, zipDir + '/' + c.ToStr() + '.bmp', '')
+    if data = '' then data := ZipRead(zipFile, zipDir + '/' + c.ToStr() + '.png', '')
+    if data = '' then continue
+    var image := new TImage()
+    image.FromFileData(data)
+    Result.Add(Chr(c), image)
+
+@static
+func TPixelOCR.TextToTPA(font: TPixelFont; text: String; offset: TPoint; scale: Int32 = 1): TPointArray
+  var shadow: TPointArray
+  var width: Int32
+  var points := font.Place(text, shadow, width)
+  if points.Len() = 0 then return points
+  var top := points.Bounds().Y1
+  if shadow.Len() > 0 then top := Min(top, shadow.Bounds().Y1)
+  return __Scaled(points.Offset(0, -top), offset, scale)
+
+func TImage.DrawText(font: TPixelFont; text: String; position: TPoint; scale: Int32 = 1)
+  var shadow: TPointArray
+  var width: Int32
+  var points := font.Place(text, shadow, width)
+  var color := self.DrawColor
+  self.DrawColor := 0
+  self.DrawTPA(__Scaled(shadow, position, scale))
+  self.DrawColor := color
+  self.DrawTPA(__Scaled(points, position, scale))
+
+// tol is squared, of 0..255
+func __Same(a, b: UInt32; tol: Double): Bool
+  if ((a xor b) and $FFFFFF) = 0 then return True
+  if tol <= 0 then return False
+  var dr := Int32((a shr 16) and $FF) - Int32((b shr 16) and $FF)
+  var dg := Int32((a shr 8) and $FF) - Int32((b shr 8) and $FF)
+  var db := Int32(a and $FF) - Int32(b and $FF)
+  return dr * dr + dg * dg + db * db <= tol
+func __Dark(p: UInt32; tol: Int32): Bool
+  return (Int32((p shr 16) and $FF) <= tol) and (Int32((p shr 8) and $FF) <= tol) and (Int32(p and $FF) <= tol + 5)
+
+// One image that is read. In black and white the text is the white
+type
+  __TReading = class
+    var Pixels: array of UInt32
+    var W, H: Int32
+    var Font: TPixelFont
+    var White: Bool
+    var Tol: Double
+    var ShadowTol: Int32
+    var Hits: Int32
+    var Any: Bool
+
+    constructor Create(image: TImage; font: TPixelFont; ref ocr: TPixelOCR)
+      self.Pixels := image.P.Pixels
+      self.W := image.Width
+      self.H := image.Height
+      self.Font := font
+      var none: set of Char
+      self.Any := ocr.Whitelist = none
+      font.Prepare(self.W)
+      self.White := True
+      for(var i := 0; i < self.Pixels.Len(); i += 1) do
+        var c := self.Pixels[i] and $FFFFFF
+        if (c != 0) and (c != $FFFFFF) then
+          self.White := False
+          break
+      self.Tol := if(self.White) 0.0 else Sqr(ocr.Tolerance / 100 * 441.6729559300637)
+      self.ShadowTol := if(self.White) 0 else ocr.ShadowTolerance
+
+    // how well a letter fits, -1 if it does not
+    func Compare(g: TPixelGlyph; from: Int32): Int32
+      for(var i := 0; i < g.S.Len(); i += 1) do
+        if not __Dark(self.Pixels[from + g.S[i]], self.ShadowTol) then return -1
+      var first := self.Pixels[from + g.P[0]]
+      if self.White then
+        if (first and $FFFFFF) != $FFFFFF then return -1
+      elif self.Font.HasShadow and __Dark(first, self.ShadowTol * 2) then
+        return -1
+      for(var i := 1; i < g.P.Len(); i += 1) do
+        if not __Same(self.Pixels[from + g.P[i]], first, self.Tol) then return -1
+      var misses := 0
+      var enough := (g.A.Len() + 1) div 2
+      for(var i := 0; i < g.A.Len(); i += 1) do
+        if __Same(self.Pixels[from + g.A[i]], first, self.Tol) then
+          misses += 1
+          if misses >= enough then return -1
+      return g.Best - misses
+
+    // the letter that starts there with more hits than Hits
+    func Match(x, y: Int32): TPixelGlyph
+      Result := nil
+      var room := if(self.Font.HasShadow) 0 else 1
+      for var g in self.Font.Glyphs do
+        if g.Best <= self.Hits then continue
+        if (x + g.Bounds.X1 < room) or (y + g.Bounds.Y1 < room) or (x + g.Bounds.X2 + room >= self.W) or (y + g.Bounds.Y2 + room >= self.H) then continue
+        var n := self.Compare(g, y * self.W + x)
+        if n > self.Hits then
+          self.Hits := n
+          Result := g
+
+    // the columns where no letter can start: all that it would look at is one colour
+    func PlainColumns(y: Int32): TBooleanArray
+      Result.SetLen(self.W)
+      var r := self.Font.Reach
+      var y1 := Max(0, y + r.Y1)
+      var y2 := Min(self.H - 1, y + r.Y2)
+      var run := 0
+      for(var x := r.X1; x < self.W + r.X2; x += 1) do
+        var plain := True
+        if (x >= 0) and (x < self.W) then
+          var c := self.Pixels[y1 * self.W + Max(0, x - 1)] and $FFFFFF
+          for(var k := y1; k <= y2; k += 1) do
+            if (self.Pixels[k * self.W + x] and $FFFFFF) != c then
+              plain := False
+              break
+        run := if(plain) run + 1 else 0
+        if (run >= r.Width) and (x - r.X2 >= 0) and (x - r.X2 < self.W) then Result[x - r.X2] := True
+
+    func Row(ref ocr: TPixelOCR; x, y, maxX: Int32; whole: Bool): TPixelOCRMatch
+      if (self.W = 0) or (self.H = 0) or (y < -self.Font.Reach.Y2) or (y >= self.H) then return Result
+      x := Max(x, 0)
+      maxX := Min(maxX, self.W - 1)
+      var plain := self.PlainColumns(y)
+      var space := 0
+      while x <= maxX do
+        if not whole then
+          if (ocr.MaxWalk != 0) and (space >= ocr.MaxWalk) then break
+          if (ocr.MaxLen != 0) and (Result.Text.Len() >= ocr.MaxLen) then break
+        self.Hits := 0
+        var g := if(plain[x]) nil else self.Match(x, y)
+        if g = nil then
+          space += 1
+          x += 1
+          continue
+        // one with more hits that starts inside of this one is the right one
+        var ahead := 1
+        while (ahead < g.Bounds.Width) and (x + ahead <= maxX) do
+          var other := if(plain[x + ahead]) nil else self.Match(x + ahead, y)
+          if other = nil then
+            ahead += 1
+          else
+            g := other
+            x += ahead
+            space += ahead
+            ahead := 1
+        if self.Any or (g.Value in ocr.Whitelist) then
+          var b := g.Bounds.Offset(x, y)
+          if Result.Text = '' then
+            Result.Bounds := b
+          else
+            Result.Bounds := Result.Bounds.Combine(b)
+            if space >= self.Font.SpaceWidth then Result.Text += ' '
+          Result.Text += g.Value
+          Result.Hits += self.Hits
+        space := 0
+        x += g.Bounds.Width
+
+    func Rows(ref ocr: TPixelOCR; b: TBox; whole: Bool): array of TPixelOCRMatch
+      if b = __ALL then b := [0, 0, self.W - 1, self.H - 1]
+      b.Y1 := Max(b.Y1, 0)
+      b.Y2 := Min(b.Y2, self.H - 1)
+      if b.Y1 > b.Y2 then return Result
+      Result.SetLen(b.Y2 - b.Y1 + self.Font.Reach.Y2 + 1)
+      var none: TPixelOCRMatch
+      for(var i := 0; i < Result.Len(); i += 1) do
+        var m := self.Row(ocr, b.X1, b.Y1 - self.Font.Reach.Y2 + i, b.X2, whole)
+        Result[i] := if((m.Bounds.Y1 < b.Y1) or (m.Bounds.Y1 > b.Y2)) none else m
+
+// the line whose letters have their top at p.Y
+func TPixelOCR.Recognize(image: TImage; font: TPixelFont; p: TPoint): String
+  var r := new __TReading(image, font, self)
+  var m := r.Row(self, p.X, p.Y, image.Width - 1, False)
+  self.Matches := [m]
+  return m.Text
+
+// the one line that is the most like text
+func TPixelOCR.Recognize(image: TImage; font: TPixelFont; bounds: TBox = __ALL): String
+  var r := new __TReading(image, font, self)
+  var best: TPixelOCRMatch
+  for var m in r.Rows(self, bounds, False) do
+    if m.Hits > best.Hits then best := m
+  self.Matches := [best]
+  return best.Text
+
+func __LooksLikeText(s: String): Bool
+  var n := 0
+  for var c in s do
+    if c.IsAlphaNum or '%&#$[]{}@!?'.Contains('' + c) then n += 1
+  return (n > 0) and (n >= s.Len() div 2)
+
+func TPixelOCR.RecognizeLines(image: TImage; font: TPixelFont; bounds: TBox = __ALL): TStringArray
+  var r := new __TReading(image, font, self)
+  self.Matches := nil
+  var rows := r.Rows(self, bounds, True)
+  for(var i := 0; i < rows.Len(); i += 1) do
+    if not __LooksLikeText(rows[i].Text) then rows[i].Hits := 0
+  // a row is a line if none near to it has more
+  var near := font.Reach.Height div 2
+  for(var i := 0; i < rows.Len(); i += 1) do
+    var best := rows[i].Hits > 0
+    for(var k := Max(0, i - near); best and (k <= Min(rows.Len() - 1, i + near)); k += 1) do
+      if (rows[k].Hits > rows[i].Hits) or ((rows[k].Hits = rows[i].Hits) and (k < i)) then best := False
+    if best then
+      Result += rows[i].Text
+      self.Matches += rows[i]
+
+// Looks for a text that is known: how well it is found, 0..1, and Matches[0] has where
+func TPixelOCR.Locate(image: TImage; font: TPixelFont; text: String): Single
+  self.Matches := nil
+  var shadow: TPointArray
+  var width: Int32
+  var points := font.Place(text, shadow, width)
+  if points.Len() = 0 then return 0
+  var b := points.Bounds()
+  if shadow.Len() > 0 then b := b.Combine(shadow.Bounds())
+  points := points.Offset(0, -b.Y1)
+  var around := points.Invert([0, 0, width - 1, b.Y2 - b.Y1])
+  if around.Len() = 0 then return 0
+  var r := new __TReading(image, font, self)
+  var ink := [for var p in points do p.Y * r.W + p.X]
+  var bare := [for var p in around do p.Y * r.W + p.X]
+  var size := points.Bounds().Combine(around.Bounds())
+  var least := around.Len()
+  var found: TPoint
+  for(var y := 0; (y < r.H - size.Y2) and (least > 0); y += 1) do
+    for(var x := 0; (x < r.W - size.X2) and (least > 0); x += 1) do
+      var from := y * r.W + x
+      var first := r.Pixels[from + ink[0]]
+      if r.White and ((first and $FFFFFF) != $FFFFFF) then continue
+      var bad := 0
+      for(var i := 1; i < ink.Len(); i += 1) do
+        if not __Same(r.Pixels[from + ink[i]], first, r.Tol) then
+          bad := least
+          break
+      for(var i := 0; (i < bare.Len()) and (bad < least); i += 1) do
+        if __Same(r.Pixels[from + bare[i]], first, r.Tol) then bad += 1
+      if bad < least then
+        least := bad
+        found := [x, y]
+  Result := Single(1 - Double(least) / around.Len())
+  if Result > 0 then
+    var m: TPixelOCRMatch
+    m.Text := text
+    m.Hits := Int32(Round(Result * 100))
+    m.Bounds := points.Bounds().Offset(found)
+    self.Matches += m
+
+implementation

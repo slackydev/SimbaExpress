@@ -1,0 +1,222 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Pictures of the target: TShotView shows one and tells about the pixel under the
+  mouse, and the colour tool finds the colour, tolerance and multipliers that match
+  what was clicked with the least of anything else. That is ACA, auto colour aid,
+  which Jarl made for Simba long ago; the math is in source/se.color.pas.
+*)
+unit IDEColors
+
+interface
+{$hints off}
+import 'system/ui/world.xpr' as *
+import 'system/ui/list.xpr' as *
+import 'system/ui/fields.xpr' as *
+import 'system/ui/popup.xpr' as *
+import 'system/ui/files.xpr' as *
+import 'ide/host.xpr' as *
+{$jit max}
+
+type
+  TAreaProc = lambda(TArea)
+
+  // A picture with its toolbar. A click tells the pixel, and a drag an area
+  TShotView = class(TColumn)
+    var Shot: TShot
+    var View: TImageView
+    var Bar: TRow
+    var Info: TText
+    var OnArea: TAreaProc
+    private var FFrom, FTo: TPlace
+    private var FDrags: Bool
+
+    @override
+    constructor Create(tools: array of TWidget)
+      self.View := Canvas().OnDraw(addr(self.Pen)).OnPaintAbove(addr(self.PaintArea))
+      self.View.Checks := False
+      self.Info := Text('').Style('muted')
+      self.Bar  := Row(tools).Style('toolbar')
+      self.Bar.Add(Spacer())
+      self.Bar.Add(self.Info)
+      inherited([self.Bar, self.View.Grow()])
+      self.Style('full')
+
+    func Show_(shot: TShot)
+      var same := (shot.Width = self.Shot.Width) and (shot.Height = self.Shot.Height) and (self.View.Image != nil)
+      self.Shot := shot
+      if same then
+        // the zoom stays as it is
+        self.Paint_([])
+      else
+        self.View.Image := shot.ToImage()
+
+    // The picture, with these places in red and all else darker
+    func Paint_(places: array of TPlace)
+      if self.Shot.Pixels.Len() = 0 then return
+      var img := self.View.Image
+      var data: ^UInt32 := img.Sync().Data
+      var many := places.Len() > 0
+      for(var i := 0; i < self.Shot.Pixels.Len(); i += 1) do
+        var c := self.Shot.Pixels[i]
+        if many then c := ((c shr 1) and $7F7F7F) + $181818
+        (data + i * 4)^ := $FF000000 or c
+      for var p in places do (data + (p.Y * self.Shot.Width + p.X) * 4)^ := $FFFF2020
+      img.Touched()
+      self.View.Repaint()
+
+    func Pen(p: TPenPoint)
+      var at_: TPlace := [Int32(Floor(p.X)), Int32(Floor(p.Y))]
+      var inside := (at_.X >= 0) and (at_.Y >= 0) and (at_.X < self.Shot.Width) and (at_.Y < self.Shot.Height)
+      if p.Kind = EPen.Down then
+        self.FFrom  := at_
+        self.FDrags := True
+      if self.FDrags then
+        self.FTo := at_
+        self.View.Repaint()
+      var a := self.Area()
+      if self.FDrags and ((a.X2 > a.X1) or (a.Y2 > a.Y1)) then
+        self.Info.Text := AreaText(a) + '   ' + (a.X2 - a.X1 + 1).ToStr() + ' x ' + (a.Y2 - a.Y1 + 1).ToStr()
+      elif inside then
+        self.Info.Text := at_.X.ToStr() + ', ' + at_.Y.ToStr() + '   $$' + HexText(self.Shot.Pixel(at_.X, at_.Y), 6)
+      if (p.Kind = EPen.Up) and self.FDrags then
+        self.FDrags := False
+        self.View.Repaint()
+        if (a.X2 >= a.X1) and (a.Y2 >= a.Y1) and (self.OnArea != nil) then self.OnArea(a)
+
+    // What is being dragged, as far as there is a picture
+    func Area(): TArea
+      return [Max(Min(self.FFrom.X, self.FTo.X), 0), Max(Min(self.FFrom.Y, self.FTo.Y), 0),
+              Min(Max(self.FFrom.X, self.FTo.X), self.Shot.Width - 1), Min(Max(self.FFrom.Y, self.FTo.Y), self.Shot.Height - 1)]
+
+    func PaintArea(c: TCanvas)
+      if not self.FDrags then return
+      var a := self.Area()
+      var p := self.View.FromWorld(a.X1, a.Y1)
+      var q := self.View.FromWorld(a.X2 + 1, a.Y2 + 1)
+      c.Rect(p.x, p.y, q.x - p.x, q.y - p.y, $20FF4030, $FF4030, 1)
+
+  TPictureProc = lambda(): TShot
+
+  TColorList = specialize TList<Int32>
+
+  TColorTool = class
+    var Window: TWindow
+    var View: TShotView
+    var Colors: array of Int32         // $BBGGRR
+    private var FTake: TPictureProc
+    private var FList: TColorList
+    private var FSpace: TSelect
+    private var FCode, FFound: TText
+    private var FMarks: TToggle
+    private var FMatch: TMatch
+
+    constructor Create(take: TPictureProc)
+      self.FTake  := take
+      self.FMarks := Toggle('Show what is found', True).OnChange(lambda(yes: Bool)
+        self.Update())
+      self.View := new TShotView([
+        Button('New picture').Icon('refresh').OnClick(addr(self.Take)),
+        Button('Open ..').Icon('open').OnClick(addr(self.Open)),
+        self.FMarks])
+      self.View.OnArea := addr(self.Add)
+      var none: array of Int32
+      self.FList := new TColorList(none, lambda(c: Int32): TWidget
+        return Row([Text('').Css('width: 34; height: 16; radius: 3; back: #' + HexText(SwapRed(c), 6)), Text('$$' + HexText(c, 6))]).Css('gap: 10; align: center'))
+      self.FList.WhenEmpty('Click on what to find')
+      self.FList.OnPick(lambda(i: Int)
+        self.View.Info.Text := '$$' + HexText(self.Colors[i], 6))
+      self.FSpace := Select(['RGB', 'HSV', 'HSL', 'XYZ', 'LAB', 'LCH', 'DELTAE'], 2).OnChange(lambda(i: Int)
+        self.Update())
+      self.FCode  := Text('')
+      self.FFound := Text('').Style('muted')
+      self.Window := Window('Colours', 1000, 640)
+      self.Window.Content(Row([
+        self.View.Grow(),
+        Column([
+          Text('Colours').Style('heading'),
+          self.FList.Grow(),
+          Row([
+            Button('Remove').OnClick(addr(self.Remove)),
+            Button('Clear').OnClick(addr(self.Clear))]),
+          Row([Text('Colour space').Grow(), self.FSpace]),
+          self.FCode.Css('wrap: true'),
+          self.FFound,
+          Button('Copy').Icon('copy').Style('primary').OnClick(addr(self.Copy))
+        ]).Css('width: 270; pad: 10; gap: 8; border-left: 1 line; align: stretch')
+      ]).Style('full').Css('align: stretch; pad: 0'))
+
+    func Take()
+      self.View.Show_(self.FTake())
+      self.Update()
+
+    func Open()
+      var path := OpenFile('Open a picture', 'Pictures|*.png;*.bmp;*.jpg')
+      if path = '' then return
+      self.View.Show_(LoadShot(path))
+      self.Update()
+
+    // All that is in the area
+    func Add(a: TArea)
+      for(var y := Int(a.Y1); y <= a.Y2; y += 1) do
+        for(var x := Int(a.X1); x <= a.X2; x += 1) do
+          var c := self.View.Shot.Pixel(x, y)
+          if self.Colors.Len() >= 5000 then break
+          if not (c in self.Colors) then self.Colors.Append(c)
+      self.Update()
+
+    func Remove()
+      var i := self.FList.Selected
+      if i >= 0 then self.Colors.Delete(i)
+      self.Update()
+
+    func Clear()
+      self.Colors := []
+      self.Update()
+
+    // The code for a script
+    property Code(): String
+      var m := self.FMatch
+      Result := 'ColorTolerance($$' + HexText(m.Color, 6) + ', ' + Short(m.Tolerance) + ', EColorSpace.' + self.FSpace.Text + ', '
+      Result += '[' + Short(m.Mods[0]) + ', ' + Short(m.Mods[1]) + ', ' + Short(m.Mods[2]) + '])'
+
+    func Copy()
+      if self.Colors.Len() = 0 then return
+      Clipboard(self.Code)
+      self.Window.Toast('Copied', 'done', 1500)
+
+    func Update()
+      self.FList.Items := self.Colors
+      var places: array of TPlace
+      if self.Colors.Len() > 0 then
+        self.FMatch := BestMatch(ESpace(self.FSpace.Selected), self.Colors)
+        // rounded up a little, as in the code
+        self.FMatch.Tolerance += 0.001
+        var s: TSight
+        s.Pixels := self.View.Shot.Pixels
+        s.Width  := self.View.Shot.Width
+        s.Height := self.View.Shot.Height
+        s.Area   := [0, 0, s.Width - 1, s.Height - 1]
+        places := FindMatch(s, self.FMatch)
+      self.FCode.Text  := if(self.Colors.Len() = 0) '' else self.Code
+      self.FFound.Text := if(self.Colors.Len() = 0) '' else places.Len().ToStr() + ' pixels found'
+      if not self.FMarks.Checked then places := []
+      self.View.Paint_(places)
+
+func AreaText(a: TArea): String
+func Short(x: Double): String
+
+implementation
+{$hints off}
+{$jit max}
+
+func AreaText(a: TArea): String
+  return '[' + a.X1.ToStr() + ', ' + a.Y1.ToStr() + ', ' + a.X2.ToStr() + ', ' + a.Y2.ToStr() + ']'
+
+// Three places, without the zeros at the end
+func Short(x: Double): String
+  var n := Int(Round(x * 1000))
+  Result := (n div 1000).ToStr()
+  var part := (n % 1000 + 1000).ToStr()[1..4]
+  while (part != '') and (Ord(part[part.High()]) = 48) do part := part[0..part.High()]
+  if part != '' then Result += '.' + part

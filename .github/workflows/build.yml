@@ -1,0 +1,70 @@
+name: build
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.config.name }}
+    timeout-minutes: 30
+    runs-on: ${{ matrix.config.runs-on }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        # the same Lazarus as Express is tested with
+        config:
+          - name: Win64
+            runs-on: windows-latest
+            program: SimbaExpress.exe
+            fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-win64.exe
+          - name: Linux64
+            runs-on: ubuntu-24.04
+            program: SimbaExpress
+            fpclazup-url: https://github.com/LongDirtyAnimAlf/Reiniero-fpcup/releases/download/v2.4.0g/fpclazup-x86_64-linux
+
+    steps:
+      - uses: actions/checkout@v6.0.1
+
+      # no submodule: this repository is a SHA-256 one, and that of Express is not
+      - name: Get Express
+        run: |
+          git clone -q https://github.com/slackydev/Express.git express
+          git -C express checkout -q "$(tr -d '\r\n' < express.version)"
+
+      - name: Install Lazarus
+        uses: ollydev/setup-lazarus@v4
+        with:
+          fpclazup-url: ${{ matrix.config.fpclazup-url }}
+          fpclazup-lazcommit: 98f9c7a7a102139e43b39050ebbb5c48d805f59f # 4.4
+          fpclazup-fpccommit: d3a5f442eeff766a60cd7177536a9db7cc54875c # 3.2.4
+
+      - name: Build
+        run: lazbuild SimbaExpress.lpi
+
+      - name: Test on Windows
+        if: runner.os == 'Windows'
+        run: ./SimbaExpress.exe --run tests/all.xpr
+
+      - name: Test on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -qy --no-install-recommends xvfb xauth libffi8 libx11-6 libxtst6 libcairo2 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 fonts-dejavu-core
+          xvfb-run -a -s "-screen 0 1280x900x24" ./SimbaExpress --run tests/all.xpr
+
+      - name: Pack
+        run: |
+          mkdir -p pack/SimbaExpress/express/compiler/ffi/bin
+          cp -r ${{ matrix.config.program }} library ide scripts README.md LICENSE* pack/SimbaExpress
+          cp -r express/system express/LICENSE pack/SimbaExpress/express
+          cp -r express/compiler/ffi/bin/win64 pack/SimbaExpress/express/compiler/ffi/bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SimbaExpress ${{ matrix.config.name }}
+          path: pack

@@ -1,0 +1,34 @@
+import 'check.xpr' as *
+
+var box: TBox := [10, 10, 19, 19]
+var tpa := TPointArray.CreateFromBox(box, True)
+Check(tpa.Len() = 100, 'a filled box')
+Check(tpa.Edges().Len() = 36, 'its edges')
+Check(tpa.Mean() = Point(14, 14), 'its middle')
+var twice := tpa
+twice += tpa
+Check(twice.Unique().Len() = 100, 'each point once')
+
+var other := tpa.Offset(Point(50, 0))
+var both := tpa
+both += other
+var groups := both.Cluster(3)
+Check(groups.Len() = 2, 'two groups')
+Check(groups.SortBySize(True).Merge().Len() = 200, 'with all points')
+Check(both.Cluster(60).Len() = 1, 'one group when the distance is large')
+// as far from each other as points can be
+var low := -2147483648
+var far: TPointArray := [Point(low, low), Point(2147483647, 2147483647)]
+Check(far.Cluster(1000).Len() = 2, 'corners of all there is')
+
+var q := TQuad.CreateFromBox([100, 100, 400, 200]).Rotate(120)
+Check((q.ShortSideLen = 100) and (q.LongSideLen = 300), 'sides of a quad')
+Check(tpa.ConvexHull().Len() >= 4, 'a hull')
+
+var m: TSingleMatrix
+m.SetSize(4, 3)
+m[1][2] := 5
+Check((m.Width = 4) and (m.Height = 3), 'the size of a matrix')
+Check(m.ArgMax() = Point(2, 1), 'its largest')
+Check(m.Sum() = 5, 'its sum')
+Done()

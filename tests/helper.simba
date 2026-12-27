@@ -1,0 +1,17 @@
+uses simba;
+// Adds two numbers, in Pascal
+function AddUp(A, B: Integer): Integer;
+begin
+  Result := A + B;
+end;
+
+// The middle of the points
+function Middle(TPA: TPointArray): TPoint;
+var
+  I: Integer;
+begin
+  for I := 0 to High(TPA) do
+    Result := Result + TPA[I];
+  if Length(TPA) > 0 then
+    Result := [Result.X div Length(TPA), Result.Y div Length(TPA)];
+end;

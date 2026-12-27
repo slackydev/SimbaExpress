@@ -1,0 +1,382 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Time, files, other programs, and what a script tells the editor.
+*)
+unit SimbaMisc
+
+interface
+{$hints off}
+import 'simba/strings.xpr' as *
+import 'simba/target.xpr' as *
+
+// -- time ------------------------------------------------------------------------
+
+const ONE_SECOND := 1000
+const ONE_MINUTE := 60 * ONE_SECOND
+const ONE_HOUR   := 60 * ONE_MINUTE
+const ONE_DAY    := 24 * ONE_HOUR
+
+// milliseconds since the system started
+func Time(): Int64
+  return GetTickCount()
+// milliseconds, with what is less than one
+func PerformanceTime(): Double
+  return MarkTime()
+func PreciseSleep(milliseconds: Double)
+  var stop := MarkTime() + milliseconds
+  if milliseconds > 3 then Sleep(Int64(Trunc(milliseconds - 2)))
+  while MarkTime() < stop do pass
+
+// Waits for something. False when it did not come in time:
+//   WaitUntil(lambda(): Bool => Target.HasColor(255, 0), 50, 5000)
+type TCondition = lambda(): Bool
+func WaitUntil(condition: TCondition; interval, timeout: Int64): Bool
+  var stop := GetTickCount() + timeout
+  while True do
+    if condition() then return True
+    if GetTickCount() >= stop then return False
+    Sleep(interval)
+
+// d, h, m, s, u for days to milliseconds; a letter twice has a zero in front. What
+// is between \ and \ stays as it is
+func FormatMilliseconds(time: Int64; format: String): String
+  const LETTERS := 'dhmsu'
+  var size: array[0..4] of Int64 := [ONE_DAY, ONE_HOUR, ONE_MINUTE, ONE_SECOND, 1]
+  var parts: array[0..4] of Int64
+  var last := -1
+  for(var i := 0; i < 5; i += 1) do
+    // the largest one that is there takes all of the time that is above it
+    if format.ToLower().Contains('' + LETTERS[i]) then
+      parts[i] := time div size[i]
+      time := time % size[i]
+  var i := 0
+  while i < format.Len() do
+    var c := format[i]
+    var k := LETTERS.IndexOf(('' + c).ToLower())
+    if c = #92 then
+      i += 1
+      while (i < format.Len()) and (format[i] != #92) do
+        Result += format[i]
+        i += 1
+      i += 1
+    elif k >= 0 then
+      var n := 0
+      while (i < format.Len()) and (format[i] = c) do
+        n += 1
+        i += 1
+      Result += parts[k].ToStr().PadLeft(n, '0')
+    else
+      Result += c
+      i += 1
+func FormatMilliseconds(time: Int64; timeSymbols: Bool = False): String
+  if timeSymbols then
+    if time >= ONE_DAY then return FormatMilliseconds(time, 'd\d \h\h \m\m \s\s\')
+    return FormatMilliseconds(time, 'h\h \m\m \s\s\')
+  return if(time >= ONE_DAY) FormatMilliseconds(time, 'dd:hh:mm:ss') else FormatMilliseconds(time, 'hh:mm:ss')
+
+func MillisecondsToTime(time: Int64; ref days, hours, mins, secs: Int32): Int32
+  days := Int32(time div ONE_DAY)
+  hours := Int32(time div ONE_HOUR % 24)
+  mins := Int32(time div ONE_MINUTE % 60)
+  secs := Int32(time div ONE_SECOND % 60)
+  return Int32(time % 1000)
+
+type
+  TStopWatch = record
+    __Start, __Before: Int64
+    __Running: Bool
+  TCountDown = record
+    __Length: Int64
+    __Watch: TStopWatch
+
+property TStopWatch.Elapsed(): Int64
+  return self.__Before + (if(self.__Running) GetTickCount() - self.__Start else 0)
+property TStopWatch.StartTime(): Int64
+  return self.__Start
+property TStopWatch.IsPaused(): Bool
+  return (not self.__Running) and (self.__Start != 0)
+func TStopWatch.Start()
+  self.__Before := 0
+  self.__Start := GetTickCount()
+  self.__Running := True
+func TStopWatch.Pause()
+  self.__Before := self.Elapsed
+  self.__Running := False
+func TStopWatch.Resume()
+  if self.__Running then return
+  self.__Start := GetTickCount()
+  self.__Running := True
+func TStopWatch.Reset()
+  self.__Before := 0
+  self.__Start := 0
+  self.__Running := False
+func TStopWatch.ElapsedFmt(format: String = 'u'): String
+  return FormatMilliseconds(self.Elapsed, format)
+
+func TCountDown.Start(milliseconds: Int64)
+  self.__Length := milliseconds
+  self.__Watch.Start()
+func TCountDown.Restart(randomness: Int64 = 0)
+  self.Start(self.__Length + Random(Int64(0), randomness))
+func TCountDown.Extend(milliseconds: Int64)
+  self.__Length += milliseconds
+property TCountDown.Remaining(): Int64
+  return Max(self.__Length - self.__Watch.Elapsed, Int64(0))
+property TCountDown.IsFinished(): Bool
+  return self.Remaining = 0
+property TCountDown.IsPaused(): Bool
+  return self.__Watch.IsPaused
+func TCountDown.Pause()
+  self.__Watch.Pause()
+func TCountDown.Resume()
+  self.__Watch.Resume()
+func TCountDown.RemainingFmt(format: String = 'u'): String
+  return FormatMilliseconds(self.Remaining, format)
+
+// -- files -----------------------------------------------------------------------
+
+func FileRead(fileName: String): String
+  if not FileExists(fileName) then raise new Exception('There is no file "' + fileName + '"')
+  return ReadFile(fileName)
+func FileReadLines(fileName: String): TStringArray
+  Result := FileRead(fileName).SplitLines()
+  if (Result.Len() > 0) and (Result[Result.Len() - 1] = '') then Result.SetLen(Result.Len() - 1)
+func FileWrite(fileName, text: String): Bool
+  return WriteFile(fileName, text)
+func FileAppend(fileName, text: String): Bool
+  return AppendFile(fileName, text)
+func FileDelete(fileName: String): Bool
+  return DeleteFile(fileName)
+func FileRename(source, dest: String): Bool
+  return __RenameFile(source, dest)
+func FileCopy(source, dest: String; overwriteIfExists: Bool = True): Bool
+  if FileExists(dest) and not overwriteIfExists then return False
+  return WriteFile(dest, FileRead(source))
+func FileSize(fileName: String): Int64
+  return GetFileSize(fileName)
+
+const PATH_SEP := if(__GetCurrentDir().Contains('\')) '\' else '/'
+func __SepAt(path: String): Int
+  return Max(path.LastIndexOf('/'), path.LastIndexOf('\'))
+func PathExtractName(path: String): String
+  return __Part(path, __SepAt(path) + 1, path.Len())
+func PathExtractDir(path: String): String
+  return __Part(path, 0, __SepAt(path))
+func PathExtractExt(path: String): String
+  var name := PathExtractName(path)
+  var i := name.LastIndexOf('.')
+  return if(i < 0) '' else __Part(name, i, name.Len())
+func PathExtractNameWithoutExt(path: String): String
+  var name := PathExtractName(path)
+  return __Part(name, 0, name.Len() - PathExtractExt(path).Len())
+func PathChangeExt(path, newExt: String): String
+  return __Part(path, 0, path.Len() - PathExtractExt(path).Len()) + newExt
+func PathJoin(parts: TStringArray): String
+  for var s in parts do
+    if (Result != '') and not (Result.EndsWith('/') or Result.EndsWith('\')) then Result += PATH_SEP
+    Result += if(Result = '') s else s.TrimLeft('/\')
+
+func DirExists(path: String): Bool
+  return DirectoryExists(path)
+func DirCreate(path: String): Bool
+  if (path = '') or DirectoryExists(path) then return True
+  return DirCreate(PathExtractDir(path)) and __CreateDir(path)
+// the files and folders in it, with their path
+func DirList(path: String; recursive: Bool = False): TStringArray
+  // name, attributes, size and time of each, with a #0 after all of them
+  var found := __ListDir(PathJoin([path, '*'])).Split('' + #0, False)
+  for(var i := 0; i + 3 < found.Len(); i += 4) do
+    var name := found[i]
+    if (name = '.') or (name = '..') then continue
+    var full := PathJoin([path, name])
+    Result += full
+    if recursive and DirectoryExists(full) then
+      for var s in DirList(full, True) do Result += s
+// those that a mask fits: '*.png'
+func DirSearch(path, mask: String; recursive: Bool = False): TStringArray
+  for var s in DirList(path, recursive) do
+    if __Fits(PathExtractName(s), mask) then Result += s
+
+// the folder of the program
+func GetSimbaDir(): String
+  return PathExtractDir(__Arg(0))
+func GetTempDir(): String
+  for var name in ['TMPDIR', 'TEMP', 'TMP'] do
+    if __GetEnv(name) != '' then return __GetEnv(name)
+  return '/tmp'
+func GetEnvVar(name: String): String
+  return __GetEnv(name)
+
+// -- programs --------------------------------------------------------------------
+
+@native('!host::StartProcess')
+func __StartProcess(fileName: String; args: TStringArray; folder: String): Pointer
+@native('!host::ReadProcess')
+func __ReadProcess(p: Pointer): String
+@native('!host::WriteProcess')
+func __WriteProcess(p: Pointer; s: String)
+@native('!host::ProcessResult')
+func __ProcessResult(p: Pointer): Int32
+@native('!host::StopProcess')
+func __StopProcess(p: Pointer)
+@native('!host::FreeProcess')
+func __FreeProcess(p: Pointer)
+
+type
+  TRunningProcess = class
+    private var P: Pointer
+    var ExitCode: Int32
+
+    constructor Create(executable: String; params: TStringArray; folder: String = '')
+      self.P := __StartProcess(executable, params, folder)
+      self.ExitCode := -1
+    func Free()
+      if self.P != nil then __FreeProcess(self.P)
+      self.P := nil
+
+    property IsRunning(): Bool
+      var r := __ProcessResult(self.P)
+      if r = -2147483648 then return True
+      self.ExitCode := r
+      return False
+    // what it wrote since the last time
+    func ReadString(): String
+      return __ReadProcess(self.P)
+    func WriteString(s: String)
+      __WriteProcess(self.P, s)
+    func Terminate()
+      __StopProcess(self.P)
+    // False if it still runs after the timeout
+    func WaitOnExit(timeout: Int64 = 9007199254740991): Bool
+      var start := GetTickCount()
+      while self.IsRunning do
+        if GetTickCount() - start >= timeout then return False
+        Sleep(5)
+      return True
+
+func StartProcess(executable: String; params: TStringArray): TRunningProcess
+  return new TRunningProcess(executable, params)
+func RunProcess(executable: String; params: TStringArray; ref output: String): Int32
+  var p := new TRunningProcess(executable, params)
+  output := ''
+  while p.IsRunning do
+    output += p.ReadString()
+    Sleep(2)
+  output += p.ReadString()
+  return p.ExitCode
+func RunProcess(executable: String; params: TStringArray): Int32
+  var output: String
+  return RunProcess(executable, params, output)
+
+// -- the script and the editor ---------------------------------------------------
+
+// A line that starts with #1 is for the editor
+func __Tell(what, text: String = '')
+  __WriteNoLn('' + #1 + what + ' ' + text.Replace('' + #10, '' + #2) + #10)
+
+func __InEditor(): Bool
+  for(var i := 1; i <= __ArgCount(); i += 1) do
+    if __Arg(i) = '--editor' then return True
+  return False
+
+type TEnding = lambda()
+var __Endings: array of TEnding
+var __Ended: Bool
+
+// f is called when the script ends, also when it is stopped or fails
+func AddOnTerminate(f: TEnding)
+  __Endings += f
+func __OnTerminate()
+  if __Ended then return
+  __Ended := True
+  for var f in __Endings do f()
+func TerminateScript(reason: String = '')
+  if reason != '' then print 'Script terminated: ' + reason
+  __OnTerminate()
+  Halt()
+
+func GetTimeStamp(): String
+  return FormatDateTime('hh:nn:ss', Now())
+func ClearSimbaOutput()
+  __Tell('clear')
+func SetSimbaTitle(s: String)
+  __Tell('title', s)
+
+// Shows it in the debug image of the editor. Without an editor it is a file
+var __Shown: Int32
+func TImage.Show()
+  if not __InEditor() then
+    self.Save('debug.png', True)
+    print 'The debug image is in debug.png'
+    return
+  __Shown += 1
+  var name := PathJoin([GetTempDir(), 'simbaexpress-' + GetProcessID().ToStr() + '-' + __Shown.ToStr() + '.bmp'])
+  self.Save(name, True)
+  __Tell('image', name)
+func DebugImageShow(image: TImage)
+  image.Show()
+func Show(image: TImage)
+  image.Show()
+
+func __Around(points: TPointArray): TImage
+  var b := points.Bounds()
+  return new TImage(Max(b.X2, 0) + 20, Max(b.Y2, 0) + 20)
+func Show(tpa: TPointArray)
+  var img := __Around(tpa)
+  img.DrawTPA(tpa)
+  img.Show()
+func Show(atpa: T2DPointArray)
+  var img := __Around(atpa.Merge())
+  img.DrawATPA(atpa)
+  img.Show()
+func Show(boxes: TBoxArray)
+  var img := __Around([boxes.Merge().BottomRight])
+  img.DrawBoxArray(boxes)
+  img.Show()
+func Show(b: TBox)
+  var one: TBoxArray := [b]
+  Show(one)
+func Show(quads: TQuadArray)
+  var img := __Around(quads.Merge())
+  img.DrawQuadArray(quads)
+  img.Show()
+func Show(quad: TQuad)
+  var one: TQuadArray := [quad]
+  Show(one)
+func Show(matrix: TSingleMatrix; colorMapType: Int32 = 0)
+  var img := new TImage()
+  img.FromMatrix(matrix, colorMapType)
+  img.Show()
+func Show(matrix: TIntegerMatrix)
+  var img := new TImage()
+  img.FromMatrix(matrix)
+  img.Show()
+
+// the same over a picture of the target
+func ShowOnTarget(tpa: TPointArray)
+  var img := Target.GetImage()
+  img.DrawTPA(tpa)
+  img.Show()
+func ShowOnTarget(atpa: T2DPointArray)
+  var img := Target.GetImage()
+  img.DrawATPA(atpa)
+  img.Show()
+func ShowOnTarget(boxes: TBoxArray)
+  var img := Target.GetImage()
+  img.DrawBoxArray(boxes)
+  img.Show()
+func ShowOnTarget(b: TBox)
+  var one: TBoxArray := [b]
+  ShowOnTarget(one)
+func ShowOnTarget(quads: TQuadArray)
+  var img := Target.GetImage()
+  img.DrawQuadArray(quads)
+  img.Show()
+func ShowOnTarget(quad: TQuad)
+  var one: TQuadArray := [quad]
+  ShowOnTarget(one)
+func SaveScreenshot(fileName: String): Bool
+  return Target.GetImage().Save(fileName, True)
+
+implementation

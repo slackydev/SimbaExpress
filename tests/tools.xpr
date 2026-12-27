@@ -1,0 +1,4 @@
+// Twice as much, in Express
+func Twice(n: Int32): Int32
+  var x := n * 2
+  return x

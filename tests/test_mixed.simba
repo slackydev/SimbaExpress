@@ -1,0 +1,12 @@
+// A Pascal script with a part in Express
+{$assertions on}
+{$I helper.simba}
+uses tools;
+var
+  TPA: TPointArray;
+begin
+  TPA := [[1, 1], [3, 5]];
+  Assert(AddUp(2, 3) = 5);
+  Assert(Twice(4) = 8);
+  Assert(Middle(TPA) = Point(2, 3));
+end.

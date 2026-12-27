@@ -1,0 +1,10 @@
+// Finds the red box, and shows it
+var img := new TImage(200, 120)
+img.Fill($303030)
+img.DrawColor := $2020E0
+img.DrawFilled := True
+img.DrawBox([40, 30, 90, 70])
+var tpa := img.Finder.FindColor($2020E0, 1)
+print tpa.Len(), tpa.Bounds()
+img.DrawText('Found it', [60, 90])
+img.Show()

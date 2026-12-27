@@ -1,0 +1,889 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The editor. It is a script itself, on the forms of Express (system/ui): what the
+  toolkit has an editor, a dock and a log for is only put together here.
+*)
+import 'system/ui.xpr' as *
+import 'ide/host.xpr' as *
+import 'ide/index.xpr' as *
+import 'ide/run.xpr' as *
+import 'ide/target.xpr' as *
+import 'ide/colors.xpr' as *
+{$hints off}
+{$jit max}
+
+const SCRIPTS := '*.xpr;*.simba;*.pas;*.inc;*.txt;*.md'
+
+type
+  // Key and value on a line each, in the folder for settings of the user
+  TSettings = class
+    private var FNames, FValues: array of String
+    var Folder: String
+
+    constructor Create()
+      var base := __GetEnv('APPDATA')
+      if base = '' then base := __GetEnv('XDG_CONFIG_HOME')
+      if base = '' then base := JoinPath(HomeFolder(), '.config')
+      if not FolderExists(base) then MakeFolder(base)
+      self.Folder := JoinPath(base, 'SimbaExpress')
+      if not FolderExists(self.Folder) then MakeFolder(self.Folder)
+      if not FileExists(self.Path) then return
+      for var line in SplitLines(ReadFile(self.Path)) do
+        var i := FindIn(line, '=', 0)
+        if i > 0 then self[line[0..i]] := line[i + 1..line.Len()]
+
+    property Path(): String
+      return JoinPath(self.Folder, 'settings.txt')
+
+    property __index__(name: String): String
+      for(var i := 0; i < self.FNames.Len(); i += 1) do
+        if self.FNames[i] = name then return self.FValues[i]
+      return ''
+    property __index__(name: String; value: String)
+      for(var i := 0; i < self.FNames.Len(); i += 1) do
+        if self.FNames[i] = name then
+          self.FValues[i] := value
+          return
+      self.FNames.Append(name)
+      self.FValues.Append(value)
+
+    // Names of files, with | between them
+    func List_(name: String): array of String
+      var s := self[name]
+      while s != '' do
+        var i := FindIn(s, '|', 0)
+        if i < 0 then i := s.Len()
+        if i > 0 then Result.Append(s[0..i])
+        s := s[Min(i + 1, s.Len())..s.Len()]
+
+    func Save()
+      var text := ''
+      for(var i := 0; i < self.FNames.Len(); i += 1) do text += self.FNames[i] + '=' + self.FValues[i] + Chr(10)
+      WriteFile(self.Path, text)
+
+  // A place where something was found
+  TFoundLine = class
+    var Path, Text: String
+    var Line: Int
+    constructor Create(path, text: String; line: Int)
+      self.Path := path
+      self.Text := text
+      self.Line := line
+
+  TIDE = class
+    var win: TWindow
+    var tabs: TTabs
+    var dock: TDock
+    var log: TLog
+    var tree: TFileTree
+    var names: TTree                 // of the library and the script
+    var definition: TEditor          // the whole of the one that is picked
+    var defined: TText               // where it is
+    var shown: TSymbol
+    var firstShown: Int
+    var found: TTextList             // by Find in files
+    var foundAt: array of TFoundLine
+    var find, replace: TInput
+    var bar: TRow
+    var status, place, mouse, aim: TText
+    var language: TButton            // of the script: a click changes that of an unsaved one
+    var picture: TShotView           // the debug image
+    var colors: TColorTool
+    var script, checking: TScript
+    var run, pause, stop, save, dark: TCommand
+    var index: TIndex
+    var settings: TSettings
+    var target: TWindowId
+    var home: String                 // where the program is
+    var zoom: Double
+    var asked: String                // what is looked for in the names
+
+    constructor Create()
+      self.home     := FolderOf(ThisProgram())
+      self.settings := new TSettings()
+      self.index    := new TIndex(JoinPath(self.home, 'library'))
+      self.run   := Command('Run',   'F9',      addr(self.DoRun)).Icon('play')
+      self.pause := Command('Pause', 'Ctrl+F9', addr(self.DoPause)).Icon('pause').Disabled()
+      self.stop  := Command('Stop',  'Ctrl+F2', addr(self.DoStop)).Icon('stop').Disabled()
+      self.save  := Command('Save',  'Ctrl+S',  addr(self.DoSave)).Icon('save')
+      self.dark  := Command('Dark',  '',        addr(self.DoTheme)).Checkable(self.settings['theme'] != 'light')
+      self.tabs  := Tabs().Closable().Movable().WhenEmpty('Open a script at the left, or press Ctrl+N')
+      self.tabs.OnClose(addr(self.MayClose))
+      self.tabs.OnPick(lambda(t: TTab)
+        self.Changed_())
+      self.log := Log().MaxLines(100000)
+      self.log.ContextMenu([
+        Command('Go to this line of the script', '', addr(self.FollowLog)),
+        Command('Clear', '', addr(self.log.Clear))])
+      self.log.OnClick(addr(self.FollowLog))
+      var folder := self.settings['folder']
+      if not FolderExists(folder) then folder := JoinPath(self.home, 'scripts')
+      if not FolderExists(folder) then folder := HomeFolder()
+      self.tree  := FileTree(folder, SCRIPTS).OnOpen(addr(self.Open))
+      self.names := Tree([])
+      self.names.OnPick(addr(self.Describe_))
+      self.names.OnOpen(addr(self.GoToName))
+      self.definition := Editor('').Gutter('numbers')
+      self.definition.ReadOnly := True
+      self.definition.NumberOf(lambda(line: Int): String
+        return (self.firstShown + line + 1).ToStr())
+      self.defined := Text('Click a name to see all of it here').Style('muted')
+      self.status := Text('Ready').Style('muted')
+      self.place  := Text('').Style('muted')
+      self.mouse  := Text('').Style('muted')
+      self.aim    := Text('Desktop')
+      self.language := Button('').Style('plain').Css('pad: 0 6').OnClick(addr(self.SwitchLanguage))
+      self.target := DesktopWindow()
+      self.find    := Input().Hint('Find').OnChange(addr(self.ShowHits)).OnEnter(addr(self.FindNext))
+      self.replace := Input().Hint('Replace with').OnEnter(addr(self.ReplaceAll))
+      self.bar := Row([
+        self.find.Grow(), self.replace.Grow(),
+        Button('Replace all').OnClick(lambda()
+          self.ReplaceAll(self.replace.Text)),
+        IconButton('close', 'Close').OnClick(addr(self.HideFind))
+      ]).Style('toolbar').Hidden()
+      self.found := List([]).WhenEmpty('Type a text and press Enter')
+      self.found.OnOpen(addr(self.OpenFound))
+      self.picture := new TShotView([Button('Save ..').Icon('save').OnClick(addr(self.SavePicture))])
+      self.picture.OnArea := addr(self.CopyArea)
+
+      var aimer := new TTargetButton()
+      aimer.OnMoved  := lambda(w: TWindowId)
+        self.aim.Text := WindowName(w)
+      aimer.OnPicked := lambda(w: TWindowId)
+        self.SetTarget(if(w = 0) self.target else w)
+
+      self.win := Window('SimbaExpress', 1240, 800)
+      self.win.Menu([
+        SubMenu('File', [
+          Command('New', 'Ctrl+N', addr(self.NewScript)).Icon('new'),
+          Command('New Simba script', '', addr(self.NewSimba)),
+          Command('Open ..', 'Ctrl+O', addr(self.DoOpen)).Icon('open'),
+          SubMenu('Recent', []).Fill(addr(self.RecentMenu)),
+          Command('Folder of scripts ..', '', addr(self.PickFolder)),
+          Separator(),
+          self.save,
+          Command('Save as ..', 'Ctrl+Shift+S', addr(self.SaveAs)),
+          Command('Save all', 'Ctrl+Alt+S', addr(self.SaveAll)),
+          Separator(),
+          Command('Quit', 'Ctrl+Q', addr(self.win.AskToClose))
+        ]),
+        SubMenu('Edit', [
+          Command('Find and replace', 'Ctrl+F', addr(self.ShowFind)).Icon('search'),
+          Command('Find in files', 'Ctrl+Shift+F', addr(self.ShowSearch)),
+          Separator(),
+          Command('Go to line ..', 'Ctrl+G', addr(self.GoToLine)),
+          Command('Go to file ..', 'Ctrl+P', addr(self.GoToFile)),
+          Command('Go to name ..', 'Ctrl+T', addr(self.GoToAnyName))
+        ]),
+        SubMenu('Script', [
+          self.run, self.pause, self.stop, Separator(),
+          Command('Check only', 'Shift+F9', addr(self.CheckNow)),
+          Command('Clear the output', '', addr(self.log.Clear))
+        ]),
+        SubMenu('Target', [
+          Command('Choose from a list ..', 'Ctrl+Shift+W', addr(self.ListWindows)).Icon('list'),
+          Command('The desktop', '', lambda()
+            self.SetTarget(DesktopWindow())),
+          Separator(),
+          Command('Show its picture', 'F6', addr(self.ShowTarget)).Icon('image'),
+          Command('Colours ..', 'F7', addr(self.ShowColors)).Icon('pipette')
+        ]),
+        SubMenu('View', [
+          self.dark, Separator(),
+          self.PanelCommand('Scripts'), self.PanelCommand('Explorer'), self.PanelCommand('Search'),
+          self.PanelCommand('Output'), self.PanelCommand('Definition'), self.PanelCommand('Picture')
+        ])
+      ])
+      self.win.CommandPalette()
+      var search := Input().Hint('Find in all scripts').OnEnter(addr(self.SearchFiles)).Named('search')
+      self.dock := (Dock()
+        .Left('Scripts', Column([
+          Input().Hint('Search files').OnChange(addr(self.tree.Search)).Debounce(200),
+          self.tree.Grow()]).Css('gap: 6; pad: 6'), 290, 'folder')
+        .Behind('Scripts', 'Explorer', Column([
+          Input().Hint('Search names').OnChange(addr(self.FillNames)).Debounce(150),
+          self.names.Grow()]).Css('gap: 6; pad: 6'), 'code')
+        .Behind('Scripts', 'Search', Column([search, self.found.Grow()]).Css('gap: 6; pad: 6'), 'search')
+        .Center(self.tabs)
+        .Bottom('Output', self.log, 190, 'terminal')
+        .Behind('Output', 'Definition', Column([
+          Row([self.defined, Spacer(), Button('Open').Icon('right').OnClick(addr(self.OpenShown))]).Style('toolbar'),
+          self.definition.Grow()]).Style('full'), 'code')
+        .Behind('Output', 'Picture', self.picture, 'image'))
+      self.dock.Show('Scripts')
+      self.dock.Show('Output')
+      self.dock.Remember(JoinPath(self.settings.Folder, 'layout.txt'))
+      self.win.Content(Column([
+        Row([
+          Button(self.run).Style('primary'), Button(self.pause), Button(self.stop), Button(self.save),
+          Divider(),
+          aimer, self.aim,
+          IconButton('image', 'Show a picture of the target (F6)').OnClick(addr(self.ShowTarget)),
+          IconButton('pipette', 'Find colours (F7)').OnClick(addr(self.ShowColors)),
+          Spacer()
+        ]).Style('toolbar'),
+        self.bar,
+        self.dock.Grow(),
+        Row([self.status, Spacer(), self.mouse, self.place, self.language]).Css('pad: 4 10; gap: 24; back: panel; border-top: 1 line')
+      ]).Style('full'))
+      self.win.OnClose(addr(self.MayQuit))
+      if not self.dark.Checked then UseTheme('light')
+      self.zoom := Max(StrToInt(self.settings['zoom'], 100) / 100.0, 0.3)
+      self.FillNames('')
+      self.OpenLast()
+      self.win.Every(100, addr(self.LookAtMouse))
+
+    func PanelCommand(title: String): TCommand
+      return Command('Show ' + title, '', lambda()
+        self.dock.IsShown[title] := True
+        self.dock.Show(title))
+
+    // -- files ------------------------------------------------------------------
+
+    func Current(): TEditor
+      return self.tabs.Active as TEditor
+
+    func EditorAt(i: Int): TEditor
+      return self.tabs.Tabs[i].Content as TEditor
+
+    // An editor in a tab. The path is '' for a new script
+    func AddEditor(path, text: String; name: String = ''): TEditor
+      if name = '' then name := if(path = '') 'new.xpr' else NameOfFile(path)
+      var ed := Editor(text).Language(LanguageOf(name)).Gutter('numbers folds signs')
+      ed.HighlightSelection().Declarations().Guides().StickyLines().Minimap().Overview().ShowTips().ChangesFrom(text)
+      ed.OnComplete(lambda(before: String): array of TSuggestion
+        return self.Suggestions(ed, before))
+      ed.OnHint(lambda(word: String; p: TPos): String
+        return self.HintOf(ed, word, p))
+      ed.OnCall(lambda(word: String; p: TPos): String
+        var all := self.NamesAt(ed, word, p)
+        if all.Len() = 0 then return if(ed.DeclarationOf(word, p, True).line < 0) '' else ed.HintFor(word, p)
+        return all[0].Text)
+      ed.OnGo(lambda(word: String; p: TPos)
+        self.GoTo_(ed, word, p))
+      ed.OnMenu(lambda(word: String; p: TPos): array of TCommand
+        if word = '' then return []
+        return [
+          Command('Go to declaration', 'F12', addr(ed.GoToDeclaration)).Icon('right'),
+          Command('Show all of it', 'Alt+F12', lambda()
+            var all := self.NamesAt(ed, word, p)
+            if all.Len() > 0 then self.ShowWhole(all[0])).Icon('eye'),
+          Command('Find in files', '', lambda()
+            self.ShowSearch()
+            self.SearchFiles(word)),
+          Command('Select all of them', 'Ctrl+Shift+L', addr(ed.SelectAllSame))
+        ])
+      ed.Tag := path
+      var tab := self.tabs.Page(name, ed)
+      ed.OnMove(addr(self.ShowPlace))
+      ed.OnChange(lambda()
+        tab.Changed := ed.Document.Modified
+        self.CheckSoon())
+      ed.Zoom := self.zoom
+      ed.OnZoom(lambda()
+        self.zoom := ed.Zoom
+        for(var i := 0; i < self.tabs.Count; i += 1) do
+          if self.EditorAt(i).Zoom != self.zoom then self.EditorAt(i).Zoom := self.zoom)
+      ed.Focus()
+      self.Changed_()
+      return ed
+
+    // Another text is in front
+    func Changed_()
+      var l := if(self.Current() = nil) nil else LanguageOf(self.tabs.ActiveTab.Caption)
+      self.language.Caption := if(l = nil) '' else l.Name
+      self.ShowPlace()
+      self.CheckSoon()
+
+    // An unsaved script is Express or Pascal by the name of its tab, a saved one by its file
+    func SwitchLanguage()
+      var ed := self.Current()
+      if ed = nil then return
+      if ed.Tag != '' then
+        self.win.Toast('A saved script goes by its ending: .xpr is Express, .simba and .pas are Pascal')
+        return
+      var tab := self.tabs.ActiveTab
+      var pascal := ExtensionOf(tab.Caption) = '.xpr'
+      tab.Caption := if(pascal) 'new.simba' else 'new.xpr'
+      if ed.Text = Template(not pascal) then ed.Text := Template(pascal)
+      ed.Language(LanguageOf(tab.Caption))
+      self.Changed_()
+
+    func ShowPlace()
+      var ed := self.Current()
+      self.place.Text := if(ed = nil) '' else 'Line ' + (ed.Caret.line + 1).ToStr() + ', ' + (ed.Caret.col + 1).ToStr()
+
+    func NewScript()
+      self.AddEditor('', Template(False))
+
+    func NewSimba()
+      self.AddEditor('', Template(True), 'new.simba')
+
+    func Open(path: String)
+      for(var i := 0; i < self.tabs.Count; i += 1) do
+        if self.tabs.Tabs[i].Content.Tag = path then
+          self.tabs.Active := self.tabs.Tabs[i].Content
+          return
+      if not FileExists(path) then
+        self.win.Toast('There is no ' + path, 'error')
+        return
+      self.AddEditor(path, ReadFile(path))
+      self.Remember_(path)
+
+    func OpenAt(path: String; line, col, length: Int)
+      self.Open(path)
+      var ed := self.Current()
+      if (ed = nil) or (ed.Tag != path) then return
+      ed.GoTo_(line)
+      ed.Select(PosAt(line, col), PosAt(line, col + length))
+      ed.Focus()
+
+    func Remember_(path: String)
+      var all := path
+      var n := 1
+      for var old in self.settings.List_('recent') do
+        if (old != path) and (n < 12) then
+          all += '|' + old
+          n += 1
+      self.settings['recent'] := all
+
+    func RecentMenu(): array of TCommand
+      for var path in self.settings.List_('recent') do
+        Result.Append(self.OpenCommand(path))
+    func OpenCommand(path: String): TCommand
+      return Command(path, '', lambda()
+        self.Open(path))
+
+    // A script runs in its own folder, where a relative path means something else
+    func FullPath(path: String): String
+      if (path[0] in ['/', '\']) or ((path.Len() > 1) and (path[1] in [':'])) then return path
+      return __GetCurrentDir() + '/' + path
+
+    // What was open the last time
+    func OpenLast()
+      for(var i := 1; i <= __ArgCount(); i += 1) do
+        if FileExists(__Arg(i)) then self.Open(self.FullPath(__Arg(i)))
+      if self.tabs.Count > 0 then return
+      for var path in self.settings.List_('open') do
+        if FileExists(path) then self.Open(path)
+      if self.tabs.Count = 0 then self.NewScript()
+
+    func DoOpen()
+      var path := OpenFile('Open a script', 'Scripts|' + SCRIPTS + '|All files|*')
+      if path != '' then self.Open(path)
+
+    func PickFolder()
+      var path := ChooseFolder('Where are the scripts?')
+      if path = '' then return
+      self.tree.Path := path
+      self.settings['folder'] := path
+
+    func SaveTab(tab: TTab)
+      var ed := tab.Content as TEditor
+      if ed.Tag = '' then
+        self.tabs.Active := ed
+        self.SaveAs()
+        return
+      WriteFile(ed.Tag, ed.Document.ForFile())
+      ed.Document.Saved()
+      ed.ChangesFrom(ed.Document.Text)
+      tab.Changed := False
+
+    func DoSave()
+      if self.Current() = nil then return
+      self.SaveTab(self.tabs.ActiveTab)
+      if not self.tabs.ActiveTab.Changed then self.status.Text := 'Saved ' + self.tabs.ActiveTab.Caption
+
+    func SaveAll()
+      for(var i := 0; i < self.tabs.Count; i += 1) do
+        if self.tabs.Tabs[i].Changed then self.SaveTab(self.tabs.Tabs[i])
+
+    func SaveAs()
+      var ed := self.Current()
+      if ed = nil then return
+      var name := if(ed.Tag = '') JoinPath(self.tree.Path, self.tabs.ActiveTab.Caption) else ed.Tag
+      var path := SaveFile('Save the script', 'Scripts|' + SCRIPTS + '|All files|*', name)
+      if path = '' then return
+      ed.Tag := path
+      ed.Language(LanguageOf(path))
+      self.tabs.ActiveTab.Caption := NameOfFile(path)
+      self.Remember_(path)
+      self.DoSave()
+      self.tree.Reload()
+
+    func MayClose(tab: TTab): Bool
+      if not tab.Changed then return True
+      switch Choose(tab.Caption + ' was not saved.', ['Save', 'Throw away', 'Cancel']) of
+        case 'Save':
+          self.SaveTab(tab)
+          return not tab.Changed
+        case 'Throw away': return True
+      return False
+
+    func MayQuit(): Bool
+      var open := ''
+      for(var i := 0; i < self.tabs.Count; i += 1) do
+        if not self.MayClose(self.tabs.Tabs[i]) then return False
+        var path := self.tabs.Tabs[i].Content.Tag
+        if path != '' then open += path + '|'
+      if self.script != nil then self.script.Cancel()
+      if self.checking != nil then self.checking.Cancel()
+      self.settings['open'] := open
+      self.settings['zoom'] := Int(Round(self.zoom * 100)).ToStr()
+      self.settings.Save()
+      if self.colors != nil then self.colors.Window.Close()
+      return True
+
+    // -- running and checking -------------------------------------------------------
+
+    // An unsaved script is as if it were in the folder of scripts
+    func PathOf(ed: TEditor): String
+      return if(ed.Tag != '') ed.Tag else JoinPath(self.tree.Path, self.tabs.TabOf(ed).Caption)
+
+    // The script as it is in the editor, whether it was saved or not. source has its text
+    func Prepare_(ed: TEditor; name: String; ref path, source: String)
+      path := self.PathOf(ed)
+      source := path
+      if (ed.Tag = '') or ed.Document.Modified then
+        source := JoinPath(self.settings.Folder, name + ProcessId().ToStr() + ExtensionOf(path))
+        WriteFile(source, ed.Document.ForFile())
+
+    func DoRun()
+      var ed := self.Current()
+      if (ed = nil) or (self.script != nil) or not (Lowercase(ExtensionOf(self.tabs.ActiveTab.Caption)) in ['.xpr', '.simba', '.pas']) then return
+      self.log.Clear()
+      self.dock.Show('Output')
+      var path, source: String
+      self.Prepare_(ed, 'run', path, source)
+      var s := new TScript(['--run', path, '--source=' + source, '--target=' + Int(self.target).ToStr(), '--editor'], FolderOf(path))
+      self.script := s
+      self.run.Enabled   := False
+      self.pause.Enabled := True
+      self.stop.Enabled  := True
+      self.status.Text   := 'Running ' + NameOfFile(path)
+      var start := MarkTime()
+      s.OnText := lambda(line: String)
+        self.log.Post(line, LookOfLine(line))
+      s.OnTell := addr(self.Told)
+      s.OnDone(lambda()
+        var ms := Int(Round(MarkTime() - start))
+        self.log.Post('Ended after ' + DurationText(ms), 'muted')
+        self.Ended(if(s.ExitCode = 0) 'Ended after ' + DurationText(ms) else 'Ended with an error')
+        if source != path then EraseFile(source))
+      s.OnError(lambda()
+        self.log.Post(s.Error.ToString(), 'error')
+        self.Ended('It did not start'))
+      s.Start()
+
+    func Ended(text: String)
+      self.script := nil
+      self.run.Enabled   := True
+      self.pause.Enabled := False
+      self.stop.Enabled  := False
+      self.pause.Title   := 'Pause'
+      self.status.Text   := text
+
+    func DoPause()
+      if self.script = nil then return
+      self.script.Pause(not self.script.Paused)
+      self.pause.Title := if(self.script.Paused) 'Go on' else 'Pause'
+      self.status.Text := if(self.script.Paused) 'Paused' else 'Running'
+
+    func DoStop()
+      if self.script = nil then return
+      self.script.Stop()
+      self.status.Text := 'Stopping'
+
+    // A word of the script for the editor
+    func Told(what, text: String)
+      switch what of
+        case 'clear': self.log.Clear()
+        case 'title': self.win.Title := if(text = '') 'SimbaExpress' else text
+        case 'image':
+          self.picture.Show_(LoadShot(text))
+          EraseFile(text)
+          self.dock.IsShown['Picture'] := True
+          self.dock.Show('Picture')
+
+    // Half a second after the last change the script is compiled, and what is wrong
+    // with it is marked in the text
+    var checkTimer: TTimer
+    func CheckSoon()
+      if self.checkTimer != nil then self.checkTimer.Stop()
+      self.checkTimer := self.win.After(500, addr(self.CheckNow))
+
+    func CheckNow()
+      var ed := self.Current()
+      if ed = nil then return
+      self.index.Update(self.PathOf(ed), ed.Text)
+      if self.asked = '' then self.FillNames('')
+      if not (Lowercase(ExtensionOf(self.tabs.ActiveTab.Caption)) in ['.xpr', '.simba', '.pas']) then return
+      if FolderOf(ed.Tag) = JoinPath(JoinPath(self.home, 'library'), 'simba') then return
+      if self.checking != nil then self.checking.Cancel()
+      var path, source: String
+      self.Prepare_(ed, 'check', path, source)
+      var s := new TScript(['--check', path, '--source=' + source], FolderOf(path))
+      self.checking := s
+      var complaints: array of TComplaint
+      s.OnText := lambda(line: String)
+        var c: TComplaint
+        if ReadComplaint(line, c) and (c.Text != '') then complaints.Append(c)
+      s.OnDone(lambda()
+        self.checking := nil
+        if source != path then EraseFile(source)
+        ed.Unmark('error-mark')
+        ed.Unmark('warning-mark')
+        for var c in complaints do
+          if (NameOfFile(c.Path) != NameOfFile(path)) or (c.Line >= ed.Document.Count) then continue
+          var line := ed.Document.Lines[c.Line]
+          var stop := c.Col
+          while IsWordPart(line, stop) do stop += 1
+          if c.Kind != 'hint' then
+            ed.Mark(if(c.Kind = 'error') 'error-mark' else 'warning-mark', c.Line, Min(c.Col, Max(line.Len() - 1, 0)), Max(stop, c.Col + 1), c.Text)
+        if self.script = nil then
+          self.status.Text := if((complaints.Len() > 0) and (s.ExitCode != 0)) 'Line ' + (complaints[0].Line + 1).ToStr() + ': ' + complaints[0].Text else 'No errors')
+      s.OnError(lambda()
+        self.checking := nil)
+      s.Start()
+
+    // Goes to the place that a line of the output names
+    func FollowLog()
+      var c: TComplaint
+      var i := self.log.Caret.line
+      if (i >= self.log.Document.Count) or self.log.HasSelection or not ReadComplaint(self.log.Document.Lines[i], c) then return
+      if c.Path != '' then
+        for(var k := 0; k < self.tabs.Count; k += 1) do
+          if (self.tabs.Tabs[k].Content.Tag = '') and (self.tabs.Tabs[k].Caption = NameOfFile(c.Path)) then
+            self.tabs.Active := self.EditorAt(k)
+            self.EditorAt(k).GoTo_(c.Line)
+            return
+        self.OpenAt(c.Path, c.Line, c.Col, 0)
+
+    // -- names ------------------------------------------------------------------------
+
+    func LinesTo(ed: TEditor; p: TPos): array of String
+      for(var i := 0; i < p.line; i += 1) do Result.Append(ed.Document.Lines[i])
+      Result.Append(ed.Document.Lines[p.line][0..p.col])
+
+    // What the word can be: of the type before the dot, if there is one
+    func NamesAt(ed: TEditor; word: String; p: TPos): array of TSymbol
+      var line := ed.Document.Lines[p.line]
+      if (p.col > 0) and (Ord(line[p.col - 1]) = 46) then
+        var t := self.index.KindOf(LinksOf(line[0..p.col - 1]), self.LinesTo(ed, p))
+        return if(t = '') Result else self.index.FindIn_(word, t)
+      return self.index.Find(word, '')
+
+    func HintOf(ed: TEditor; word: String; p: TPos): String
+      var all := self.NamesAt(ed, word, p)
+      if all.Len() = 0 then
+        var line := ed.Document.Lines[p.line]
+        return if((p.col > 0) and (Ord(line[p.col - 1]) = 46)) '' else ed.HintFor(word, p)
+      return AboutNames(all)
+
+    func GoTo_(ed: TEditor; word: String; p: TPos)
+      var all := self.NamesAt(ed, word, p)
+      if all.Len() = 0 then
+        var d := ed.DeclarationOf(word, p)
+        if d.line >= 0 then
+          ed.Select(d, PosAt(d.line, d.col + word.Len()))
+          ed.Reveal_(d.line)
+        return
+      if all[0].Path = ed.Tag then
+        ed.GoTo_(all[0].Line)
+      else
+        self.OpenAt(all[0].Path, all[0].Line, 0, 0)
+
+    func Suggestions(ed: TEditor; before: String): array of TSuggestion
+      var i := before.Len()
+      while (i > 0) and IsWordPart(before, i - 1) do i -= 1
+      var list: array of TSymbol
+      if (i > 0) and (Ord(before[i - 1]) = 46) then
+        var p := ed.Caret
+        var t := self.index.KindOf(LinksOf(before[0..i - 1]), self.LinesTo(ed, PosAt(p.line, i)))
+        if t = '' then return ed.AllWords()
+        list := self.index.Members(t)
+      else
+        Result := Snippets(LanguageOf(self.tabs.TabOf(ed).Caption))
+        for var source in self.index.Sources() do
+          for var s in source.Symbols do
+            if s.Owner = '' then list.Append(s)
+      // each name once, with how it is declared
+      var seen := new TWordTable()
+      for var s in list do
+        var what := s.Text
+        var i := FindIn(what, s.Name, 0)
+        if i >= 0 then what := Trimmed(what[i + s.Name.Len()..what.Len()])
+        seen.Put(s.Name, IconOf(s.Kind), if(what.Len() > 60) what[0..60] + ' ..' else what)
+      Result += seen.List
+      if (i = 0) or (Ord(before[i - 1]) != 46) then Result += ed.AllWords()
+
+    // The tree of names: the script first, then the library by its files and types
+    func FillNames(filter: String)
+      self.asked := filter
+      var small := Lowercase(filter)
+      var roots: array of TNode
+      for var source in self.index.Sources() do
+        var root := Node(if(source = self.index.Script) 'This script' else NameOfFile(source.Path), 'file')
+        var types := new TNodeTable()
+        for var s in source.Symbols do
+          if s.Kind = ESymbolKind.Kind then types.Put(s.Low, new TNameNode(s))
+        for var s in source.Symbols do
+          if (small != '') and (FindIn(s.Low, small, 0) < 0) then continue
+          var n: TNode := if(s.Kind = ESymbolKind.Kind) types.Get(s.Low) else new TNameNode(s)
+          var home := root
+          if s.Owner != '' then
+            home := types.Get(s.Owner)
+            if not (home is TNameNode) then home.Title := self.TypeName(s.Owner)
+            home.IsOpen := small != ''
+            if home.Up = nil then root.Add(home)
+          if n.Up = nil then home.Add(n)
+        if root.HasKids or ((small = '') and (source in self.index.Included)) then
+          if small != '' then root.IsOpen := True
+          roots.Append(root)
+      self.names.Nodes := roots
+
+    // As it is written where it is declared, or in the language itself
+    func TypeName(small: String): String
+      for var s in self.index.Find(small, '') do return s.Name
+      return if(small = '') '' else Uppercase(small[0..1]) + small[1..small.Len()]
+
+    func Describe_(n: TNode)
+      if n is TNameNode then self.ShowWhole(TNameNode(n).Symbol)
+
+    // All of it, in the language of its file
+    func ShowWhole(s: TSymbol)
+      var first := 0
+      var text := self.index.SourceOf(s, first)
+      self.shown := s
+      self.firstShown := first
+      self.definition.Language(LanguageOf(s.Path))
+      self.definition.Text := text
+      self.defined.Text := if(s.Path = self.index.Script.Path) 'This script' else NameOfFile(s.Path) + ', line ' + (s.Line + 1).ToStr()
+      self.dock.IsShown['Definition'] := True
+      self.dock.Show('Definition')
+
+    func OpenShown()
+      if self.shown != nil then self.OpenName(self.shown)
+
+    func OpenName(s: TSymbol)
+      if s.Path = self.index.Script.Path then self.Current().GoTo_(s.Line)
+      else self.OpenAt(s.Path, s.Line, 0, 0)
+
+    func GoToName(n: TNode)
+      if n is TNameNode then self.OpenName(TNameNode(n).Symbol)
+
+    func GoToAnyName()
+      var all: array of TSymbol
+      var names, details: array of String
+      for var source in self.index.Sources() do
+        for var s in source.Symbols do
+          all.Append(s)
+          names.Append(if(s.Owner = '') s.Name else s.Owner + '.' + s.Name)
+          details.Append(source.Group)
+      Palette('Go to name', names, lambda(i: Int)
+        self.OpenName(all[i])).Details(details).Open(self.win)
+
+    // -- finding ------------------------------------------------------------------------
+
+    func ShowFind()
+      var ed := self.Current()
+      if ed = nil then return
+      self.bar.Visible := True
+      if ed.HasSelection then self.find.Text := ed.Selected
+      self.find.Focus()
+      self.find.SelectAll()
+
+    func HideFind()
+      self.bar.Visible := False
+      if self.Current() != nil then
+        self.Current().Unmark('hit')
+        self.Current().Focus()
+
+    func ShowHits(s: String)
+      if self.Current() != nil then self.status.Text := self.Current().ShowHits(s).ToStr() + ' found'
+
+    func FindNext(s: String)
+      if self.Current() != nil then self.Current().FindNext(s)
+
+    func ReplaceAll(s: String)
+      if self.Current() != nil then
+        self.status.Text := self.Current().ReplaceAll(self.find.Text, s).ToStr() + ' replaced'
+
+    func ShowSearch()
+      self.dock.IsShown['Search'] := True
+      self.dock.Show('Search')
+      self.win.Find('search').Focus()
+
+    func SearchFiles(what: String)
+      if what = '' then return
+      var folder := self.tree.Path
+      var list: array of TFoundLine
+      Job(lambda(j: TJob)
+        var paths: array of String
+        AllFiles(folder, 0, paths)
+        var small := Lowercase(what)
+        for var path in paths do
+          var lines := SplitLines(ReadFile(path))
+          for(var i := 0; i < lines.Len(); i += 1) do
+            if (list.Len() < 2000) and (FindIn(Lowercase(lines[i]), small, 0) >= 0) then
+              list.Append(new TFoundLine(path, Trimmed(lines[i]), i))).OnDone(lambda()
+        self.foundAt := list
+        var lines: array of String
+        for var f in list do lines.Append(NameOfFile(f.Path) + ':' + (f.Line + 1).ToStr() + '  ' + f.Text)
+        self.found.Items := lines
+        self.status.Text := list.Len().ToStr() + ' lines found').Start()
+
+    func OpenFound(i: Int)
+      self.OpenAt(self.foundAt[i].Path, self.foundAt[i].Line, 0, 0)
+
+    func GoToLine()
+      var line := ''
+      if (self.Current() != nil) and Prompt('Go to line', line) then
+        self.Current().GoTo_(StrToInt(line, 1) - 1)
+        self.Current().Focus()
+
+    func GoToFile()
+      var paths, names, folders: array of String
+      AllFiles(self.tree.Path, 0, paths)
+      for var path in paths do
+        names.Append(NameOfFile(path))
+        folders.Append(FolderOf(path))
+      Palette('Go to file', names, lambda(i: Int)
+        self.Open(paths[i])).Details(folders).Open(self.win)
+
+    // -- the target -----------------------------------------------------------------------
+
+    func SetTarget(w: TWindowId)
+      self.target := w
+      var a := WindowArea(w)
+      self.aim.Text := WindowName(w) + '  ' + (a.X2 - a.X1 + 1).ToStr() + ' x ' + (a.Y2 - a.Y1 + 1).ToStr()
+
+    func ListWindows()
+      var ids: array of TWindowId
+      var names, details: array of String
+      for var w in TopWindows() do
+        if (not WindowIs(w, 1)) or (WindowPID(w) = ProcessId()) then continue
+        var a := WindowArea(w)
+        if a.X2 - a.X1 < 20 then continue
+        ids.Append(w)
+        names.Append(WindowName(w))
+        details.Append((a.X2 - a.X1 + 1).ToStr() + ' x ' + (a.Y2 - a.Y1 + 1).ToStr())
+      Palette('Choose a window', names, lambda(i: Int)
+        self.SetTarget(ids[i])).Details(details).Open(self.win)
+
+    // Where the mouse is in the target, and the colour there
+    func LookAtMouse()
+      if not WindowIs(self.target, 0) then self.SetTarget(DesktopWindow())
+      var p := MousePlace()
+      var a := WindowArea(self.target)
+      var x := p.X - a.X1
+      var y := p.Y - a.Y1
+      var s := x.ToStr() + ', ' + y.ToStr()
+      if (x >= 0) and (y >= 0) and (p.X <= a.X2) and (p.Y <= a.Y2) then
+        s += '   $$' + HexText(Capture(self.target, [x, y, x, y]).Pixel(0, 0), 6)
+      self.mouse.Text := s
+
+    func ShowTarget()
+      self.picture.Show_(ShotOf(self.target))
+      self.dock.IsShown['Picture'] := True
+      self.dock.Show('Picture')
+
+    func SavePicture()
+      if self.picture.Shot.Width = 0 then return
+      var path := SaveFile('Save the picture', 'Pictures|*.png;*.bmp', JoinPath(self.tree.Path, 'picture.png'))
+      if path != '' then self.picture.View.Image.Save(path)
+
+    func CopyArea(a: TArea)
+      var text := AreaText(a)
+      if (a.X1 = a.X2) and (a.Y1 = a.Y2) then text := '[' + a.X1.ToStr() + ', ' + a.Y1.ToStr() + ']'
+      Clipboard(text)
+      self.win.Toast('Copied ' + text, 'done', 1500)
+
+    func ShowColors()
+      if (self.colors = nil) or not self.colors.Window.IsOpen then
+        self.colors := new TColorTool(lambda(): TShot
+          return ShotOf(self.target))
+        self.colors.Window.Open()
+      self.colors.Take()
+
+    func DoTheme()
+      self.dark.Checked := not self.dark.Checked
+      self.settings['theme'] := if(self.dark.Checked) 'dark' else 'light'
+      UseTheme(self.settings['theme'])
+
+  TNameNode = class(TNode)
+    var Symbol: TSymbol
+    constructor Create(s: TSymbol)
+      inherited(s.Name, IconOf(s.Kind))
+      self.Symbol := s
+
+  // The node of each type, by its name in small letters
+  TNodeTable = class
+    private var FNames: array of String
+    private var FNodes: array of TNode
+    func Put(name: String; n: TNode)
+      self.FNames.Append(name)
+      self.FNodes.Append(n)
+    func Get(name: String): TNode
+      for(var i := self.FNames.High(); i >= 0; i -= 1) do
+        if self.FNames[i] = name then return self.FNodes[i]
+      Result := Node(name, 'grid')
+      self.Put(name, Result)
+
+func IconOf(kind: ESymbolKind): String
+  switch kind of
+    case ESymbolKind.Routine: return 'code'
+    case ESymbolKind.Kind:    return 'grid'
+  return 'hash'
+
+func AboutNames(all: array of TSymbol): String
+  Result := ''
+  var doc := ''
+  for(var i := 0; i < Min(all.Len(), 8); i += 1) do
+    if Result != '' then Result += Chr(10)
+    Result += all[i].Text
+    if doc = '' then doc := all[i].Doc
+  if doc != '' then Result += Chr(10) + Chr(10) + doc
+
+func LookOfLine(s: String): String
+  if FindIn(s, ': error: ', 0) >= 0 then return 'error'
+  if FindIn(s, ': warning: ', 0) >= 0 then return 'warning'
+  if (FindIn(s, ': hint: ', 0) >= 0) or Begins(s, 'from ') or Begins(s, '  at ') then return 'muted'
+  return ''
+
+// What a new script starts with
+func Template(pascal: Bool): String
+  var nl := Chr(10)
+  if pascal then return 'begin' + nl + '  WriteLn(Target.Bounds);' + nl + 'end.' + nl
+  return '// Target is the window that was picked, or the desktop' + nl + 'print Target.Bounds' + nl
+
+func DurationText(ms: Int): String
+  if ms < 1000 then return ms.ToStr() + ' ms'
+  if ms < 60000 then return Short(Double(ms) / 1000) + ' s'
+  return (ms div 60000).ToStr() + ' min ' + (ms div 1000 % 60).ToStr() + ' s'
+
+func AllFiles(folder: String; depth: Int; ref found: array of String)
+  for var f in ListFolder(folder) do
+    if f.IsFolder then
+      if depth < 8 then AllFiles(f.Path, depth + 1, found)
+    elif FitsMask(f.Name, SCRIPTS) then
+      found.Append(f.Path)
+
+func Snippets(l: TLanguage): array of TSuggestion
+  var nl := Chr(10)
+  if l = PascalLanguage() then return [
+    Snippet('for', 'for {1:I} := 0 to {2:High(Arr)} do' + nl + '  {0}', 'counts'),
+    Snippet('function', 'function {1:Name}({2}): {3:Integer};' + nl + 'begin' + nl + '  {0}' + nl + 'end;', 'a function'),
+    Snippet('procedure', 'procedure {1:Name}({2});' + nl + 'begin' + nl + '  {0}' + nl + 'end;', 'a procedure'),
+    Snippet('begin', 'begin' + nl + '  {0}' + nl + 'end;', 'a block'),
+    Snippet('try', 'try' + nl + '  {1}' + nl + 'except' + nl + '  {0}' + nl + 'end;', 'catches errors')]
+  return [
+    Snippet('for', 'for var {1:x} in {2:list} do' + nl + '  {0}', 'each of a list'),
+    Snippet('fori', 'for(var {1:i} := 0; {1} < {2:n}; {1} += 1) do' + nl + '  {0}', 'counts'),
+    Snippet('func', 'func {1:Name}({2}): {3:Int}' + nl + '  {0}', 'a function'),
+    Snippet('class', 'type' + nl + '  {1:TName} = class' + nl + '    {0}', 'a class'),
+    Snippet('try', 'try' + nl + '  {1}' + nl + 'except on e: Exception do' + nl + '  {0}', 'catches errors')]
+
+new TIDE().win.Run()

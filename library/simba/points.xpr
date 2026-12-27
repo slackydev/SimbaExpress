@@ -1,0 +1,910 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  TPointArray and T2DPointArray: what is done with the points that a finder found.
+*)
+unit SimbaPoints
+
+interface
+{$hints off}
+{$jit max}
+import 'simba/types.xpr' as *
+import 'simba/shapes.xpr' as *
+
+// -- SlackTree --------------------------------------------------------------------
+
+type
+  // A static k-d tree of points: what is near is found without a look at the rest.
+  // From SlackTree by Jarl `slacky` Holta, which is Simba's TKDPointTree
+  TKDPointTree = class
+    private var P: TPointArray                // of the nodes
+    private var L, R: TIntegerArray           // their branches, -1 for none
+    private var State: TByteArray             // 1: hidden, 2: all under it as well
+    private var NodeOf: TIntegerArray         // of the points as they were given
+    private var FX, FY, FMaxX, FMaxY: Double  // the query that runs
+    private var FFound: TPointArray
+    private var FCount: Int32
+    private var FBest: Double
+    private var FAt: Int32
+
+    constructor Create(tpa: TPointArray)
+      var n := tpa.system::Len()
+      self.P.SetLen(n)
+      self.L.SetLen(n)
+      self.R.SetLen(n)
+      self.State.SetLen(n)
+      self.NodeOf.SetLen(n)
+      var order: TIntegerArray
+      order.SetLen(n)
+      for (var i := 0; i < n; i += 1) do order[i] := i
+      self.FCount := 0
+      if n > 0 then self.Build(tpa, order, 0, n - 1, 0)
+
+    // order[mid] is where it belongs by the axis, with the lower ones before it
+    func Split(ref tpa: TPointArray; ref order: TIntegerArray; lo, hi, axis: Int32)
+      var mid := (lo + hi) div 2
+      while lo < hi do
+        var q := tpa[order[(lo + hi) div 2]]
+        var pivot := if(axis = 0) q.X else q.Y
+        var i := lo
+        var j := hi
+        while i <= j do
+          while True do
+            var a := tpa[order[i]]
+            if (if(axis = 0) a.X else a.Y) >= pivot then break
+            i += 1
+          while True do
+            var b := tpa[order[j]]
+            if (if(axis = 0) b.X else b.Y) <= pivot then break
+            j -= 1
+          if i <= j then
+            var t := order[i]
+            order[i] := order[j]
+            order[j] := t
+            i += 1
+            j -= 1
+        if j < mid then lo := i
+        if i > mid then hi := j
+
+    func Build(ref tpa: TPointArray; ref order: TIntegerArray; lo, hi, axis: Int32): Int32
+      if lo > hi then return -1
+      self.Split(tpa, order, lo, hi, axis)
+      var mid: Int32 := (lo + hi) div 2
+      Result := self.FCount
+      self.FCount += 1
+      self.P[Result] := tpa[order[mid]]
+      self.NodeOf[order[mid]] := Result
+      self.L[Result] := self.Build(tpa, order, lo, mid - 1, 1 - axis)
+      self.R[Result] := self.Build(tpa, order, mid + 1, hi, 1 - axis)
+
+    func Take(p: TPoint)
+      if self.FCount = self.FFound.system::Len() then self.FFound.SetLen(Max(16, self.FCount * 2))
+      self.FFound[self.FCount] := p
+      self.FCount += 1
+
+    func Range(i, axis: Int32; ref b: TBox)
+      if i < 0 then return
+      var p := self.P[i]
+      if (p.X >= b.X1) and (p.X <= b.X2) and (p.Y >= b.Y1) and (p.Y <= b.Y2) and (self.State[i] = 0) then self.Take(p)
+      if axis = 0 then
+        if p.X >= b.X1 then self.Range(self.L[i], 1, b)
+        if p.X <= b.X2 then self.Range(self.R[i], 1, b)
+      else
+        if p.Y >= b.Y1 then self.Range(self.L[i], 0, b)
+        if p.Y <= b.Y2 then self.Range(self.R[i], 0, b)
+
+    // The points in the box
+    func RangeQuery(b: TBox): TPointArray
+      self.FCount := 0
+      self.FFound := []
+      if self.P.system::Len() > 0 then self.Range(0, 0, b)
+      return self.FFound.system::Slice(0, self.FCount)
+
+    // The points in an ellipse around q
+    func RangeQueryEx(q: TPoint; xRad, yRad: Double): TPointArray
+      var all := self.RangeQuery([Int32(Floor(q.X - xRad)), Int32(Floor(q.Y - yRad)), Int32(Ceil(q.X + xRad)), Int32(Ceil(q.Y + yRad))])
+      for var p in all do
+        if Sqr((Double(p.X) - q.X)) * yRad * yRad + Sqr((Double(p.Y) - q.Y)) * xRad * xRad <= xRad * xRad * yRad * yRad then Result.Append(p)
+
+    func Near(i, axis: Int32; ref q: TPoint; notEqual: Bool)
+      if i < 0 then return
+      var p := self.P[i]
+      var dx := (Double(p.X) - q.X)
+      var dy := (Double(p.Y) - q.Y)
+      var d := dx * dx + dy * dy
+      if ((self.FAt < 0) or (d < self.FBest)) and (self.State[i] = 0) and not (notEqual and (d = 0)) then
+        self.FBest := d
+        self.FAt := i
+      var off := if(axis = 0) -dx else -dy
+      if off < 0 then
+        self.Near(self.L[i], 1 - axis, q, notEqual)
+        if (self.FAt < 0) or (off * off < self.FBest) then self.Near(self.R[i], 1 - axis, q, notEqual)
+      else
+        self.Near(self.R[i], 1 - axis, q, notEqual)
+        if (self.FAt < 0) or (off * off <= self.FBest) then self.Near(self.L[i], 1 - axis, q, notEqual)
+
+    // The closest point; not q itself with NotEqual. (-1, -1) if there is none
+    func Nearest(q: TPoint; notEqual: Bool = False): TPoint
+      self.FAt := -1
+      if self.P.system::Len() > 0 then self.Near(0, 0, q, notEqual)
+      if self.FAt < 0 then return [-1, -1]
+      return self.P[self.FAt]
+
+    // The K closest points, the closest first
+    func KNearest(q: TPoint; k: Int32; notEqual: Bool = False): TPointArray
+      while Result.system::Len() < k do
+        self.FAt := -1
+        self.Near(0, 0, q, notEqual)
+        if self.FAt < 0 then break
+        Result.Append(self.P[self.FAt])
+        self.State[self.FAt] := 1
+      self.State := []
+      self.State.SetLen(self.P.system::Len())
+
+    // Takes all that are close to q and hides them. A branch that is hidden all
+    // through is not looked at again, or this would be O(n^2)
+    func Collect(i, axis: Int32; ref q: TPoint)
+      if self.State[i] = 2 then return
+      var p := self.P[i]
+      var l := self.L[i]
+      var r := self.R[i]
+      var dx := (Double(q.X) - p.X)
+      var dy := (Double(q.Y) - p.Y)
+      var inside := (Abs(dx) <= self.FX) and (Abs(dy) <= self.FY) and (dx * dx * self.FMaxY + dy * dy * self.FMaxX <= self.FMaxX * self.FMaxY)
+      if (self.State[i] = 0) and inside then
+        self.State[i] := 1
+        self.Take(p)
+      var d := if(axis = 0) dx else dy
+      var room := if(axis = 0) self.FX else self.FY
+      if (l >= 0) and (d - room <= 0) then self.Collect(l, 1 - axis, q)
+      if (r >= 0) and (d + room >= 0) then self.Collect(r, 1 - axis, q)
+      if self.State[i] = 1 then
+        if (l < 0) or (self.State[l] = 2) then
+          if (r < 0) or (self.State[r] = 2) then self.State[i] := 2
+
+    // The points in groups: one is in a group if it is close to any that are in it
+    func Clusters(radX, radY: Double): T2DPointArray
+      self.FX := radX
+      self.FY := radY
+      self.FMaxX := radX * radX
+      self.FMaxY := radY * radY
+      for var node in self.NodeOf do
+        if self.State[node] != 0 then continue
+        self.FFound := []
+        self.FCount := 0
+        self.State[node] := 1
+        self.Take(self.P[node])
+        var done := 0
+        while done < self.FCount do
+          var q := self.FFound[done]
+          self.Collect(0, 0, q)
+          done += 1
+        self.FFound.SetLen(self.FCount)
+        Result.Append(self.FFound)
+      self.FFound := []
+      self.State := []
+      self.State.SetLen(self.P.system::Len())
+
+// -- making them ------------------------------------------------------------------
+
+@static
+func TPointArray.CreateFromBox(b: TBox; filled: Bool): TPointArray
+  for (var y := b.Y1; y <= b.Y2; y += 1) do
+    var edge := filled or (y = b.Y1) or (y = b.Y2)
+    for (var x := b.X1; x <= b.X2; x += 1) do
+      if edge or (x = b.X1) or (x = b.X2) then Result.Append(Point(x, y))
+
+@static
+func TPointArray.CreateFromLine(start, stop: TPoint): TPointArray
+  var n := Max(Abs(stop.X - start.X), Abs(stop.Y - start.Y))
+  Result.Append(start)
+  for (var i := 1; i <= n; i += 1) do
+    Result.Append(Point(Int32(Round(start.X + Double(stop.X - start.X) * i / n)), Int32(Round(start.Y + Double(stop.Y - start.Y) * i / n))))
+
+@static
+func TPointArray.CreateFromEllipse(center: TPoint; radiusX, radiusY: Int32; filled: Bool): TPointArray
+  var rows := __EllipseRows(radiusX, radiusY)
+  for (var dy := -radiusY; dy <= radiusY; dy += 1) do
+    var w := rows[Abs(dy)]
+    // an edge has no gaps: it goes on to where the next row's is
+    var next := if(Abs(dy) < radiusY) rows[Abs(dy) + 1] else -1
+    for (var dx := -w; dx <= w; dx += 1) do
+      if filled or (Abs(dx) = w) or (Abs(dx) > next) then Result.Append(Point(center.X + dx, center.Y + dy))
+
+@static
+func TPointArray.CreateFromCircle(center: TPoint; radius: Int32; filled: Bool): TPointArray
+  return TPointArray.CreateFromEllipse(center, radius, radius, filled)
+
+func Unique(tpa: TPointArray): TPointArray
+  return tpa.Unique()
+func TPointArray.Unique(): TPointArray
+  var seen := new TPointSet(Int32(self.system::Len()))
+  for var p in self do
+    if seen.Add(p) then Result.Append(p)
+
+func TPointArray.Connect(): TPointArray
+  var n := self.system::Len()
+  if n < 2 then return self.Copy()
+  for (var i := 0; i < n; i += 1) do Result += TPointArray.CreateFromLine(self[i], self[(i + 1) % n])
+  return Result.Unique()
+
+@static
+func TPointArray.CreateFromPolygon(poly: TPointArray; filled: Bool): TPointArray
+  if filled and (poly.system::Len() < 3) then return Result
+  Result := poly.Connect()
+  if not filled then return Result
+  // the inside, row by row: between the 1st and 2nd edge that is crossed, the 3rd ..
+  var b := poly.Bounds()
+  var n := poly.system::Len()
+  for (var y := b.Y1; y <= b.Y2; y += 1) do
+    var spot: TDoubleArray
+    for (var i := 0; i < n; i += 1) do
+      var p := poly[i]
+      var q := poly[(i + 1) % n]
+      if (p.Y <= y) != (q.Y <= y) then spot.Append(p.X + Double(y - p.Y) * (q.X - p.X) / (q.Y - p.Y))
+    spot.Sort()
+    for (var i := 0; i + 1 < spot.Len(); i += 2) do
+      for (var x := Int32(Ceil(spot[i])); x <= Floor(spot[i + 1]); x += 1) do Result.Append(Point(x, y))
+  return Result.Unique()
+
+@static
+func TPointArray.CreateFromPolygon(center: TPoint; sides, size: Int32; filled: Bool): TPointArray
+  var poly: TPointArray
+  for (var i := 0; i < sides; i += 1) do
+    var a := 2 * PI * i / sides - PI / 2
+    poly.Append(Point(Int32(Round(center.X + size * Cos(a))), Int32(Round(center.Y + size * Sin(a)))))
+  return TPointArray.CreateFromPolygon(poly, filled)
+
+@static
+func TPointArray.CreateFromAxes(x, y: TIntegerArray): TPointArray
+  for (var i := 0; i < Min(x.Len(), y.Len()); i += 1) do Result.Append(Point(x[i], y[i]))
+
+func TPointArray.ToAxes(ref x, y: TIntegerArray)
+  x := [for var p in self do p.X]
+  y := [for var p in self do p.Y]
+
+// -- keeping some -----------------------------------------------------------------
+
+func TPointArray.ExtractBox(b: TBox): TPointArray
+  return [for var p in self do where (b.Contains(p)) p]
+func TPointArray.ExcludeBox(b: TBox): TPointArray
+  return [for var p in self do where (not b.Contains(p)) p]
+func TPointArray.ExtractPolygon(polygon: TPointArray): TPointArray
+  return [for var p in self do where (__InPolygon(polygon, p)) p]
+func TPointArray.ExcludePolygon(polygon: TPointArray): TPointArray
+  return [for var p in self do where (not __InPolygon(polygon, p)) p]
+func TPointArray.ExtractQuad(quad: TQuad): TPointArray
+  return [for var p in self do where (quad.Contains(p)) p]
+func TPointArray.ExcludeQuad(quad: TQuad): TPointArray
+  return [for var p in self do where (not quad.Contains(p)) p]
+func TPointArray.ExtractDist(center: TPoint; minDist, maxDist: Double): TPointArray
+  for var p in self do
+    var d := p.DistanceTo(center)
+    if (d >= minDist) and (d <= maxDist) then Result.Append(p)
+func TPointArray.ExcludeDist(center: TPoint; minDist, maxDist: Double): TPointArray
+  for var p in self do
+    var d := p.DistanceTo(center)
+    if (d <= minDist) or (d >= maxDist) then Result.Append(p)
+
+// 0 degrees is up, and they go on clockwise
+func __InPie(p, center: TPoint; startDegree, endDegree, minRadius, maxRadius: Double): Bool
+  var d := p.DistanceTo(center)
+  if (d < minRadius) or (d > maxRadius) then return False
+  if endDegree - startDegree >= 360 then return True
+  var a := center.AngleBetween(p)
+  var from := DegNormalize(startDegree)
+  var to_ := DegNormalize(endDegree)
+  if from <= to_ then return (a >= from) and (a <= to_)
+  return (a >= from) or (a <= to_)
+func TPointArray.ExtractPie(startDegree, endDegree, minRadius, maxRadius: Single; center: TPoint): TPointArray
+  return [for var p in self do where (__InPie(p, center, startDegree, endDegree, minRadius, maxRadius)) p]
+func TPointArray.ExcludePie(startDegree, endDegree, minRadius, maxRadius: Single; center: TPoint): TPointArray
+  return [for var p in self do where (not __InPie(p, center, startDegree, endDegree, minRadius, maxRadius)) p]
+
+func __SetOf(tpa: TPointArray): TPointSet
+  Result := new TPointSet(Int32(tpa.system::Len()))
+  for var p in tpa do Result.Add(p)
+
+func TPointArray.ExcludePoints(points: TPointArray): TPointArray
+  var others := __SetOf(points)
+  return [for var p in self do where (not others.Has(p)) p]
+func TPointArray.Difference(other: TPointArray): TPointArray
+  return self.ExcludePoints(other).Unique()
+func TPointArray.SymmetricDifference(other: TPointArray): TPointArray
+  return self.Difference(other).Concat(other.Difference(self))
+func TPointArray.Intersection(other: TPointArray): TPointArray
+  var others := __SetOf(other)
+  var both: TPointArray := [for var p in self do where (others.Has(p)) p]
+  return both.Unique()
+func TPointArray.Equals(other: TPointArray): Bool
+  if self.system::Len() != other.system::Len() then return False
+  for (var i := 0; i < self.system::Len(); i += 1) do
+    if self[i] != other[i] then return False
+  return True
+
+func TPointArray.PointsNearby(other: TPointArray; minDistX, minDistY, maxDistX, maxDistY: Double): TPointArray
+  var tree := new TKDPointTree(other)
+  for var p in self do
+    for var q in tree.RangeQueryEx(p, maxDistX, maxDistY) do
+      var x := (Double(p.X) - q.X)
+      var y := (Double(p.Y) - q.Y)
+      if (minDistX <= 0) or (minDistY <= 0) or (Sqr(x / minDistX) + Sqr(y / minDistY) >= 1) then
+        Result.Append(p)
+        break
+func TPointArray.PointsNearby(other: TPointArray; minDist, maxDist: Double): TPointArray
+  return self.PointsNearby(other, minDist, minDist, maxDist, maxDist)
+func TPointArray.IsPointNearby(other: TPoint; minDistX, minDistY, maxDistX, maxDistY: Double): Bool
+  var one: TPointArray := [other]
+  return one.PointsNearby(self, minDistX, minDistY, maxDistX, maxDistY).system::Len() > 0
+func TPointArray.IsPointNearby(other: TPoint; minDist, maxDist: Double): Bool
+  return self.IsPointNearby(other, minDist, minDist, maxDist, maxDist)
+
+func TPointArray.ReduceByDistance(dist: Int32): TPointArray
+  // a point stays if none that stayed is as close as Dist
+  if dist <= 0 then return self.Copy()
+  var cells := new TPointSet(Int32(self.system::Len()))
+  var kept: T2DPointArray
+  var size := dist
+  var b := self.Bounds()
+  var w := b.Width div size + 3
+  var h := b.Height div size + 3
+  if Int64(w) * h > 50000000 then return self.Copy()
+  kept.SetLen(w * h)
+  for var p in self do
+    var c := (p.X - b.X1) div size + 1 + ((p.Y - b.Y1) div size + 1) * w
+    var free := True
+    for (var j := -1; (j <= 1) and free; j += 1) do
+      for (var i := -1; (i <= 1) and free; i += 1) do
+        for var q in kept[c + j * w + i] do
+          if Sqr((Double(p.X) - q.X)) + Sqr((Double(p.Y) - q.Y)) <= Double(dist) * dist then
+            free := False
+            break
+    if free then
+      kept[c].Append(p)
+      Result.Append(p)
+
+// -- moving them ------------------------------------------------------------------
+
+func TPointArray.Offset(p: TPoint): TPointArray
+  Result.SetLen(self.system::Len())
+  for (var i := 0; i < self.system::Len(); i += 1) do
+    Result[i].X := self[i].X + p.X
+    Result[i].Y := self[i].Y + p.Y
+func TPointArray.Offset(x, y: Int32): TPointArray
+  return self.Offset(Point(x, y))
+func TPointArray.Rotate(radians: Double; center: TPoint): TPointArray
+  Result.SetLen(self.system::Len())
+  for (var i := 0; i < self.system::Len(); i += 1) do Result[i] := self[i].Rotate(radians, center)
+
+func TPointArray.Mean(): TPoint
+  var n := self.system::Len()
+  if n = 0 then return [0, 0]
+  var x, y: Double
+  for var p in self do
+    x += p.X
+    y += p.Y
+  return Point(Int32(Trunc(x / n)), Int32(Trunc(y / n)))
+
+// of each axis for itself
+func TPointArray.Median(): TPoint
+  var n := self.system::Len()
+  if n = 0 then return [0, 0]
+  var x, y: TIntegerArray
+  self.ToAxes(x, y)
+  x.Sort()
+  y.Sort()
+  if (n and 1) = 1 then return [x[n div 2], y[n div 2]]
+  return [Int32(Round((Double(x[n div 2 - 1]) + x[n div 2]) / 2)), Int32(Round((Double(y[n div 2 - 1]) + y[n div 2]) / 2))]
+
+func TPointArray.Extremes(): TPointArray
+  if self.system::Len() = 0 then return Result
+  Result := [self[0], self[0], self[0], self[0]] // left, top, right, bottom
+  for var p in self do
+    if p.X < Result[0].X then Result[0] := p
+    if p.Y < Result[1].Y then Result[1] := p
+    if p.X > Result[2].X then Result[2] := p
+    if p.Y > Result[3].Y then Result[3] := p
+
+// -- a grid of them ---------------------------------------------------------------
+
+type
+  // The points as a picture, with an empty border all around: neighbours are there
+  // for all of them
+  __TMask = record
+    B: TBox
+    W, H: Int32
+    Cells: TByteArray
+
+func __MaskOf(tpa: TPointArray; border: Int32): __TMask
+  Result.B := tpa.Bounds().Expand(border)
+  Result.W := Result.B.Width
+  Result.H := Result.B.Height
+  if Int64(Result.W) * Result.H > 1000000000 then raise new Exception('The points are too far apart for this')
+  Result.Cells.SetLen(Result.W * Result.H)
+  for var p in tpa do Result.Cells[(p.Y - Result.B.Y1) * Result.W + p.X - Result.B.X1] := 1
+
+func __TMask.Cell(p: TPoint): Int32
+  return (p.Y - self.B.Y1) * self.W + p.X - self.B.X1
+func __TMask.Points(): TPointArray
+  var n := 0
+  Result.SetLen(256)
+  for (var y := 0; y < self.H; y += 1) do
+    for (var x := 0; x < self.W; x += 1) do
+      if self.Cells[y * self.W + x] != 0 then
+        if n = Result.system::Len() then Result.SetLen(n * 2)
+        Result[n] := Point(self.B.X1 + x, self.B.Y1 + y)
+        n += 1
+  Result.SetLen(n)
+// marks what can be reached over cells of a value
+func __TMask.Flood(start: Int32; from, to_: UInt8; eightWay: Bool)
+  if self.Cells[start] != from then return
+  var todo: TIntegerArray := [start]
+  self.Cells[start] := to_
+  while todo.system::Len() > 0 do
+    var i := todo.Pop()
+    var x := i % self.W
+    var y := i div self.W
+    for (var dy := -1; dy <= 1; dy += 1) do
+      for (var dx := -1; dx <= 1; dx += 1) do
+        if ((dx = 0) and (dy = 0)) or (not eightWay and (dx != 0) and (dy != 0)) then continue
+        var nx := x + dx
+        var ny := y + dy
+        if (nx < 0) or (ny < 0) or (nx >= self.W) or (ny >= self.H) then continue
+        var k: Int32 := ny * self.W + nx
+        if self.Cells[k] = from then
+          self.Cells[k] := to_
+          todo.Append(k)
+
+func TPointArray.Invert(bounds: TBox): TPointArray
+  var here := __SetOf(self)
+  for (var y := bounds.Y1; y <= bounds.Y2; y += 1) do
+    for (var x := bounds.X1; x <= bounds.X2; x += 1) do
+      if not here.Has(Point(x, y)) then Result.Append(Point(x, y))
+func TPointArray.Invert(): TPointArray
+  return self.Invert(self.Bounds())
+
+// those that miss a neighbour
+func TPointArray.Edges(): TPointArray
+  if self.system::Len() = 0 then return Result
+  var m := __MaskOf(self, 1)
+  for var p in self do
+    var i := m.Cell(p)
+    if (m.Cells[i - 1] = 0) or (m.Cells[i + 1] = 0) or (m.Cells[i - m.W] = 0) or (m.Cells[i + m.W] = 0) then Result.Append(p)
+
+// those that are next to the outside; the edge of a hole is not
+func TPointArray.Border(): TPointArray
+  if self.system::Len() = 0 then return Result
+  var m := __MaskOf(self, 1)
+  m.Flood(0, 0, 2, False)
+  for var p in self do
+    var i := m.Cell(p)
+    if (m.Cells[i - 1] = 2) or (m.Cells[i + 1] = 2) or (m.Cells[i - m.W] = 2) or (m.Cells[i + m.W] = 2) then Result.Append(p)
+
+// with the holes filled
+func TPointArray.ShapeFill(): TPointArray
+  if self.system::Len() = 0 then return Result
+  var m := __MaskOf(self, 1)
+  m.Flood(0, 0, 2, False)
+  for (var i := 0; i < m.Cells.Len(); i += 1) do m.Cells[i] := if(m.Cells[i] = 2) UInt8(0) else UInt8(1)
+  return m.Points()
+
+// the room around startPoint that the points shut in, within their bounds
+func TPointArray.FloodFill(startPoint: TPoint; eightWay: Bool): TPointArray
+  if (self.system::Len() = 0) or not self.Bounds().Contains(startPoint) then return Result
+  var m := __MaskOf(self, 0)
+  m.Flood(m.Cell(startPoint), 0, 2, eightWay)
+  for (var i := 0; i < m.Cells.Len(); i += 1) do m.Cells[i] := if(m.Cells[i] = 2) UInt8(1) else UInt8(0)
+  return m.Points()
+
+func TPointArray.Erode(iterations: Int32): TPointArray
+  Result := self.Copy()
+  for (var n := 0; n < iterations; n += 1) do
+    if Result.system::Len() = 0 then return Result
+    Result := Result.ExcludePoints(Result.Edges())
+
+func TPointArray.Grow(iterations: Int32): TPointArray
+  if (self.system::Len() = 0) or (iterations <= 0) then return self.Copy()
+  var m := __MaskOf(self, iterations + 1)
+  var edge := self.Edges()
+  for (var n := 0; n < iterations; n += 1) do
+    var next: TPointArray
+    for var p in edge do
+      for (var dy := -1; dy <= 1; dy += 1) do
+        for (var dx := -1; dx <= 1; dx += 1) do
+          var q := Point(p.X + dx, p.Y + dy)
+          var i := m.Cell(q)
+          if m.Cells[i] = 0 then
+            m.Cells[i] := 1
+            next.Append(q)
+    edge := next
+  return m.Points()
+
+// Zhang and Suen's thinning: lines of one point wide
+func TPointArray.Skeleton(fMin: Int32 = 2; fMax: Int32 = 6): TPointArray
+  if self.system::Len() = 0 then return Result
+  var m := __MaskOf(self, 1)
+  var w := m.W
+  Result := self.Unique()
+  var changed := True
+  while changed do
+    changed := False
+    for (var step := 0; step < 2; step += 1) do
+      var gone: TIntegerArray
+      var stay: TPointArray
+      for var p in Result do
+        var i := m.Cell(p)
+        var n: array[0..8] of Int32
+        n[0] := m.Cells[i - w]
+        n[1] := m.Cells[i - w + 1]
+        n[2] := m.Cells[i + 1]
+        n[3] := m.Cells[i + w + 1]
+        n[4] := m.Cells[i + w]
+        n[5] := m.Cells[i + w - 1]
+        n[6] := m.Cells[i - 1]
+        n[7] := m.Cells[i - w - 1]
+        n[8] := n[0]
+        var count := 0
+        var turns := 0
+        for (var k := 0; k < 8; k += 1) do
+          count += n[k]
+          if (n[k] = 0) and (n[k + 1] = 1) then turns += 1
+        var inner := if(step = 0) (n[0] * n[2] * n[4] != 0) or (n[2] * n[4] * n[6] != 0) else (n[0] * n[2] * n[6] != 0) or (n[0] * n[4] * n[6] != 0)
+        if (count < fMin) or (count > fMax) or (turns != 1) or inner then stay.Append(p)
+        else gone.Append(i)
+      for var i in gone do m.Cells[i] := 0
+      if gone.Len() > 0 then changed := True
+      Result := stay
+
+// how far each place in the bounds is from what is not one of the points
+func TPointArray.DistanceTransform(): TSingleMatrix
+  if self.system::Len() = 0 then return Result
+  // Felzenszwalb and Huttenlocher: the lowest of parabolas, by columns and by rows
+  var m := __MaskOf(self, 1)
+  var f: TDoubleArray
+  f.SetLen(m.W * m.H)
+  for (var i := 0; i < f.Len(); i += 1) do f[i] := if(m.Cells[i] != 0) 1.0e12 else 0.0
+  for (var pass_ := 0; pass_ < 2; pass_ += 1) do
+    var n := if(pass_ = 0) m.H else m.W
+    var lines := if(pass_ = 0) m.W else m.H
+    var stride := if(pass_ = 0) m.W else 1
+    var next := if(pass_ = 0) 1 else m.W
+    var v: TIntegerArray
+    var z, g: TDoubleArray
+    v.SetLen(n)
+    z.SetLen(n + 1)
+    g.SetLen(n)
+    for (var line := 0; line < lines; line += 1) do
+      var base := line * next
+      for (var q := 0; q < n; q += 1) do g[q] := f[base + q * stride]
+      var k := 0
+      v[0] := 0
+      z[0] := -1.0e20
+      z[1] := 1.0e20
+      for (var q := 1; q < n; q += 1) do
+        var s := 0.0
+        while True do
+          s := ((g[q] + Double(q) * q) - (g[v[k]] + Double(v[k]) * v[k])) / (2.0 * q - 2.0 * v[k])
+          if s > z[k] then break
+          k -= 1
+        k += 1
+        v[k] := q
+        z[k] := s
+        z[k + 1] := 1.0e20
+      k := 0
+      for (var q := 0; q < n; q += 1) do
+        while z[k + 1] < q do k += 1
+        f[base + q * stride] := Double(q - v[k]) * (q - v[k]) + g[v[k]]
+  Result.SetLen(m.H - 2)
+  for (var y := 0; y < m.H - 2; y += 1) do
+    Result[y].SetLen(m.W - 2)
+    for (var x := 0; x < m.W - 2; x += 1) do Result[y][x] := Single(Sqrt(f[(y + 1) * m.W + x + 1]))
+
+// -- shapes around them -----------------------------------------------------------
+
+// Andrew's monotone chain: clockwise on a screen, from the leftmost
+func TPointArray.ConvexHull(): TPolygon
+  var w := [for var p in self do Double(p.X) * 4294967296.0 + p.Y]
+  var pts: TPointArray
+  for var i in __Order(w, True) do
+    if (pts.system::Len() = 0) or (self[i] != pts[pts.system::High()]) then pts.Append(self[i])
+  var n := pts.system::Len()
+  if n < 3 then return pts
+  Result.SetLen(n * 2)
+  var k := 0
+  for (var i := 0; i < n; i += 1) do
+    while (k >= 2) and (CrossProduct(Result[k - 2], Result[k - 1], pts[i]) <= 0) do k -= 1
+    Result[k] := pts[i]
+    k += 1
+  var low := k + 1
+  for (var i := n - 2; i >= 0; i -= 1) do
+    while (k >= low) and (CrossProduct(Result[k - 2], Result[k - 1], pts[i]) <= 0) do k -= 1
+    Result[k] := pts[i]
+    k += 1
+  Result.SetLen(k - 1)
+
+// the smallest box that they fit in, whatever way it is turned
+func TPointArray.MinAreaRect(): TQuad
+  var hull := self.ConvexHull()
+  var n := hull.system::Len()
+  if n = 0 then return Result
+  if n < 3 then return [hull[0], hull[n - 1], hull[n - 1], hull[0]]
+  var best := -1.0
+  for (var i := 0; i < n; i += 1) do // one of its sides is on an edge of the hull
+    var p := hull[i]
+    var q := hull[(i + 1) % n]
+    var len_ := Hypot((Double(q.X) - p.X), (Double(q.Y) - p.Y))
+    var ux := (q.X - p.X) / len_
+    var uy := (q.Y - p.Y) / len_
+    var x1 := 1.0e18
+    var x2 := -1.0e18
+    var y1 := 1.0e18
+    var y2 := -1.0e18
+    for var h in hull do
+      var x := h.X * ux + h.Y * uy
+      var y := h.Y * ux - h.X * uy
+      if x < x1 then x1 := x
+      if x > x2 then x2 := x
+      if y < y1 then y1 := y
+      if y > y2 then y2 := y
+    var area := (x2 - x1) * (y2 - y1)
+    if (best < 0) or (area < best) then
+      best := area
+      Result.Top    := Point(Int32(Round(x1 * ux - y1 * uy)), Int32(Round(x1 * uy + y1 * ux)))
+      Result.Right  := Point(Int32(Round(x2 * ux - y1 * uy)), Int32(Round(x2 * uy + y1 * ux)))
+      Result.Bottom := Point(Int32(Round(x2 * ux - y2 * uy)), Int32(Round(x2 * uy + y2 * ux)))
+      Result.Left   := Point(Int32(Round(x1 * ux - y2 * uy)), Int32(Round(x1 * uy + y2 * ux)))
+  return Result.Normalize()
+
+// Welzl's smallest circle, over the hull
+func TPointArray.MinAreaCircle(): TCircle
+  var p := self.ConvexHull()
+  var n := p.system::Len()
+  if n = 0 then return Result
+  var cx := Double(p[0].X)
+  var cy := Double(p[0].Y)
+  var r := 0.0
+  for (var i := 1; i < n; i += 1) do
+    if Hypot(p[i].X - cx, p[i].Y - cy) <= r + 1.0e-6 then continue
+    cx := p[i].X
+    cy := p[i].Y
+    r := 0
+    for (var j := 0; j < i; j += 1) do
+      if Hypot(p[j].X - cx, p[j].Y - cy) <= r + 1.0e-6 then continue
+      cx := (p[i].X + p[j].X) / 2.0
+      cy := (p[i].Y + p[j].Y) / 2.0
+      r := Hypot(p[i].X - cx, p[i].Y - cy)
+      for (var k := 0; k < j; k += 1) do
+        if Hypot(p[k].X - cx, p[k].Y - cy) <= r + 1.0e-6 then continue
+        var bx := Double(p[j].X - p[i].X)
+        var by := Double(p[j].Y - p[i].Y)
+        var dx := Double(p[k].X - p[i].X)
+        var dy := Double(p[k].Y - p[i].Y)
+        var d := 2 * (bx * dy - by * dx)
+        if d = 0 then continue
+        var ux := (dy * (bx * bx + by * by) - by * (dx * dx + dy * dy)) / d
+        var uy := (bx * (dx * dx + dy * dy) - dx * (bx * bx + by * by)) / d
+        cx := p[i].X + ux
+        cy := p[i].Y + uy
+        r := Hypot(ux, uy)
+  return [Int32(Round(cx)), Int32(Round(cy)), Int32(Ceil(r))]
+
+@static
+func TCircle.CreateFromPoints(points: TPointArray): TCircle
+  return points.MinAreaCircle()
+@static
+func TQuad.CreateFromPoints(points: TPointArray): TQuad
+  return points.MinAreaRect()
+
+// the points for each one that its convex hull has room for
+// how much of its hull is filled, 0..1
+func TPointArray.Density(): Double
+  if self.system::Len() = 0 then return 0
+  return Min(1.0, self.system::Len() / Max(1.0, Abs(self.ConvexHull().Area())))
+
+func TPointArray.FurthestPoints(ref a, b: TPoint)
+  self.ConvexHull().FurthestPoints(a, b)
+func TPointArray.NearestPoint(other: TPoint): TPoint
+  var best := -1.0
+  for var p in self do
+    var d := p.DistanceTo(other)
+    if (best < 0) or (d < best) then
+      best := d
+      Result := p
+func TPointArray.FurthestPoint(other: TPoint): TPoint
+  var best := -1.0
+  for var p in self do
+    var d := p.DistanceTo(other)
+    if d > best then
+      best := d
+      Result := p
+
+// -- sorting ----------------------------------------------------------------------
+
+func TPointArray.Sort(weights: TDoubleArray; lowToHigh: Bool): TPointArray
+  var order := __Order(weights, lowToHigh)
+  Result.SetLen(order.system::Len())
+  for (var i := 0; i < order.system::Len(); i += 1) do Result[i] := self[order[i]]
+func TPointArray.Sort(weights: TDoubleArray): TPointArray
+  return self.Sort(weights, True)
+func TPointArray.Sort(weights: TIntegerArray; lowToHigh: Bool): TPointArray
+  return self.Sort([for var w in weights do Double(w)], lowToHigh)
+func TPointArray.Sort(weights: TIntegerArray): TPointArray
+  return self.Sort(weights, True)
+func TPointArray.Sort(weights: TSingleArray; lowToHigh: Bool): TPointArray
+  return self.Sort([for var w in weights do Double(w)], lowToHigh)
+func TPointArray.SortByX(lowToHigh: Bool = True): TPointArray
+  return self.Sort([for var p in self do Double(p.X)], lowToHigh)
+func TPointArray.SortByY(lowToHigh: Bool = True): TPointArray
+  return self.Sort([for var p in self do Double(p.Y)], lowToHigh)
+func TPointArray.SortByRow(lowToHigh: Bool = True): TPointArray
+  return self.Sort([for var p in self do Double(p.Y) * 4294967296.0 + p.X], lowToHigh)
+func TPointArray.SortByColumn(lowToHigh: Bool = True): TPointArray
+  return self.Sort([for var p in self do Double(p.X) * 4294967296.0 + p.Y], lowToHigh)
+func TPointArray.SortFrom(from: TPoint): TPointArray
+  return self.Sort([for var p in self do p.DistanceTo(from)], True)
+func TPointArray.SortCircular(center: TPoint; startDegrees: Int32; clockwise: Bool): TPointArray
+  return self.Sort([for var p in self do Modulo(center.AngleBetween(p) - startDegrees, 360.0)], clockwise)
+
+func TPointArray.Rows(): T2DPointArray
+  for var p in self.SortByRow() do
+    var n := Result.system::High()
+    if (n >= 0) and (Result[n][0].Y = p.Y) then Result[n].Append(p)
+    else
+      Result.SetLen(n + 2)
+      Result[n + 1].Append(p)
+func TPointArray.Columns(): T2DPointArray
+  for var p in self.SortByColumn() do
+    var n := Result.system::High()
+    if (n >= 0) and (Result[n][0].X = p.X) then Result[n].Append(p)
+    else
+      Result.SetLen(n + 2)
+      Result[n + 1].Append(p)
+
+// -- groups -----------------------------------------------------------------------
+
+func TPointArray.Cluster(distX, distY: Single): T2DPointArray
+  if self.system::Len() = 0 then return Result
+  return (new TKDPointTree(self.Unique())).Clusters(distX, distY)
+func TPointArray.Cluster(dist: Single): T2DPointArray
+  return self.Cluster(dist, dist)
+
+// by how far they are from the first one of each group
+func TPointArray.Partition(width, height: Int32): T2DPointArray
+  for var p in self do
+    var spot := -1
+    for (var i := 0; i < Result.system::Len(); i += 1) do
+      if (Abs(p.X - Result[i][0].X) <= width) and (Abs(p.Y - Result[i][0].Y) <= height) then
+        spot := i
+        break
+    if spot < 0 then
+      spot := Result.system::Len()
+      Result.SetLen(spot + 1)
+    Result[spot].Append(p)
+func TPointArray.Partition(dist: Int32): T2DPointArray
+  for var p in self do
+    var spot := -1
+    for (var i := 0; i < Result.system::Len(); i += 1) do
+      if p.DistanceTo(Result[i][0]) <= dist then
+        spot := i
+        break
+    if spot < 0 then
+      spot := Result.system::Len()
+      Result.SetLen(spot + 1)
+    Result[spot].Append(p)
+
+// by the boxes of a grid that starts at a point. The empty ones are left out
+func TPointArray.PartitionEx(startPoint: TPoint; boxWidth, boxHeight: Int32): T2DPointArray
+  if (self.system::Len() = 0) or (boxWidth <= 0) or (boxHeight <= 0) then return Result
+  var b := self.Bounds()
+  var x1 := Int32(Floor(Double(b.X1 - startPoint.X) / boxWidth))
+  var y1 := Int32(Floor(Double(b.Y1 - startPoint.Y) / boxHeight))
+  var cols := Int32(Floor(Double(b.X2 - startPoint.X) / boxWidth)) - x1 + 1
+  var rows := Int32(Floor(Double(b.Y2 - startPoint.Y) / boxHeight)) - y1 + 1
+  var cells: T2DPointArray
+  cells.SetLen(cols * rows)
+  for var p in self do
+    var c := (Int32(Floor(Double(p.Y - startPoint.Y) / boxHeight)) - y1) * cols + Int32(Floor(Double(p.X - startPoint.X) / boxWidth)) - x1
+    cells[c].Append(p)
+  return [for var c in cells do where (c.system::Len() > 0) c]
+func TPointArray.PartitionEx(boxWidth, boxHeight: Int32): T2DPointArray
+  return self.PartitionEx(self.Bounds().TopLeft, boxWidth, boxHeight)
+
+func T2DPointArray.Merge(): TPointArray
+  var n := 0
+  for var tpa in self do n += tpa.system::Len()
+  Result.SetLen(n)
+  n := 0
+  for var tpa in self do
+    for var p in tpa do
+      Result[n] := p
+      n += 1
+func T2DPointArray.Sort(weights: TDoubleArray; lowToHigh: Bool): T2DPointArray
+  for var i in __Order(weights, lowToHigh) do Result.Append(self[i])
+func T2DPointArray.Sort(weights: TDoubleArray): T2DPointArray
+  return self.Sort(weights, True)
+func T2DPointArray.Sort(weights: TIntegerArray; lowToHigh: Bool): T2DPointArray
+  return self.Sort([for var w in weights do Double(w)], lowToHigh)
+func T2DPointArray.Sort(weights: TIntegerArray): T2DPointArray
+  return self.Sort(weights, True)
+func T2DPointArray.Offset(p: TPoint): T2DPointArray
+  for var tpa in self do Result.Append(tpa.Offset(p))
+func T2DPointArray.SortFromSize(size: Int32): T2DPointArray
+  return self.Sort([for var tpa in self do Double(Abs(tpa.system::Len() - size))], True)
+func T2DPointArray.SortFromIndex(from: TPoint; index: Int32 = 0): T2DPointArray
+  var w: TDoubleArray
+  for var tpa in self do w.Append(if(index < tpa.system::Len()) tpa[index].DistanceTo(from) else 1.0e18)
+  return self.Sort(w, True)
+func T2DPointArray.SortFromFirstPoint(from: TPoint): T2DPointArray
+  return self.SortFromIndex(from, 0)
+func T2DPointArray.SortFromFirstPointX(from: TPoint): T2DPointArray
+  var w: TDoubleArray
+  for var tpa in self do w.Append(if(tpa.system::Len() > 0) Double(Abs(tpa[0].X - from.X)) else 1.0e18)
+  return self.Sort(w, True)
+func T2DPointArray.SortFromFirstPointY(from: TPoint): T2DPointArray
+  var w: TDoubleArray
+  for var tpa in self do w.Append(if(tpa.system::Len() > 0) Double(Abs(tpa[0].Y - from.Y)) else 1.0e18)
+  return self.Sort(w, True)
+func T2DPointArray.SortFrom(from: TPoint): T2DPointArray
+  return self.Sort([for var tpa in self do tpa.Mean().DistanceTo(from)], True)
+func T2DPointArray.SortByArea(lowToHigh: Bool): T2DPointArray
+  return self.Sort([for var tpa in self do Double(tpa.Bounds().Area)], lowToHigh)
+func T2DPointArray.SortBySize(lowToHigh: Bool): T2DPointArray
+  return self.Sort([for var tpa in self do Double(tpa.system::Len())], lowToHigh)
+func T2DPointArray.SortByDensity(lowToHigh: Bool): T2DPointArray
+  return self.Sort([for var tpa in self do tpa.Density()], lowToHigh)
+func T2DPointArray.SortByX(lowToHigh: Bool): T2DPointArray
+  return self.Sort([for var tpa in self do Double(tpa.Bounds().X1)], lowToHigh)
+func T2DPointArray.SortByY(lowToHigh: Bool): T2DPointArray
+  return self.Sort([for var tpa in self do Double(tpa.Bounds().Y1)], lowToHigh)
+func T2DPointArray.SortByShortSide(lowToHigh: Bool): T2DPointArray
+  return self.Sort([for var tpa in self do Double(tpa.MinAreaRect().ShortSideLen)], lowToHigh)
+func T2DPointArray.SortByLongSide(lowToHigh: Bool): T2DPointArray
+  return self.Sort([for var tpa in self do Double(tpa.MinAreaRect().LongSideLen)], lowToHigh)
+
+func __Compare(a, b: Double; how: EComparator): Bool
+  if how = EComparator.__LT__ then return a < b
+  if how = EComparator.__GT__ then return a > b
+  if how = EComparator.__EQ__ then return a = b
+  if how = EComparator.__LE__ then return a <= b
+  if how = EComparator.__GE__ then return a >= b
+  return a != b
+func T2DPointArray.ExtractSize(len_: Int32; keepIf: EComparator): T2DPointArray
+  return [for var tpa in self do where (__Compare(Double(tpa.system::Len()), Double(len_), keepIf)) tpa]
+func T2DPointArray.ExcludeSize(len_: Int32; removeIf: EComparator): T2DPointArray
+  return [for var tpa in self do where (not __Compare(Double(tpa.system::Len()), Double(len_), removeIf)) tpa]
+func T2DPointArray.ExtractSizeEx(minLen, maxLen: Int32): T2DPointArray
+  return [for var tpa in self do where ((tpa.system::Len() >= minLen) and (tpa.system::Len() <= maxLen)) tpa]
+func T2DPointArray.ExcludeSizeEx(minLen, maxLen: Int32): T2DPointArray
+  return [for var tpa in self do where ((tpa.system::Len() < minLen) or (tpa.system::Len() > maxLen)) tpa]
+func __SidesFit(tpa: TPointArray; minShort, minLong, maxShort, maxLong: Int32): Bool
+  var q := tpa.MinAreaRect()
+  var s := q.ShortSideLen
+  var l := q.LongSideLen
+  return (s >= minShort) and (l >= minLong) and (s <= maxShort) and (l <= maxLong)
+func T2DPointArray.ExtractDimensions(minShortSide, minLongSide, maxShortSide, maxLongSide: Int32): T2DPointArray
+  return [for var tpa in self do where (__SidesFit(tpa, minShortSide, minLongSide, maxShortSide, maxLongSide)) tpa]
+func T2DPointArray.ExtractDimensionsEx(minShortSide, minLongSide: Int32): T2DPointArray
+  return self.ExtractDimensions(minShortSide, minLongSide, $7FFFFFFF, $7FFFFFFF)
+func T2DPointArray.ExcludeDimensions(minShortSide, minLongSide, maxShortSide, maxLongSide: Int32): T2DPointArray
+  return [for var tpa in self do where (not __SidesFit(tpa, minShortSide, minLongSide, maxShortSide, maxLongSide)) tpa]
+func T2DPointArray.ExcludeDimensionsEx(minShortSide, minLongSide: Int32): T2DPointArray
+  return self.ExcludeDimensions(minShortSide, minLongSide, $7FFFFFFF, $7FFFFFFF)
+func T2DPointArray.Smallest(): TPointArray
+  for (var i := 0; i < self.system::Len(); i += 1) do
+    if (i = 0) or (self[i].system::Len() < Result.system::Len()) then Result := self[i]
+func T2DPointArray.Largest(): TPointArray
+  for (var i := 0; i < self.system::Len(); i += 1) do
+    if (i = 0) or (self[i].system::Len() > Result.system::Len()) then Result := self[i]
+func T2DPointArray.Bounds(): TBox
+  return self.Merge().Bounds()
+func T2DPointArray.BoundsArray(): TBoxArray
+  for var tpa in self do Result.Append(tpa.Bounds())
+func T2DPointArray.Mean(): TPoint
+  return self.Merge().Mean()
+func T2DPointArray.Means(): TPointArray
+  for var tpa in self do Result.Append(tpa.Mean())
+func T2DPointArray.Intersection(): TPointArray
+  for (var i := 0; i < self.system::Len(); i += 1) do
+    Result := if(i = 0) self[0].Unique() else Result.Intersection(self[i])
+
+implementation

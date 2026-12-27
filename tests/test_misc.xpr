@@ -1,0 +1,29 @@
+import 'check.xpr' as *
+
+Check('one two'.ToUpper() = 'ONE TWO', 'capitals')
+Check('a=b'.After('=') = 'b', 'After')
+Check(FileWrite('test.txt', 'one' + #10 + 'two'), 'a file')
+Check(FileReadLines('test.txt').Len() = 2, 'its lines')
+Check(FileDelete('test.txt'), 'and away')
+
+// the screen: the mouse goes there at once, by hand and in the background
+var place := Target.Bounds.Center
+Target.MouseTeleport(place)
+Check(Target.MouseXY = place, 'MouseTeleport')
+Target.MouseMove([100, 120])
+Check(Target.MouseXY = Point(100, 120), 'MouseMove')
+var mouse := new TASyncMouse(Target)
+mouse.Move([300, 100])
+Check(mouse.IsMoving, 'the script goes on')
+mouse.Destination := [200, 200]
+Check(mouse.Wait(10000), 'it gets there')
+Check(Target.MouseXY = Point(200, 200), 'at the new place')
+
+// text that is drawn is as wide as it says
+var img := new TImage(200, 60)
+img.Fill(0)
+img.DrawColor := $FFFFFF
+img.DrawText('Hello', [5, 5])
+var b := img.Finder.FindColor($FFFFFF, 50).Bounds()
+Check((b.X1 >= 5) and (b.X2 <= 5 + img.TextWidth('Hello')), 'DrawText')
+Done()

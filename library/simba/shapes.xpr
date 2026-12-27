@@ -1,0 +1,663 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Points, boxes, quads, circles, triangles and polygons.
+*)
+unit SimbaShapes
+
+interface
+{$hints off}
+{$jit max}
+import 'simba/types.xpr' as *
+
+// -- numbers and lines ------------------------------------------------------------
+
+func Distance(x1, y1, x2, y2: Double; algo: EDistanceAlgo = EDistanceAlgo.EUCLIDEAN): Double
+  var dx := Abs(x1 - x2)
+  var dy := Abs(y1 - y2)
+  if algo = EDistanceAlgo.SQUARED_EUCLIDEAN then return dx * dx + dy * dy
+  if algo = EDistanceAlgo.MANHATTAN then return dx + dy
+  if algo = EDistanceAlgo.CHEBYSHEV then return Max(dx, dy)
+  return Sqrt(dx * dx + dy * dy)
+
+func Distance(p1, p2: TPoint; algo: EDistanceAlgo = EDistanceAlgo.EUCLIDEAN): Double
+  return Distance(Double(p1.X), Double(p1.Y), Double(p2.X), Double(p2.Y), algo)
+
+func Modulo(x, y: Int32): Int32
+  Result := x - (x div y) * y
+  if (Result != 0) and ((Result < 0) != (y < 0)) then Result += y
+
+func Modulo(x, y: Double): Double
+  return x - Floor(x / y) * y
+
+func RadNormalize(rad: Double): Double
+  return Modulo(rad, PI * 2)
+
+// how far it is from a to b, the short way: negative to the left
+func DeltaAngle(degreesA, degreesB: Double; r: Double = 360): Double
+  return Modulo(degreesA - degreesB + r / 2, r) - r / 2
+
+func NextPower2(n: Int64): Int64
+  Result := 1
+  while Result < n do Result *= 2
+
+func CrossProduct(r, p, q: TPoint): Int64
+  return Int64(p.X - r.X) * (q.Y - r.Y) - Int64(p.Y - r.Y) * (q.X - r.X)
+
+func CrossProduct(rx, ry, px, py, qx, qy: Double): Double
+  return (px - rx) * (qy - ry) - (py - ry) * (qx - rx)
+
+func Point(x, y: Int32): TPoint
+  return [x, y]
+
+func Box(x1, y1, x2, y2: Int32): TBox
+  return [x1, y1, x2, y2]
+
+func Box(mid: TPoint; xRad, yRad: Int32): TBox
+  return [mid.X - xRad, mid.Y - yRad, mid.X + xRad, mid.Y + yRad]
+
+operator + (l, r: TPoint): TPoint
+  return Point(l.X + r.X, l.Y + r.Y)
+operator - (l, r: TPoint): TPoint
+  return Point(l.X - r.X, l.Y - r.Y)
+operator * (l: TPoint; r: Double): TPoint
+  return Point(Int32(Round(l.X * r)), Int32(Round(l.Y * r)))
+operator = (l, r: TPoint): Bool
+  return (l.X = r.X) and (l.Y = r.Y)
+operator != (l, r: TPoint): Bool
+  return (l.X != r.X) or (l.Y != r.Y)
+operator = (l, r: TBox): Bool
+  return (l.X1 = r.X1) and (l.Y1 = r.Y1) and (l.X2 = r.X2) and (l.Y2 = r.Y2)
+operator != (l, r: TBox): Bool
+  return not (l = r)
+operator = (l, r: TQuad): Bool
+  return (l.Top = r.Top) and (l.Right = r.Right) and (l.Bottom = r.Bottom) and (l.Left = r.Left)
+
+func LinesIntersect(p1, p2, q1, q2: TPoint; ref place: TPoint): Bool
+  var d1 := p2 - p1
+  var d2 := q2 - q1
+  var d := Double(d1.X) * d2.Y - Double(d1.Y) * d2.X
+  if d = 0 then return False
+  var s := (Double(q1.X - p1.X) * d2.Y - Double(q1.Y - p1.Y) * d2.X) / d
+  var t := (Double(q1.X - p1.X) * d1.Y - Double(q1.Y - p1.Y) * d1.X) / d
+  if (s < 0) or (s > 1) or (t < 0) or (t > 1) then return False
+  place := Point(Int32(Round(p1.X + s * d1.X)), Int32(Round(p1.Y + s * d1.Y)))
+  return True
+
+func LinesIntersect(p1, p2, q1, q2: TPoint): Bool
+  var spot: TPoint
+  return LinesIntersect(p1, p2, q1, q2, spot)
+
+func DistToLine(p, p1, p2: TPoint; ref nearest: TPoint): Double
+  var dx := Double(p2.X - p1.X)
+  var dy := Double(p2.Y - p1.Y)
+  var t := 0.0
+  if (dx != 0) or (dy != 0) then t := EnsureRange(((p.X - p1.X) * dx + (p.Y - p1.Y) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+  nearest := Point(Int32(Round(p1.X + t * dx)), Int32(Round(p1.Y + t * dy)))
+  return Distance(Double(p.X), Double(p.Y), p1.X + t * dx, p1.Y + t * dy)
+
+func DistToLine(p, p1, p2: TPoint): Double
+  var spot: TPoint
+  return DistToLine(p, p1, p2, spot)
+
+// -- random numbers ---------------------------------------------------------------
+
+// about Mean, by Box and Muller
+func GaussRand(mean, dev: Double): Double
+  return mean + dev * Sqrt(-2 * Ln(1 - Random())) * Cos(2 * PI * Random())
+
+// from Lo to Hi, and most often close to Mode
+func RandomMode(mode, lo, hi: Double): Double
+  var top := if(Random() * (hi - lo) < mode - lo) lo else hi
+  return mode + (top - mode) * Min(1.0, Abs(GaussRand(0, 1)) / 3)
+func RandomMode(mode, lo, hi: Int64): Int64
+  return Round(RandomMode(Double(mode), Double(lo), Double(hi)))
+func RandomLeft(lo, hi: Double): Double
+  return RandomMode(lo, lo, hi)
+func RandomLeft(lo, hi: Int64): Int64
+  return Round(RandomMode(Double(lo), Double(lo), Double(hi)))
+func RandomRight(lo, hi: Double): Double
+  return RandomMode(hi, lo, hi)
+func RandomRight(lo, hi: Int64): Int64
+  return Round(RandomMode(Double(hi), Double(lo), Double(hi)))
+func RandomMean(lo, hi: Double): Double
+  return RandomMode((lo + hi) / 2, lo, hi)
+func RandomMean(lo, hi: Int64): Int64
+  return Round(RandomMode((lo + hi) / 2, Double(lo), Double(hi)))
+
+// -- points -----------------------------------------------------------------------
+
+@static
+func TPoint.Create(x, y: Int32): TPoint
+  return [x, y]
+
+func TPoint.DistanceTo(other: TPoint): Double
+  return Hypot(Double(self.X) - other.X, Double(self.Y) - other.Y)
+
+func TPoint.Rotate(radians: Double; center: TPoint): TPoint
+  var s := Sin(radians)
+  var c := Cos(radians)
+  var x := Double(self.X - center.X)
+  var y := Double(self.Y - center.Y)
+  return Point(Int32(Round(center.X + c * x - s * y)), Int32(Round(center.Y + s * x + c * y)))
+
+func TPoint.Magnitude(): Double
+  return Hypot(Double(self.X), Double(self.Y))
+
+func TPoint.AngleBetween(other: TPoint): Double
+  return DegNormalize(RadToDeg(ArcTan2(Double(other.Y - self.Y), Double(other.X - self.X))) + 90)
+
+func TPoint.Offset(x, y: Int32): TPoint
+  return Point(self.X + x, self.Y + y)
+func TPoint.Offset(p: TPoint): TPoint
+  return Point(self.X + p.X, self.Y + p.Y)
+
+func TPoint.Random(min_, max_: Int32): TPoint
+  return Point(self.X + Int32(RandInt(min_, max_)), self.Y + Int32(RandInt(min_, max_)))
+func TPoint.Random(value: Int32): TPoint
+  return self.Random(-value, value)
+
+// -- boxes ------------------------------------------------------------------------
+
+@static
+func TBox.Create(x1, y1, x2, y2: Int32): TBox
+  return [x1, y1, x2, y2]
+@static
+func TBox.Create(center: TPoint; xRad, yRad: Int32): TBox
+  return Box(center, xRad, yRad)
+
+property TBox.Width(): Int32
+  return self.X2 - self.X1 + 1
+property TBox.Height(): Int32
+  return self.Y2 - self.Y1 + 1
+property TBox.Area(): Int64
+  return Int64(self.X2 - self.X1 + 1) * (self.Y2 - self.Y1 + 1)
+property TBox.Size(): TSize
+  return [self.X2 - self.X1 + 1, self.Y2 - self.Y1 + 1]
+property TBox.Center(): TPoint
+  return Point(Int32((Int64(self.X1) + self.X2 + 1) div 2), Int32((Int64(self.Y1) + self.Y2 + 1) div 2))
+property TBox.TopLeft(): TPoint
+  return Point(self.X1, self.Y1)
+property TBox.TopRight(): TPoint
+  return Point(self.X2, self.Y1)
+property TBox.BottomLeft(): TPoint
+  return Point(self.X1, self.Y2)
+property TBox.BottomRight(): TPoint
+  return Point(self.X2, self.Y2)
+
+func TBox.Contains(p: TPoint): Bool
+  return (p.X >= self.X1) and (p.X <= self.X2) and (p.Y >= self.Y1) and (p.Y <= self.Y2)
+func TBox.Contains(x, y: Int32): Bool
+  return (x >= self.X1) and (x <= self.X2) and (y >= self.Y1) and (y <= self.Y2)
+
+func TBox.Normalize(): TBox
+  return [Min(self.X1, self.X2), Min(self.Y1, self.Y2), Max(self.X1, self.X2), Max(self.Y1, self.Y2)]
+
+func TBox.Clip(other: TBox): TBox
+  return [EnsureRange(self.X1, other.X1, other.X2), EnsureRange(self.Y1, other.Y1, other.Y2),
+          EnsureRange(self.X2, other.X1, other.X2), EnsureRange(self.Y2, other.Y1, other.Y2)]
+
+// one that would be less than nothing is its middle
+func TBox.Expand(widMod, heiMod: Int32): TBox
+  Result := [self.X1 - widMod, self.Y1 - heiMod, self.X2 + widMod, self.Y2 + heiMod]
+  if Result.X1 > Result.X2 then
+    Result.X1 := (self.X1 + self.X2) div 2
+    Result.X2 := Result.X1
+  if Result.Y1 > Result.Y2 then
+    Result.Y1 := (self.Y1 + self.Y2) div 2
+    Result.Y2 := Result.Y1
+func TBox.Expand(sizeMod: Int32): TBox
+  return self.Expand(sizeMod, sizeMod)
+func TBox.Expand(sizeMod: Int32; maxBounds: TBox): TBox
+  return self.Expand(sizeMod, sizeMod).Clip(maxBounds)
+func TBox.Expand(widMod, heiMod: Int32; maxBounds: TBox): TBox
+  return self.Expand(widMod, heiMod).Clip(maxBounds)
+
+func TBox.Offset(p: TPoint): TBox
+  return [self.X1 + p.X, self.Y1 + p.Y, self.X2 + p.X, self.Y2 + p.Y]
+func TBox.Offset(x, y: Int32): TBox
+  return [self.X1 + x, self.Y1 + y, self.X2 + x, self.Y2 + y]
+
+func TBox.Combine(other: TBox): TBox
+  return [Min(Min(self.X1, other.X1), Min(self.X2, other.X2)), Min(Min(self.Y1, other.Y1), Min(self.Y2, other.Y2)),
+          Max(Max(self.X1, other.X1), Max(self.X2, other.X2)), Max(Max(self.Y1, other.Y1), Max(self.Y2, other.Y2))]
+
+func TBox.Corners(): TPointArray
+  return [self.TopLeft, self.TopRight, self.BottomRight, self.BottomLeft]
+
+func TBox.Partition(rows, cols: Int32): TBoxArray
+  var w := self.X2 - self.X1 + 1
+  var h := self.Y2 - self.Y1 + 1
+  for (var r := 0; r < rows; r += 1) do
+    for (var c := 0; c < cols; c += 1) do
+      Result.Append(Box(Int32(self.X1 + w * c div cols), Int32(self.Y1 + h * r div rows),
+                        Int32(self.X1 + w * (c + 1) div cols - 1), Int32(self.Y1 + h * (r + 1) div rows - 1)))
+
+// what is left of space around self, in up to four boxes
+func TBox.Invert(space: TBox): TBoxArray
+  var b := self.Clip(space)
+  if b.Y1 > space.Y1 then Result.Append(Box(space.X1, space.Y1, space.X2, b.Y1 - 1))
+  if b.X1 > space.X1 then Result.Append(Box(space.X1, b.Y1, b.X1 - 1, b.Y2))
+  if b.X2 < space.X2 then Result.Append(Box(b.X2 + 1, b.Y1, space.X2, b.Y2))
+  if b.Y2 < space.Y2 then Result.Append(Box(space.X1, b.Y2 + 1, space.X2, space.Y2))
+
+func TBox.NearestEdge(p: TPoint): TPoint
+  Result := Point(EnsureRange(p.X, self.X1, self.X2), EnsureRange(p.Y, self.Y1, self.Y2))
+  if not self.Contains(p) then return Result
+  var l := p.X - self.X1
+  var r := self.X2 - p.X
+  var t := p.Y - self.Y1
+  var b := self.Y2 - p.Y
+  var least := Min(Min(l, r), Min(t, b))
+  if least = l then
+    Result.X := self.X1
+  elif least = r then
+    Result.X := self.X2
+  elif least = t then
+    Result.Y := self.Y1
+  else
+    Result.Y := self.Y2
+
+// where the line from the middle to p leaves the box
+func TBox.Intersect(p: TPoint): TPoint
+  var c := self.Center
+  var dx := Double(p.X - c.X)
+  var dy := Double(p.Y - c.Y)
+  if (dx = 0) and (dy = 0) then return c
+  var t := 1.0e9
+  if dx > 0 then t := Min(t, (self.X2 - c.X) / dx)
+  if dx < 0 then t := Min(t, (self.X1 - c.X) / dx)
+  if dy > 0 then t := Min(t, (self.Y2 - c.Y) / dy)
+  if dy < 0 then t := Min(t, (self.Y1 - c.Y) / dy)
+  return Point(Int32(Round(c.X + dx * t)), Int32(Round(c.Y + dy * t)))
+
+func TBox.RandomPoint(): TPoint
+  return Point(Int32(RandInt(self.X1, self.X2)), Int32(RandInt(self.Y1, self.Y2)))
+
+func TBox.RandomPointCenter(): TPoint
+  return Point(Int32(RandomMean(Int64(self.X1), Int64(self.X2))), Int32(RandomMean(Int64(self.Y1), Int64(self.Y2))))
+
+func TBox.ToQuad(): TQuad
+  return [self.TopLeft, self.TopRight, self.BottomRight, self.BottomLeft]
+
+// How far each row of an ellipse goes to either side, from the middle row on: the
+// midpoint algorithm, all in whole numbers
+func __EllipseRows(xRadius, yRadius: Int32): TIntegerArray
+  if (xRadius < 0) or (yRadius < 0) then return Result
+  Result.SetLen(yRadius + 1)
+  Result[0] := xRadius
+  var xx := Int64(xRadius) * xRadius
+  var yy := Int64(yRadius) * yRadius
+  var err := yy * xRadius
+  var errX := err
+  var errY: Int64 := 0
+  var w := xRadius
+  var y := 0
+  var last := 0
+  while w > 0 do
+    if err > 0 then
+      y += 1
+      errY += xx
+      err -= errY
+    if err <= 0 then
+      w -= 1
+      errX -= yy
+      err += errX
+    if (y != last) and (y <= yRadius) then
+      Result[y] := w
+      last := y
+
+// -- polygons ---------------------------------------------------------------------
+
+func __InPolygon(poly: TPointArray; p: TPoint): Bool
+  // how often the edges go around it. Of the edge itself the left and top are in, so
+  // that polygons side by side share no point
+  if poly.system::Len() < 3 then return False
+  var turns := 0
+  var a := poly[poly.system::High()]
+  for var b in poly do
+    if (a.Y <= p.Y) and (p.Y < b.Y) then
+      if CrossProduct(a, b, p) > 0 then turns += 1
+    elif (b.Y <= p.Y) and (p.Y < a.Y) then
+      if CrossProduct(a, b, p) < 0 then turns -= 1
+    a := b
+  return turns != 0
+
+// with all of its edge
+func __InTriangle(a, b, c, p: TPoint): Bool
+  var u := CrossProduct(a, b, p)
+  var v := CrossProduct(b, c, p)
+  var w := CrossProduct(c, a, p)
+  return ((u >= 0) and (v >= 0) and (w >= 0)) or ((u <= 0) and (v <= 0) and (w <= 0))
+
+func __NearestOnEdges(poly: TPointArray; p: TPoint): TPoint
+  var best := -1.0
+  var j := poly.system::High()
+  for (var i := 0; i < poly.system::Len(); i += 1) do
+    var spot: TPoint
+    var d := DistToLine(p, poly[j], poly[i], spot)
+    if (best < 0) or (d < best) then
+      best := d
+      Result := spot
+    j := i
+
+// Of the corners in order, moved out (or in) from their middle
+func __ExpandPolygon(poly: TPointArray; amount: Double): TPointArray
+  var n := poly.system::Len()
+  if n < 3 then return poly
+  var area := 0.0
+  for (var i := 0; i < n; i += 1) do
+    var q := poly[(i + 1) % n]
+    area += Double(poly[i].X) * q.Y - Double(q.X) * poly[i].Y
+  if area < 0 then amount := -amount
+  Result.SetLen(n)
+  for (var i := 0; i < n; i += 1) do
+    var a := poly[(i + n - 1) % n]
+    var b := poly[i]
+    var c := poly[(i + 1) % n]
+    // where the two edges at the corner meet when both are moved
+    var l1 := Max(Hypot(Double(b.X - a.X), Double(b.Y - a.Y)), 1.0e-9)
+    var l2 := Max(Hypot(Double(c.X - b.X), Double(c.Y - b.Y)), 1.0e-9)
+    var n1x := (b.Y - a.Y) / l1
+    var n1y := (a.X - b.X) / l1
+    var n2x := (c.Y - b.Y) / l2
+    var n2y := (b.X - c.X) / l2
+    var k := Max(1 + n1x * n2x + n1y * n2y, 0.1)
+    Result[i] := Point(Int32(Round(b.X + amount * (n1x + n2x) / k)), Int32(Round(b.Y + amount * (n1y + n2y) / k)))
+
+func TPolygon.Bounds(): TBox
+  if self.system::Len() = 0 then return [0, 0, -1, -1]
+  Result := [self[0].X, self[0].Y, self[0].X, self[0].Y]
+  for var p in self do
+    if p.X < Result.X1 then Result.X1 := p.X
+    if p.X > Result.X2 then Result.X2 := p.X
+    if p.Y < Result.Y1 then Result.Y1 := p.Y
+    if p.Y > Result.Y2 then Result.Y2 := p.Y
+
+func TPolygon.Area(): Double
+  var n := self.system::Len()
+  for (var i := 0; i < n; i += 1) do
+    var q := self[(i + 1) % n]
+    Result += Double(self[i].X) * q.Y - Double(q.X) * self[i].Y
+  return Abs(Result) / 2
+
+// the middle of the area. Mean is that of the corners
+func TPolygon.Centroid(): TPoint
+  var n := self.system::Len()
+  if n = 0 then return [0, 0]
+  var a, x, y: Double
+  for (var i := 0; i < n; i += 1) do
+    var p := self[i]
+    var q := self[(i + 1) % n]
+    var c := Double(p.X) * q.Y - Double(q.X) * p.Y
+    a += c
+    x += (p.X + q.X) * c
+    y += (p.Y + q.Y) * c
+  if a = 0 then return self[0]
+  return Point(Int32(Round(x / (3 * a))), Int32(Round(y / (3 * a))))
+
+func TPolygon.IsConvex(): Bool
+  var n := self.system::Len()
+  var sign := 0
+  for (var i := 0; i < n; i += 1) do
+    var c := CrossProduct(self[i], self[(i + 1) % n], self[(i + 2) % n])
+    if c = 0 then continue
+    var s := if(c > 0) 1 else -1
+    if (sign != 0) and (s != sign) then return False
+    sign := s
+  return True
+
+func TPolygon.Contains(p: TPoint): Bool
+  return __InPolygon(self, p)
+
+func TPolygon.ContainsLine(a1, a2: TPoint): Bool
+  if not (self.Contains(a1) and self.Contains(a2)) then return False
+  var steps := Max(Abs(a2.X - a1.X), Abs(a2.Y - a1.Y))
+  for (var i := 1; i < steps; i += 1) do
+    var p := Point(Int32(Round(a1.X + Double(a2.X - a1.X) * i / steps)), Int32(Round(a1.Y + Double(a2.Y - a1.Y) * i / steps)))
+    if not self.Contains(p) then return False
+  return True
+
+func TPolygon.NearestEdge(p: TPoint): TPoint
+  return __NearestOnEdges(self, p)
+
+func TPolygon.Expand(amount: Int32): TPolygon
+  return __ExpandPolygon(self, amount)
+
+// fewer corners: those that are less than epsilon off the line without them go
+func TPolygon.DouglasPeucker(epsilon: Double): TPolygon
+  var n := self.system::Len()
+  if n < 3 then return self
+  var keep: TBooleanArray
+  keep.SetLen(n)
+  keep[0] := True
+  keep[n - 1] := True
+  var todo: TIntegerArray := [0, n - 1]
+  while todo.system::Len() > 0 do
+    var hi := todo.Pop()
+    var lo := todo.Pop()
+    var far := 0.0
+    var worst := -1
+    for (var i := lo + 1; i < hi; i += 1) do
+      var d := DistToLine(self[i], self[lo], self[hi])
+      if d > far then
+        far := d
+        worst := i
+    if far > epsilon then
+      keep[worst] := True
+      todo.Append(lo)
+      todo.Append(worst)
+      todo.Append(worst)
+      todo.Append(hi)
+  for (var i := 0; i < n; i += 1) do
+    if keep[i] then Result.Append(self[i])
+
+func TPolygon.FurthestPoints(ref a, b: TPoint)
+  var best := -1.0
+  for (var i := 0; i < self.system::Len(); i += 1) do
+    for (var j := i; j < self.system::Len(); j += 1) do
+      var d := Distance(self[i], self[j])
+      if d > best then
+        best := d
+        a := self[i]
+        b := self[j]
+
+// -- quads ------------------------------------------------------------------------
+
+@static
+func TQuad.Create(aTop, aRight, aBottom, aLeft: TPoint): TQuad
+  return [aTop, aRight, aBottom, aLeft]
+@static
+func TQuad.CreateFromBox(b: TBox): TQuad
+  return [b.TopLeft, b.TopRight, b.BottomRight, b.BottomLeft]
+
+func TQuad.Corners(): TPointArray
+  return [self.Top, self.Right, self.Bottom, self.Left]
+
+property TQuad.Mean(): TPoint
+  return Point(Int32(Round((self.Top.X + self.Right.X + self.Bottom.X + self.Left.X) / 4.0)),
+               Int32(Round((self.Top.Y + self.Right.Y + self.Bottom.Y + self.Left.Y) / 4.0)))
+property TQuad.Area(): Int32
+  return self.ShortSideLen * self.LongSideLen
+property TQuad.Bounds(): TBox
+  var p: TPolygon := self.Corners()
+  return p.Bounds()
+property TQuad.ShortSideLen(): Int32
+  return Int32(Round(Min(self.Left.DistanceTo(self.Top), self.Top.DistanceTo(self.Right))))
+property TQuad.LongSideLen(): Int32
+  return Int32(Round(Max(self.Left.DistanceTo(self.Top), self.Top.DistanceTo(self.Right))))
+
+func TQuad.Rotate(angle: Double): TQuad
+  var c := self.Mean
+  return [self.Top.Rotate(angle, c), self.Right.Rotate(angle, c), self.Bottom.Rotate(angle, c), self.Left.Rotate(angle, c)]
+
+func TQuad.Contains(p: TPoint): Bool
+  return __InTriangle(self.Top, self.Bottom, self.Right, p) or __InTriangle(self.Top, self.Left, self.Bottom, p)
+func TQuad.Contains(x, y: Int32): Bool
+  return self.Contains(Point(x, y))
+
+func TQuad.Offset(p: TPoint): TQuad
+  return [self.Top + p, self.Right + p, self.Bottom + p, self.Left + p]
+
+func TQuad.Expand(amount: Int32): TQuad
+  var p := __ExpandPolygon(self.Corners(), amount)
+  return [p[0], p[1], p[2], p[3]]
+
+func TQuad.NearestEdge(p: TPoint): TPoint
+  return __NearestOnEdges(self.Corners(), p)
+
+// Top is the highest corner, and the others follow clockwise
+func TQuad.Normalize(): TQuad
+  var c := self.Mean
+  var p := self.Corners()
+  var angles: TDoubleArray
+  for var q in p do angles.Append(ArcTan2(Double(q.Y - c.Y), Double(q.X - c.X)))
+  var order := __Order(angles, True)
+  var first := 0
+  for (var i := 1; i < 4; i += 1) do
+    var a := p[order[i]]
+    var b := p[order[first]]
+    if (a.Y < b.Y) or ((a.Y = b.Y) and (a.X < b.X)) then first := i
+  return [p[order[first]], p[order[(first + 1) % 4]], p[order[(first + 2) % 4]], p[order[(first + 3) % 4]]]
+
+func __QuadPoint(q: TQuad; s, t: Double): TPoint
+  var ax := q.Top.X + (q.Right.X - q.Top.X) * s
+  var ay := q.Top.Y + (q.Right.Y - q.Top.Y) * s
+  var bx := q.Left.X + (q.Bottom.X - q.Left.X) * s
+  var by := q.Left.Y + (q.Bottom.Y - q.Left.Y) * s
+  return Point(Int32(Round(ax + (bx - ax) * t)), Int32(Round(ay + (by - ay) * t)))
+
+func TQuad.RandomPoint(): TPoint
+  return __QuadPoint(self, Random(), Random())
+func TQuad.RandomPointCenter(): TPoint
+  return __QuadPoint(self, RandomMean(0.0, 1.0), RandomMean(0.0, 1.0))
+
+func TQuadArray.Merge(): TPointArray
+  for var q in self do Result += q.Corners()
+func TQuadArray.Means(): TPointArray
+  for var q in self do Result.Append(q.Mean)
+func TQuadArray.Offset(p: TPoint): TQuadArray
+  for var q in self do Result.Append(q.Offset(p))
+func TQuadArray.Expand(sizeMod: Int32): TQuadArray
+  for var q in self do Result.Append(q.Expand(sizeMod))
+func TQuadArray.ContainsPoint(p: TPoint): Int32
+  for (var i := 0; i < self.system::Len(); i += 1) do
+    if self[i].Contains(p) then return i
+  return -1
+func __Ordered(a: TQuadArray; weights: TDoubleArray; lowToHigh: Bool): TQuadArray
+  for var i in __Order(weights, lowToHigh) do Result.Append(a[i])
+func TQuadArray.SortFrom(from: TPoint): TQuadArray
+  return __Ordered(self, [for var q in self do q.Mean.DistanceTo(from)], True)
+func TQuadArray.SortByShortSide(lowToHigh: Bool = True): TQuadArray
+  return __Ordered(self, [for var q in self do Double(q.ShortSideLen)], lowToHigh)
+func TQuadArray.SortByLongSide(lowToHigh: Bool = True): TQuadArray
+  return __Ordered(self, [for var q in self do Double(q.LongSideLen)], lowToHigh)
+func TQuadArray.SortByArea(lowToHigh: Bool = True): TQuadArray
+  return __Ordered(self, [for var q in self do Double(q.Area)], lowToHigh)
+
+// -- circles ----------------------------------------------------------------------
+
+@static
+func TCircle.Create(x, y, radius: Int32): TCircle
+  return [x, y, radius]
+
+property TCircle.Center(): TPoint
+  return Point(self.X, self.Y)
+property TCircle.Bounds(): TBox
+  return Box(Point(self.X, self.Y), self.Radius, self.Radius)
+property TCircle.Circumference(): Double
+  return 2 * PI * self.Radius
+property TCircle.Area(): Double
+  return PI * self.Radius * self.Radius
+
+func TCircle.Contains(p: TPoint): Bool
+  return Hypot(Double(p.X - self.X), Double(p.Y - self.Y)) <= self.Radius
+func TCircle.PointAtDegrees(degrees: Double): TPoint
+  var a := DegToRad(degrees) - PI / 2 // 0 is up
+  return Point(Int32(Round(self.X + self.Radius * Cos(a))), Int32(Round(self.Y + self.Radius * Sin(a))))
+func TCircle.RandomPoint(): TPoint
+  var a := Random() * 2 * PI
+  var r := self.Radius * Sqrt(Random())
+  return Point(self.X + Int32(Trunc(r * Cos(a))), self.Y + Int32(Trunc(r * Sin(a))))
+func TCircle.RandomPointCenter(): TPoint
+  var a := Random() * 2 * PI
+  var r := RandomLeft(0.0, Double(self.Radius))
+  return Point(self.X + Int32(Trunc(r * Cos(a))), self.Y + Int32(Trunc(r * Sin(a))))
+func TCircle.Expand(amount: Int32): TCircle
+  return [self.X, self.Y, Max(0, self.Radius + amount)]
+func TCircle.Offset(p: TPoint): TCircle
+  return [self.X + p.X, self.Y + p.Y, self.Radius]
+
+// -- triangles --------------------------------------------------------------------
+
+@static
+func TTriangle.Create(a, b, c: TPoint): TTriangle
+  return [a, b, c]
+func TTriangle.Corners(): TPointArray
+  return [self.A, self.B, self.C]
+func TTriangle.Centroid(): TPoint
+  return Point(Int32(Round((self.A.X + self.B.X + self.C.X) / 3.0)), Int32(Round((self.A.Y + self.B.Y + self.C.Y) / 3.0)))
+property TTriangle.Area(): Int32
+  return Int32(Round(Abs(Double(CrossProduct(self.A, self.B, self.C))) / 2))
+func TTriangle.Contains(p: TPoint): Bool
+  return __InTriangle(self.A, self.B, self.C, p)
+func TTriangle.Offset(p: TPoint): TTriangle
+  return [self.A + p, self.B + p, self.C + p]
+func TTriangle.Rotate(angle: Double): TTriangle
+  var c := self.Centroid()
+  return [self.A.Rotate(angle, c), self.B.Rotate(angle, c), self.C.Rotate(angle, c)]
+func TTriangle.Expand(amount: Int32): TTriangle
+  var p := __ExpandPolygon(self.Corners(), amount)
+  return [p[0], p[1], p[2]]
+func TTriangle.NearestEdge(p: TPoint): TPoint
+  return __NearestOnEdges(self.Corners(), p)
+func TTriangle.RandomPoint(): TPoint
+  var s := Sqrt(Random())
+  var t := Random()
+  return Point(Int32(Round(self.A.X * (1 - s) + self.B.X * s * (1 - t) + self.C.X * s * t)),
+               Int32(Round(self.A.Y * (1 - s) + self.B.Y * s * (1 - t) + self.C.Y * s * t)))
+
+// -- arrays of boxes --------------------------------------------------------------
+
+@static
+func TBoxArray.Create(start: TPoint; columns, rows, width, height: Int32; spacing: TPoint): TBoxArray
+  for (var r := 0; r < rows; r += 1) do
+    for (var c := 0; c < columns; c += 1) do
+      var x := Int32(start.X + c * (width + spacing.X))
+      var y := Int32(start.Y + r * (height + spacing.Y))
+      Result.Append(Box(x, y, x + width - 1, y + height - 1))
+
+func TBoxArray.Sort(weights: TDoubleArray; lowToHigh: Bool = True): TBoxArray
+  for var i in __Order(weights, lowToHigh) do Result.Append(self[i])
+func TBoxArray.Sort(weights: TIntegerArray; lowToHigh: Bool = True): TBoxArray
+  return self.Sort([for var w in weights do Double(w)], lowToHigh)
+func TBoxArray.SortFrom(from: TPoint): TBoxArray
+  return self.Sort([for var b in self do b.Center.DistanceTo(from)], True)
+func TBoxArray.SortByX(lowToHigh: Bool = True): TBoxArray
+  return self.Sort([for var b in self do Double(b.X1)], lowToHigh)
+func TBoxArray.SortByY(lowToHigh: Bool = True): TBoxArray
+  return self.Sort([for var b in self do Double(b.Y1)], lowToHigh)
+func TBoxArray.SortByWidth(lowToHigh: Bool = True): TBoxArray
+  return self.Sort([for var b in self do Double(b.Width)], lowToHigh)
+func TBoxArray.SortByHeight(lowToHigh: Bool = True): TBoxArray
+  return self.Sort([for var b in self do Double(b.Height)], lowToHigh)
+func TBoxArray.SortByArea(lowToHigh: Bool = True): TBoxArray
+  return self.Sort([for var b in self do Double(b.Area)], lowToHigh)
+func TBoxArray.Merge(): TBox
+  if self.system::Len() = 0 then return [0, 0, 0, 0]
+  Result := self[0]
+  for var b in self do Result := Result.Combine(b)
+func TBoxArray.Centers(): TPointArray
+  for var b in self do Result.Append(b.Center)
+func TBoxArray.Offset(p: TPoint): TBoxArray
+  for var b in self do Result.Append(b.Offset(p))
+func TBoxArray.Expand(widMod, heiMod: Int32): TBoxArray
+  for var b in self do Result.Append(b.Expand(widMod, heiMod))
+func TBoxArray.Expand(sizeMod: Int32): TBoxArray
+  return self.Expand(sizeMod, sizeMod)
+func TBoxArray.ContainsPoint(p: TPoint): Int32
+  for (var i := 0; i < self.system::Len(); i += 1) do
+    if self[i].Contains(p) then return i
+  return -1
+
+implementation

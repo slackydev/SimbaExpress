@@ -1,0 +1,196 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Colours and colour spaces.
+*)
+unit SimbaColor
+
+interface
+{$hints off}
+import 'simba/types.xpr' as *
+
+type
+  EColorSpace = enum(RGB, HSV, HSL, XYZ, LAB, LCH, DELTAE)
+  TChannelMultipliers = array[0..2] of Single
+  TColorTolerance = record
+    Color: TColor
+    Tolerance: Single
+    ColorSpace: EColorSpace
+    Multipliers: TChannelMultipliers
+  TBestColor = record
+    Color: TColor
+    Tolerance: Single
+    Mods: TChannelMultipliers
+
+  TColorRGB = record
+    R, G, B: UInt8
+  TColorBGRA = record
+    B, G, R, A: UInt8
+  TColorXYZ = record
+    X, Y, Z: Single
+  TColorLAB = record
+    L, A, B: Single
+  TColorLCH = record
+    L, C, H: Single
+  TColorHSV = record
+    H, S, V: Single
+  TColorHSL = record
+    H, S, L: Single
+  TColorToleranceArray = array of TColorTolerance
+
+// those that CSS has a name for: Colors.RED
+type
+  __TColors = record
+    ALICEBLUE, ANTIQUEWHITE, AQUA, AQUAMARINE, AZURE, BEIGE, BISQUE, BLACK, BLANCHEDALMOND, BLUE,
+    BLUEVIOLET, BROWN, BURLYWOOD, CADETBLUE, CHARTREUSE, CHOCOLATE, CORAL, CORNFLOWERBLUE, CORNSILK,
+    CRIMSON, CYAN, DARK_BLUE, DARK_CYAN, DARK_GOLDENROD, DARK_GRAY, DARK_GREY, DARK_GREEN, DARK_KHAKI,
+    DARK_MAGENTA, DARK_OLIVEGREEN, DARK_ORANGE, DARK_ORCHID, DARK_RED, DARK_SALMON, DARK_SEAGREEN,
+    DARK_SLATEBLUE, DARK_SLATEGRAY, DARK_SLATEGREY, DARK_TURQUOISE, DARK_VIOLET, DEEPPINK, DEEPSKYBLUE,
+    DIMGRAY, DIMGREY, DODGERBLUE, FIREBRICK, FLORALWHITE, FORESTGREEN, FUCHSIA, GAINSBORO, GHOSTWHITE,
+    GOLD, GOLDENROD, GRAY, GREY, GREEN, GREENYELLOW, HONEYDEW, HOTPINK, INDIANRED, INDIGO, IVORY, KHAKI,
+    LAVENDER, LAVENDERBLUSH, LAWNGREEN, LEMONCHIFFON, LIGHT_BLUE, LIGHT_CORAL, LIGHT_CYAN,
+    LIGHT_GOLDENRODYELLOW, LIGHT_GREEN, LIGHT_GRAY, LIGHT_GREY, LIGHT_PINK, LIGHT_SALMON, LIGHT_SEAGREEN,
+    LIGHT_SKYBLUE, LIGHT_SLATEGRAY, LIGHT_SLATEGREY, LIGHT_STEELBLUE, LIGHT_YELLOW, LIME, LIMEGREEN, LINEN,
+    MAGENTA, MAROON, MEDIUM_AQUAMARINE, MEDIUM_BLUE, MEDIUM_ORCHID, MEDIUM_PURPLE, MEDIUM_SEAGREEN,
+    MEDIUM_SLATEBLUE, MEDIUM_SPRINGGREEN, MEDIUM_TURQUOISE, MEDIUM_VIOLETRED, MIDNIGHTBLUE, MINTCREAM,
+    MISTYROSE, MOCCASIN, NAVAJOWHITE, NAVY, OLDLACE, OLIVE, OLIVEDRAB, ORANGE, ORANGERED, ORCHID,
+    PALE_GOLDENROD, PALE_GREEN, PALE_TURQUOISE, PALE_VIOLETRED, PAPAYAWHIP, PEACHPUFF, PERU, PINK, PLUM,
+    POWDERBLUE, PURPLE, REBECCAPURPLE, RED, ROSYBROWN, ROYALBLUE, SADDLEBROWN, SALMON, SANDYBROWN,
+    SEAGREEN, SEASHELL, SIENNA, SILVER, SKYBLUE, SLATEBLUE, SLATEGRAY, SLATEGREY, SNOW, SPRINGGREEN,
+    STEELBLUE, TAN, TEAL, THISTLE, TOMATO, TURQUOISE, VIOLET, WHEAT, WHITE, WHITESMOKE, YELLOW,
+    YELLOWGREEN: TColor
+const Colors: __TColors := [
+  $FFF8F0, $D7EBFA, $FFFF00, $D4FF7F, $FFFFF0, $DCF5F5, $C4E4FF, $000000, $CDEBFF, $FF0000, $E22B8A,
+  $2A2AA5, $87B8DE, $A09E5F, $00FF7F, $1E69D2, $507FFF, $ED9564, $DCF8FF, $3C14DC, $FFFF00, $8B0000,
+  $8B8B00, $0B86B8, $A9A9A9, $A9A9A9, $006400, $6BB7BD, $8B008B, $2F6B55, $008CFF, $CC3299, $00008B,
+  $7A96E9, $8FBC8F, $8B3D48, $4F4F2F, $4F4F2F, $D1CE00, $D30094, $9314FF, $FFBF00, $696969, $696969,
+  $FF901E, $2222B2, $F0FAFF, $228B22, $FF00FF, $DCDCDC, $FFF8F8, $00D7FF, $20A5DA, $808080, $808080,
+  $008000, $2FFFAD, $F0FFF0, $B469FF, $5C5CCD, $82004B, $F0FFFF, $8CE6F0, $FAE6E6, $F5F0FF, $00FC7C,
+  $CDFAFF, $E6D8AD, $8080F0, $FFFFE0, $D2FAFA, $90EE90, $D3D3D3, $D3D3D3, $C1B6FF, $7AA0FF, $AAB220,
+  $FACE87, $998877, $998877, $DEC4B0, $E0FFFF, $00FF00, $32CD32, $E6F0FA, $FF00FF, $000080, $AACD66,
+  $CD0000, $D355BA, $DB7093, $71B33C, $EE687B, $9AFA00, $CCD148, $8515C7, $701919, $FAFFF5, $E1E4FF,
+  $B5E4FF, $ADDEFF, $800000, $E6F5FD, $008080, $238E6B, $00A5FF, $0045FF, $D670DA, $AAE8EE, $98FB98,
+  $EEEEAF, $9370DB, $D5EFFF, $B9DAFF, $3F85CD, $CBC0FF, $DDA0DD, $E6E0B0, $800080, $993366, $0000FF,
+  $8F8FBC, $E16941, $13458B, $7280FA, $60A4F4, $578B2E, $EEF5FF, $2D52A0, $C0C0C0, $EBCE87, $CD5A6A,
+  $908070, $908070, $FAFAFF, $7FFF00, $B48246, $8CB4D2, $808000, $D8BFD8, $4763FF, $D0E040, $EE82EE,
+  $B3DEF5, $FFFFFF, $F5F5F5, $00FFFF, $32CD9A]
+
+const DEFAULT_MULTIPLIERS: TChannelMultipliers := [1, 1, 1]
+
+@native('!host::ColorToSpace')
+func __ToSpace(color: TColor; space: Int32): TChannelMultipliers
+@native('!host::SpaceToColor')
+func __FromSpace(c: TChannelMultipliers; space: Int32): TColor
+@native('!host::ColorDistance')
+func ColorDistance(color1, color2: TColor; colorSpace: EColorSpace; multipliers: TChannelMultipliers): Single
+@native('!host::BestColor')
+func __BestColor(space: EColorSpace; colors: TColorArray): TColorTolerance
+
+func ColorDistance(color1, color2: TColor): Single
+  return ColorDistance(color1, color2, EColorSpace.RGB, [1, 1, 1])
+func SimilarColors(color1, color2: TColor; tolerance: Single; colorSpace: EColorSpace; multipliers: TChannelMultipliers): Bool
+  return ColorDistance(color1, color2, colorSpace, multipliers) <= tolerance
+func SimilarColors(color1, color2: TColor; tolerance: Single): Bool
+  return ColorDistance(color1, color2, EColorSpace.RGB, [1, 1, 1]) <= tolerance
+
+func ColorTolerance(color: TColor; tolerance: Single; colorSpace: EColorSpace; multipliers: TChannelMultipliers): TColorTolerance
+  Result.Color := color
+  Result.Tolerance := tolerance
+  Result.ColorSpace := colorSpace
+  Result.Multipliers := multipliers
+func ColorTolerance(color: TColor; tolerance: Single): TColorTolerance
+  return ColorTolerance(color, tolerance, EColorSpace.RGB, [1, 1, 1])
+
+// ACA in one call: what finds all of the colours with the least of anything else
+func GetBestColor(formula: EColorSpace; colors: TColorArray): TBestColor
+  var best := __BestColor(formula, colors)
+  Result.Color := best.Color
+  Result.Tolerance := best.Tolerance
+  Result.Mods := best.Multipliers
+
+func ColorIntensity(color: TColor): UInt8
+  return UInt8(((color and $FF) + ((color shr 8) and $FF) + ((color shr 16) and $FF)) div 3)
+func ColorToGray(color: TColor): UInt8
+  return UInt8(Round((color and $FF) * 0.299 + ((color shr 8) and $FF) * 0.587 + ((color shr 16) and $FF) * 0.114))
+func ColorToRGB(color: TColor): TColorRGB
+  return [UInt8(color and $FF), UInt8((color shr 8) and $FF), UInt8((color shr 16) and $FF)]
+func ColorToBGRA(color: TColor): TColorBGRA
+  return [UInt8((color shr 16) and $FF), UInt8((color shr 8) and $FF), UInt8(color and $FF), 0]
+func ColorToXYZ(color: TColor): TColorXYZ
+  var c := __ToSpace(color, 3)
+  return [c[0], c[1], c[2]]
+func ColorToLAB(color: TColor): TColorLAB
+  var c := __ToSpace(color, 4)
+  return [c[0], c[1], c[2]]
+func ColorToLCH(color: TColor): TColorLCH
+  var c := __ToSpace(color, 5)
+  return [c[0], c[1], c[2]]
+func ColorToHSV(color: TColor): TColorHSV
+  var c := __ToSpace(color, 1)
+  return [c[0], c[1], c[2]]
+func ColorToHSL(color: TColor): TColorHSL
+  var c := __ToSpace(color, 2)
+  return [c[0], c[1], c[2]]
+
+func TColorRGB.ToColor(): TColor
+  return Int32(self.R) or (Int32(self.G) shl 8) or (Int32(self.B) shl 16)
+func TColorBGRA.ToColor(): TColor
+  return Int32(self.R) or (Int32(self.G) shl 8) or (Int32(self.B) shl 16)
+func TColorXYZ.ToColor(): TColor
+  return __FromSpace([self.X, self.Y, self.Z], 3)
+func TColorLAB.ToColor(): TColor
+  return __FromSpace([self.L, self.A, self.B], 4)
+func TColorLCH.ToColor(): TColor
+  return __FromSpace([self.L, self.C, self.H], 5)
+func TColorHSV.ToColor(): TColor
+  return __FromSpace([self.H, self.S, self.V], 1)
+func TColorHSL.ToColor(): TColor
+  return __FromSpace([self.H, self.S, self.L], 2)
+func TColorXYZ.ToRGB(): TColorRGB
+  return ColorToRGB(self.ToColor())
+func TColorLAB.ToRGB(): TColorRGB
+  return ColorToRGB(self.ToColor())
+func TColorLCH.ToRGB(): TColorRGB
+  return ColorToRGB(self.ToColor())
+func TColorHSV.ToRGB(): TColorRGB
+  return ColorToRGB(self.ToColor())
+func TColorHSL.ToRGB(): TColorRGB
+  return ColorToRGB(self.ToColor())
+func TColorRGB.ToXYZ(): TColorXYZ
+  return ColorToXYZ(self.ToColor())
+func TColorRGB.ToLAB(): TColorLAB
+  return ColorToLAB(self.ToColor())
+func TColorRGB.ToLCH(): TColorLCH
+  return ColorToLCH(self.ToColor())
+func TColorRGB.ToHSV(): TColorHSV
+  return ColorToHSV(self.ToColor())
+func TColorRGB.ToHSL(): TColorHSL
+  return ColorToHSL(self.ToColor())
+func TColor.ToRGB(): TColorRGB
+  return ColorToRGB(self)
+func TColor.ToBGRA(): TColorBGRA
+  return ColorToBGRA(self)
+func TColor.ToXYZ(): TColorXYZ
+  return ColorToXYZ(self)
+func TColor.ToLAB(): TColorLAB
+  return ColorToLAB(self)
+func TColor.ToLCH(): TColorLCH
+  return ColorToLCH(self)
+func TColor.ToHSV(): TColorHSV
+  return ColorToHSV(self)
+func TColor.ToHSL(): TColorHSL
+  return ColorToHSL(self)
+func TColor.R(): UInt8
+  return UInt8(self and $FF)
+func TColor.G(): UInt8
+  return UInt8((self shr 8) and $FF)
+func TColor.B(): UInt8
+  return UInt8((self shr 16) and $FF)
+
+// a TColor is $00BBGGRR, a pixel $AARRGGBB
+func __Pixel(c: TColor): UInt32
+  return $FF000000 or (UInt32(c and $FF) shl 16) or UInt32(c and $FF00) or (UInt32(c shr 16) and $FF)
+func __Color(p: UInt32): TColor
+  return Int32(((p and $FF) shl 16) or (p and $FF00) or ((p shr 16) and $FF))
+
+implementation

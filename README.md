@@ -1,0 +1,82 @@
+# SimbaExpress
+
+A compact take on [Simba](https://github.com/Villavu/Simba) 2.0: find colours, images and text on the
+screen, move the mouse, press the keys. Scripts are written in
+[Express](https://github.com/slackydev/Express), or in the Pascal that Simba scripts use, and are
+compiled to machine code inside the program. It runs on Windows and Linux, 64 bits.
+
+![The editor](docs/editor.png)
+
+```pascal
+var tpa := Target.FindColor($2020E0, 10)
+for var group in tpa.Cluster(5).SortBySize(True) do
+  print group.Len(), group.Bounds()
+```
+
+## What is in it
+
+- **Library**: colours in seven spaces, colour and image finding, OpenCV style template matching,
+  `TSingleMatrix` and its FFT, points, boxes, quads, polygons, images with drawing, pixel font OCR,
+  windows, mouse and keyboard. All of it is in `library/simba`, and can be read there.
+- **Editor**: errors while you type, completion, hints, go to declaration, search in all files. The
+  explorer lists every file a script uses, and shows a function as a whole in the language it was
+  written in.
+- **Target**: hold the Target button and drag it over a window. A frame shows what will be picked.
+- **Colours**: auto colour aid (ACA), F7. Click on colours and it finds the space, the multipliers and the tolerance.
+
+| | |
+|---|---|
+| F9, Ctrl+F9, Ctrl+F2 | run, pause, stop |
+| F12, Alt+F12 | go to a declaration, show all of it |
+| Ctrl+Space | complete |
+| Ctrl+P, Ctrl+T | go to a file, go to a name |
+| Ctrl+Shift+F | find in files |
+
+`SimbaExpress --run script.xpr` runs a script without the editor.
+
+## Two languages
+
+`.xpr` files are Express, `.simba` and `.pas` files are Pascal. Either can be the main script, and
+either can use the other. For a script that was not saved yet, click on the language in the status bar.
+
+A main script has the library already. A file that is imported names what it uses: `uses simba;` in
+Pascal, `import 'simba.xpr' as *` in Express.
+
+## Building
+
+You need Lazarus with FPC 3.2.2 or newer, and Express in the folder `express`, at the commit that
+`express.version` names. (It is no submodule, because this repository has SHA-256 hashes and that of
+Express has not.)
+
+```
+git clone https://github.com/slackydev/Express.git express
+git -C express checkout $(cat express.version)
+lazbuild SimbaExpress.lpi
+./SimbaExpress --run tests/all.xpr
+```
+
+Linux needs libffi, X11 with XTest, Cairo, Pango and GDK-Pixbuf when it runs.
+
+## Not as in Simba
+
+- Images and targets are freed for you.
+- An image is its own canvas: `img.DrawBox(..)`.
+- What goes wrong raises an exception you can catch.
+- `WaitUntil(lambda, interval, timeout)` instead of the `SleepUntil` macro.
+- `TASyncMouse` moves the mouse while the script goes on, and can change its destination on the way.
+- `Cluster` is one method, on a k-d tree.
+- One `TPixelFont`, and its whitelist is a set of characters.
+- Text alignment is an array: `[ECanvasTextAlign.CENTER, ..]`.
+- `SaveToString` instead of `ToString` where it is meant to be loaded again.
+- The keys are called `ENTER` and `PRINT_KEY`.
+- Not here: DTMs, plugins and EIOS, TOTP, forms (`TLaz..`) and the tray.
+
+## Credits
+
+The colour finding, colour maths, ACA, matrices and template matching come from the work of Jarl K.
+Holta (slackydev), in Simba and in ColorLib. Olly (ollydev) maintains Simba, and has refined and tuned
+that code over the years. The way the mouse moves is after WindMouse, by Benjamin J. Land (BenLand100).
+Simba itself is the work of Merlijn Wajer, Raymond van Venetië, Olly, Jarl and many others.
+
+Apache 2.0, see `LICENSE`. The letters in `library/simba/font.xpr` are of DejaVu Sans Mono, see
+`LICENSE-DejaVu.txt`.

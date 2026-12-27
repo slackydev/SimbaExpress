@@ -1,0 +1,122 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What the editor uses of the engine: other programs, the windows of the screen and
+  the colour math. The records are as in library/simba, and the names are not, as
+  the toolkit of the editor has a TPoint, TColor and TImage of its own.
+*)
+unit IDEHost
+
+interface
+{$hints off}
+import 'system/ui/image.xpr' as *
+{$jit max}
+
+type
+  TWindowId = PtrUInt
+  TPlace = record
+    X, Y: Int32
+  TArea = record
+    X1, Y1, X2, Y2: Int32
+  // pixels as $RRGGBB, from the top left
+  TShot = record
+    Pixels: array of UInt32
+    Width, Height: Int32
+  TSight = record
+    Pixels: array of UInt32
+    Width, Height: Int32
+    Area: TArea
+    Offset: TPlace
+  ESpace = enum(RGB, HSV, HSL, XYZ, LAB, LCH, DELTAE)
+  // Color is $BBGGRR, as in scripts
+  TMatch = record
+    Color: Int32
+    Tolerance: Single
+    Space: ESpace
+    Mods: array[0..2] of Single
+
+@native('!host::StartProcess')
+func StartProcess(path: String; args: array of String; folder: String): Pointer
+@native('!host::ReadProcess')
+func ReadProcess(p: Pointer): String
+@native('!host::WriteProcess')
+func WriteProcess(p: Pointer; s: String)
+@native('!host::ProcessResult')
+func ProcessResult(p: Pointer): Int32        // STILL_RUNS until it has ended
+@native('!host::StopProcess')
+func StopProcess(p: Pointer)
+@native('!host::FreeProcess')
+func FreeProcess(p: Pointer)
+@native('!host::ProcessId')
+func ProcessId(): Int32
+const STILL_RUNS := -2147483648
+
+@native('!host::DesktopWindow')
+func DesktopWindow(): TWindowId
+@native('!host::TopWindows')
+func TopWindows(): array of TWindowId
+@native('!host::WindowIs')
+func WindowIs(w: TWindowId; what: Int32): Bool   // 0 it exists, 1 it is visible
+@native('!host::RootWindow')
+func RootWindow(w: TWindowId): TWindowId         // the top window that it is in
+@native('!host::WindowTitle')
+func WindowTitle(w: TWindowId): String
+@native('!host::WindowClass')
+func WindowClass(w: TWindowId): String
+@native('!host::WindowPID')
+func WindowPID(w: TWindowId): Int32
+@native('!host::WindowBounds')
+func WindowArea(w: TWindowId): TArea
+@native('!host::WindowAt')
+func WindowAt(p: TPlace; notOf: Int32): TWindowId
+@native('!host::CaptureWindow')
+func Capture(w: TWindowId; area: TArea): TShot
+@native('!host::MousePosition')
+func MousePlace(): TPlace
+
+@native('!host::LoadPicture')
+func LoadShot(path: String): TShot
+@native('!host::BestColor')
+func BestMatch(space: ESpace; colors: array of Int32): TMatch
+@native('!host::FindColor')
+func FindMatch(ref v: TSight; m: TMatch): array of TPlace
+
+// The whole of a window, or the screen
+func ShotOf(w: TWindowId): TShot
+func TShot.ToImage(): TImage
+func TShot.Pixel(x, y: Int): Int32         // $BBGGRR
+func SwapRed(color: Int): Int           // $BBGGRR to $RRGGBB and back
+func HexText(n, digits: Int): String
+func WindowName(w: TWindowId): String
+
+implementation
+{$hints off}
+{$jit max}
+
+func ShotOf(w: TWindowId): TShot
+  var a := WindowArea(w)
+  if (a.X2 < a.X1) or (a.Y2 < a.Y1) then return Result
+  return Capture(w, [0, 0, a.X2 - a.X1, a.Y2 - a.Y1])
+
+func TShot.ToImage(): TImage
+  if self.Pixels.Len() = 0 then return new TImage(1, 1)
+  return ImageFromRaw(Pointer(addr(self.Pixels[0])), self.Width, self.Height, 'bgrx')
+
+func SwapRed(color: Int): Int
+  return ((color and 255) shl 16) or (color and $FF00) or ((color shr 16) and 255)
+
+func TShot.Pixel(x, y: Int): Int32
+  if (x < 0) or (y < 0) or (x >= self.Width) or (y >= self.Height) then return 0
+  return Int32(SwapRed(Int(self.Pixels[y * self.Width + x] and $FFFFFF)))
+
+func HexText(n, digits: Int): String
+  const HEX := '0123456789ABCDEF'
+  Result := ''
+  for(var i := digits - 1; i >= 0; i -= 1) do Result += HEX[(n shr (i * 4)) and 15]
+
+func WindowName(w: TWindowId): String
+  if w = DesktopWindow() then return 'Desktop'
+  Result := WindowTitle(w)
+  if Result = '' then Result := WindowTitle(RootWindow(w))
+  if Result = '' then Result := WindowClass(w)
+  if Result = '' then Result := 'Window ' + Int(w).ToStr()

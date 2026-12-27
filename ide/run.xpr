@@ -1,0 +1,128 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  A script that runs, or is only checked. It has a process of its own, so that one
+  that hangs or crashes leaves the editor as it is. What it writes comes line by
+  line; a line that starts with #1 is a word for the editor (see simba/misc.xpr).
+*)
+unit IDERun
+
+interface
+{$hints off}
+import 'system/ui/job.xpr' as *
+import 'system/ui/program.xpr' as *
+import 'system/ui/document.xpr' as *
+import 'ide/host.xpr' as *
+{$jit max}
+
+type
+  TLineProc_ = lambda(String)
+  TTellProc  = lambda(String, String)
+
+  TScript = class(TJob)
+    var Args: array of String
+    var Folder: String
+    var ExitCode: Int
+    var Paused: Bool
+    var OnText: TLineProc_         // in the thread of the job
+    var OnTell: TTellProc          // in the thread of the window
+    private var FHandle: Pointer
+    private var FSend: String
+    private var FStopAt: Double    // when it is ended the hard way
+
+    constructor Create(args: array of String; folder: String)
+      self.Args   := args
+      self.Folder := folder
+
+    @override
+    func Execute()
+      self.FHandle := StartProcess(ThisProgram(), self.Args, self.Folder)
+      var rest := ''
+      while True do
+        var ended := ProcessResult(self.FHandle) != STILL_RUNS
+        var s := ReadProcess(self.FHandle)
+        if s != '' then
+          rest += s
+          var start := 0
+          var i := FindIn(rest, Chr(10) + '', 0)
+          while i >= 0 do
+            var stop := i
+            if (stop > start) and (Ord(rest[stop - 1]) = 13) then stop -= 1
+            self.Line(rest[start..stop])
+            start := i + 1
+            i := FindIn(rest, Chr(10) + '', start)
+          rest := rest[start..rest.Len()]
+          continue
+        if ended then break
+        if self.FSend != '' then
+          var word := self.FSend
+          self.FSend := ''
+          WriteProcess(self.FHandle, word + Chr(10))
+        if self.Cancelled or ((self.FStopAt > 0) and (MarkTime() > self.FStopAt)) then StopProcess(self.FHandle)
+        Sleep(5)
+      if rest != '' then self.Line(rest)
+      self.ExitCode := ProcessResult(self.FHandle)
+      FreeProcess(self.FHandle)
+      self.FHandle := nil
+
+    func Line(s: String)
+      if (s != '') and (Ord(s[0]) = 1) then
+        var i := FindIn(s, ' ', 0)
+        if (i > 0) and (self.OnTell != nil) then
+          PostUI(lambda()
+            self.OnTell(s[1..i], s[i + 1..s.Len()]))
+      elif self.OnText != nil then
+        self.OnText(s)
+
+    func Pause(yes: Bool)
+      self.Paused := yes
+      self.FSend  := if(yes) 'pause' else 'resume'
+
+    // It gets a second to clean up
+    func Stop()
+      if self.FStopAt > 0 then return
+      self.FSend   := 'stop'
+      self.FStopAt := MarkTime() + 1000
+
+  // 'path:12:5: error: what is wrong'
+  TComplaint = record
+    Path, Kind, Text: String
+    Line, Col: Int                 // from 0
+
+func ReadComplaint(s: String; ref c: TComplaint): Bool
+
+implementation
+{$hints off}
+{$jit max}
+
+func NumberAt(s: String; ref i: Int): Int
+  var start := i
+  while (i < s.Len()) and (s[i] in ['0'..'9']) do i += 1
+  return StrToInt(s[start..i], -1)
+
+// Also '  at Name (path:12:5)', a line of where an error came from
+func ReadComplaint(s: String; ref c: TComplaint): Bool
+  // the first ':digits:digits' that is no drive
+  for(var i := 1; i < s.Len(); i += 1) do
+    if Ord(s[i]) != 58 then continue
+    var k := i + 1
+    var line := NumberAt(s, k)
+    if (line < 1) or (k >= s.Len()) or (Ord(s[k]) != 58) then continue
+    k += 1
+    var col := NumberAt(s, k)
+    if col < 1 then continue
+    var start := 0
+    var open := FindIn(s, '(', 0)
+    if (open >= 0) and (open < i) then start := open + 1
+    c.Path := s[start..i]
+    c.Line := line - 1
+    c.Col  := col - 1
+    c.Text := ''
+    c.Kind := ''
+    if s[k..Min(s.Len(), k + 2)] = ': ' then
+      var stop := FindIn(s, ': ', k + 2)
+      if stop > 0 then
+        c.Kind := s[k + 2..stop]
+        c.Text := s[stop + 2..s.Len()]
+    return True
+  return False

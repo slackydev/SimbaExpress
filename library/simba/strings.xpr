@@ -1,0 +1,295 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The methods of strings. Places in a string count from where the language of the
+  script does: 0 in Express.
+*)
+unit SimbaStrings
+
+interface
+{$hints off}
+import 'simba/types.xpr' as *
+{$jit max}
+
+const __SPACES := ' ' + #9 + #10 + #13 + #0
+
+func __Upper(c: Char): Char
+  return if((c >= #97) and (c <= #122)) Chr(Ord(c) - 32) else c
+func __Lower(c: Char): Char
+  return if((c >= #65) and (c <= #90)) Chr(Ord(c) + 32) else c
+
+property Char.IsUpper(): Bool
+  return (self >= #65) and (self <= #90)
+property Char.IsLower(): Bool
+  return (self >= #97) and (self <= #122)
+property Char.IsAlpha(): Bool
+  return ((self >= #97) and (self <= #122)) or ((self >= #65) and (self <= #90))
+property Char.IsNumeric(): Bool
+  return (self >= #48) and (self <= #57)
+property Char.IsAlphaNum(): Bool
+  return ((self >= #97) and (self <= #122)) or ((self >= #65) and (self <= #90)) or ((self >= #48) and (self <= #57))
+property Char.IsSpace(): Bool
+  return self <= #32
+
+// 1: upper case, 2: lower case, 4: digit, 8: anything else
+func __KindOf(c: Char): Int32
+  return if(c.IsUpper) 1 else if(c.IsLower) 2 else if(c.IsNumeric) 4 else 8
+func __AllOf(s: String; kinds: Int32): Bool
+  for(var i := 0; i < s.system::Len(); i += 1) do
+    if (__KindOf(s[i]) and kinds) = 0 then return False
+  return s.system::Len() > 0
+property String.IsAlpha(): Bool
+  return __AllOf(self, 3)
+property String.IsAlphaNum(): Bool
+  return __AllOf(self, 7)
+property String.IsNumeric(): Bool
+  return __AllOf(self, 4)
+property String.IsUpper(): Bool
+  return __AllOf(self, 13)
+property String.IsLower(): Bool
+  return __AllOf(self, 14)
+
+func String.ToUpper(): String
+  Result := self + ''
+  for(var i := 0; i < Result.system::Len(); i += 1) do Result[i] := __Upper(Result[i])
+func String.ToLower(): String
+  Result := self + ''
+  for(var i := 0; i < Result.system::Len(); i += 1) do Result[i] := __Lower(Result[i])
+func String.SwapCase(): String
+  Result := self + ''
+  for(var i := 0; i < Result.system::Len(); i += 1) do
+    Result[i] := if(Result[i].IsUpper) __Lower(Result[i]) else __Upper(Result[i])
+func String.Capitalize(): String
+  Result := self + ''
+  if Result.system::Len() > 0 then Result[0] := __Upper(Result[0])
+func String.CapitalizeWords(): String
+  Result := self + ''
+  for(var i := 0; i < Result.system::Len(); i += 1) do
+    if (i = 0) or not Result[i - 1].IsAlphaNum then Result[i] := __Upper(Result[i])
+
+// n letters from start on: less when the string ends before
+func __Part(s: String; start, n: Int): String
+  if start < 0 then
+    n += start
+    start := 0
+  n := Min(n, s.system::Len() - start)
+  if n <= 0 then return ''
+  Result.system::SetLen(n)
+  for(var i := 0; i < n; i += 1) do Result[i] := s[start + i]
+
+// -1 when it is not there
+func String.IndexOf(value: String; offset: Int): Int
+  var n := value.system::Len()
+  if n = 0 then return -1
+  for(var i := Max(offset, 0); i <= self.system::Len() - n; i += 1) do
+    var k := 0
+    while (k < n) and (self[i + k] = value[k]) do k += 1
+    if k = n then return i
+  return -1
+func String.IndexOf(value: String): Int
+  return self.IndexOf(value, 0)
+func String.LastIndexOf(value: String): Int
+  Result := -1
+  var i := self.IndexOf(value, 0)
+  while i >= 0 do
+    Result := i
+    i := self.IndexOf(value, i + 1)
+func String.IndicesOf(value: String): TIntegerArray
+  var i := self.IndexOf(value, 0)
+  while i >= 0 do
+    Result += Int32(i)
+    i := self.IndexOf(value, i + 1)
+func String.Contains(value: String; caseSensitive: Bool = True): Bool
+  return if(caseSensitive) self.IndexOf(value, 0) >= 0 else self.ToLower().IndexOf(value.ToLower(), 0) >= 0
+func String.ContainsAny(values: TStringArray; caseSensitive: Bool = True): Bool
+  for var v in values do
+    if self.Contains(v, caseSensitive) then return True
+  return False
+func String.Equals(other: String; caseSensitive: Bool = True): Bool
+  return if(caseSensitive) self = other else self.ToLower() = other.ToLower()
+func String.StartsWith(value: String; caseSensitive: Bool = True): Bool
+  return __Part(self, 0, value.system::Len()).Equals(value, caseSensitive)
+func String.EndsWith(value: String; caseSensitive: Bool = True): Bool
+  return (value.system::Len() <= self.system::Len()) and __Part(self, self.system::Len() - value.system::Len(), value.system::Len()).Equals(value, caseSensitive)
+func String.Count(value: String; caseSensitive: Bool = True): Int
+  if not caseSensitive then return self.ToLower().Count(value.ToLower(), True)
+  var i := self.IndexOf(value, 0)
+  while i >= 0 do
+    Result += 1
+    i := self.IndexOf(value, i + value.system::Len())
+
+// '' when value is not in it
+func String.Before(value: String): String
+  var i := self.IndexOf(value, 0)
+  return if(i < 0) '' else __Part(self, 0, i)
+func String.After(value: String): String
+  var i := self.IndexOf(value, 0)
+  return if(i < 0) '' else __Part(self, i + value.system::Len(), self.system::Len())
+func String.Between(s1, s2: String): String
+  return self.After(s1).Before(s2)
+func String.BetweenAll(s1, s2: String): TStringArray
+  var i := self.IndexOf(s1, 0)
+  while i >= 0 do
+    i += s1.system::Len()
+    var e := self.IndexOf(s2, i)
+    if e < 0 then break
+    Result += __Part(self, i, e - i)
+    i := self.IndexOf(s1, e + s2.system::Len())
+
+func String.Replace(oldValue, newValue: String; caseSensitive: Bool = True): String
+  var place := if(caseSensitive) self else self.ToLower()
+  if not caseSensitive then oldValue := oldValue.ToLower()
+  var from := 0
+  var i := place.IndexOf(oldValue, 0)
+  while i >= 0 do
+    Result += __Part(self, from, i - from) + newValue
+    from := i + oldValue.system::Len()
+    i := place.IndexOf(oldValue, from)
+  Result += __Part(self, from, self.system::Len())
+
+func String.Split(separator: String; excludeEmpty: Bool = True): TStringArray
+  var from := 0
+  while True do
+    var i := self.IndexOf(separator, from)
+    var s := __Part(self, from, (if(i < 0) self.system::Len() else i) - from)
+    if (s != '') or not excludeEmpty then Result += s
+    if i < 0 then break
+    from := i + separator.system::Len()
+func String.SplitLines(): TStringArray
+  return self.Replace('' + #13 + #10, '' + #10).Replace('' + #13, '' + #10).Split('' + #10, False)
+// what is before, the value, and what is after
+func String.Partition(value: String): TStringArray
+  var i := self.IndexOf(value, 0)
+  if i < 0 then return [self, '', '']
+  return [__Part(self, 0, i), value, __Part(self, i + value.system::Len(), self.system::Len())]
+func String.Join(values: TStringArray): String
+  for(var i := 0; i < values.system::Len(); i += 1) do
+    if i > 0 then Result += self
+    Result += values[i]
+func TStringArray.Join(glue: String): String
+  return glue.Join(self)
+
+func String.TrimLeft(chars: String = __SPACES): String
+  var i := 0
+  while (i < self.system::Len()) and (chars.IndexOf('' + self[i], 0) >= 0) do i += 1
+  return __Part(self, i, self.system::Len())
+func String.TrimRight(chars: String = __SPACES): String
+  var i := self.system::Len()
+  while (i > 0) and (chars.IndexOf('' + self[i - 1], 0) >= 0) do i -= 1
+  return __Part(self, 0, i)
+func String.Trim(chars: String = __SPACES): String
+  return self.TrimLeft(chars).TrimRight(chars)
+
+func String.Times(count: Int): String
+  for(var i := 0; i < count; i += 1) do Result += self
+operator * (l: String; r: Int): String
+  return l.Times(r)
+func String.PadLeft(count: Int; padding: String = ' '): String
+  return padding.Times(count - self.system::Len()) + self
+func String.PadRight(count: Int; padding: String = ' '): String
+  return self + padding.Times(count - self.system::Len())
+func String.PadCenter(count: Int; padding: String = ' '): String
+  return self.PadLeft(self.system::Len() + (count - self.system::Len()) div 2, padding).PadRight(count, padding)
+
+// only the letters that are in chars
+func String.Extract(chars: String): String
+  for(var i := 0; i < self.system::Len(); i += 1) do
+    if chars.IndexOf('' + self[i], 0) >= 0 then Result += self[i]
+// the numbers in a text: '3 of -12.5' has 3 and -12.5
+func String.ExtractNumbers(): TStringArray
+  var s := ''
+  for(var i := 0; i <= self.system::Len(); i += 1) do
+    var c := if(i < self.system::Len()) self[i] else #32
+    var next := if(i + 1 < self.system::Len()) self[i + 1] else #32
+    if c.IsNumeric or ((c = #45) and (s = '') and next.IsNumeric) or ((c = #46) and (s != '') and next.IsNumeric and (s.IndexOf('.', 0) < 0)) then
+      s += c
+    elif s != '' then
+      Result += s
+      s := ''
+
+// a number, or no number at all: all of the text has to be one
+func String.TryFloat(ref value: Double): Bool
+  var s := self.Trim()
+  var sign := 1.0
+  var i := 0
+  if s.StartsWith('-') or s.StartsWith('+') then
+    if s[0] = #45 then sign := -1.0
+    i := 1
+  var digits := 0
+  var v := 0.0
+  while (i < s.system::Len()) and s[i].IsNumeric do
+    v := v * 10 + (Ord(s[i]) - 48)
+    digits += 1
+    i += 1
+  var down := 0
+  if (i < s.system::Len()) and (s[i] = #46) then
+    i += 1
+    while (i < s.system::Len()) and s[i].IsNumeric do
+      v := v * 10 + (Ord(s[i]) - 48)
+      down += 1
+      digits += 1
+      i += 1
+  if digits = 0 then return False
+  var e: Int64 := 0
+  if (i < s.system::Len()) and ((s[i] = #101) or (s[i] = #69)) then
+    if not __Part(s, i + 1, s.system::Len()).TryInt(e) then return False
+    i := s.system::Len()
+  if i < s.system::Len() then return False
+  e -= down
+  value := sign * (if(e < 0) v / Power(10, -e) else v * Power(10, e))
+  return True
+func String.TryInt(ref value: Int64): Bool
+  var s := self.Trim()
+  var i := if(s.StartsWith('-') or s.StartsWith('+') or s.StartsWith('$')) 1 else 0
+  if i >= s.system::Len() then return False
+  var base := if(s[0] = #36) 16 else 10
+  var v: Int64
+  while i < s.system::Len() do
+    var d := '0123456789abcdef'.IndexOf('' + __Lower(s[i]), 0)
+    if (d < 0) or (d >= base) then return False
+    v := v * base + d
+    i += 1
+  value := if(s[0] = #45) -v else v
+  return True
+func String.ToInt(): Int64
+  if not self.TryInt(Result) then raise new Exception('"' + self + '" is not a whole number')
+func String.ToInt(default: Int64): Int64
+  if not self.TryInt(Result) then return default
+func String.ToFloat(): Double
+  if not self.TryFloat(Result) then raise new Exception('"' + self + '" is not a number')
+func String.ToFloat(default: Double): Double
+  if not self.TryFloat(Result) then return default
+func String.ToBoolean(default: Bool = False): Bool
+  var s := self.Trim().ToLower()
+  if (s = 'true') or (s = '1') then return True
+  return if((s = 'false') or (s = '0')) False else default
+property String.IsInteger(): Bool
+  var v: Int64
+  return self.TryInt(v)
+property String.IsFloat(): Bool
+  var v: Double
+  return self.TryFloat(v)
+func String.ExtractInteger(default: Int64 = -1): Int64
+  return self.Extract('0123456789').ToInt(default)
+func String.ExtractFloat(default: Double = -1): Double
+  var all := self.ExtractNumbers()
+  return if(all.system::Len() > 0) all[0].ToFloat(default) else default
+
+// 0..1: how much of them is the same, by the changes that make one the other
+func String.Similarity(other: String): Double
+  var n := self.system::Len()
+  var m := other.system::Len()
+  if Max(n, m) = 0 then return 1
+  var row: TIntegerArray
+  row.system::SetLen(m + 1)
+  for(var k := 0; k <= m; k += 1) do row[k] := Int32(k)
+  for(var i := 0; i < n; i += 1) do
+    var last := row[0]
+    row[0] := Int32(i + 1)
+    for(var k := 0; k < m; k += 1) do
+      var here := row[k + 1]
+      row[k + 1] := Min(Min(row[k + 1], row[k]) + 1, last + (if(self[i] = other[k]) 0 else 1))
+      last := here
+  return 1 - Double(row[m]) / Max(n, m)
+
+implementation

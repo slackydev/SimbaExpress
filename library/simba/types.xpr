@@ -1,0 +1,158 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The types of Simba, with their names, and the small things all files here use.
+*)
+unit SimbaTypes
+
+interface
+{$hints off}
+{$jit max}
+
+type
+  TPoint = record
+    X, Y: Int32
+  TBox = record
+    X1, Y1, X2, Y2: Int32
+  TQuad = record
+    Top, Right, Bottom, Left: TPoint
+  TCircle = record
+    X, Y, Radius: Int32
+  TTriangle = record
+    A, B, C: TPoint
+  TSize = record
+    Width, Height: Int32
+
+  TPointArray    = array of TPoint
+  T2DPointArray  = array of TPointArray
+  TBoxArray      = array of TBox
+  TQuadArray     = array of TQuad
+  TCircleArray   = array of TCircle
+  TTriangleArray = array of TTriangle
+
+  TPolygon      = TPointArray // to be a type of its own, once Express has those
+  TPolygonArray = array of TPolygon
+
+  TByteArray    = array of UInt8
+  TIntegerArray = array of Int32
+  TInt64Array   = array of Int64
+  TSingleArray  = array of Single
+  TDoubleArray  = array of Double
+  TStringArray  = array of String
+  TBooleanArray = array of Bool
+  T2DIntegerArray = array of TIntegerArray
+  T2DStringArray  = array of TStringArray
+
+  TByteMatrix    = array of TByteArray
+  TIntegerMatrix = array of TIntegerArray
+  TSingleMatrix  = array of TSingleArray
+  TDoubleMatrix  = array of TDoubleArray
+  TBooleanMatrix = array of TBooleanArray
+
+  EComparator   = enum(__LT__, __GT__, __EQ__, __LE__, __GE__, __NE__)
+  EDistanceAlgo = enum(EUCLIDEAN, SQUARED_EUCLIDEAN, MANHATTAN, CHEBYSHEV)
+
+  // $BBGGRR
+  TColor      = Int32
+  TColorArray = array of TColor
+
+const __LT__ := EComparator.__LT__
+const __GT__ := EComparator.__GT__
+const __EQ__ := EComparator.__EQ__
+const __LE__ := EComparator.__LE__
+const __GE__ := EComparator.__GE__
+const __NE__ := EComparator.__NE__
+
+// What FPC's Math has. That is a large unit, with a compile time of its own
+func Sqr(v: Double): Double
+  return v * v
+func Hypot(x, y: Double): Double
+  return Sqrt(x * x + y * y)
+func DegToRad(deg: Double): Double
+  return deg * (PI / 180)
+func RadToDeg(rad: Double): Double
+  return rad * (180 / PI)
+func DegNormalize(deg: Double): Double
+  return deg - system::Floor(deg / 360) * 360
+func EnsureRange(v, lo, hi: Int32): Int32
+  return if(v < lo) lo else if(v > hi) hi else v
+func EnsureRange(v, lo, hi: Int64): Int64
+  return if(v < lo) lo else if(v > hi) hi else v
+func EnsureRange(v, lo, hi: Double): Double
+  return if(v < lo) lo else if(v > hi) hi else v
+
+// the order that puts the weights in line: Result[0] is where the first is. Equal
+// ones stay in the order they are in
+func __Order(w: TDoubleArray; lowToHigh: Bool): TIntegerArray
+
+// of a point, as a key of a table
+func __Key(x, y: Int32): Int64
+  return (Int64(x) shl 32) xor (Int64(y) and $FFFFFFFF)
+
+// Points that are looked up by where they are: a hash table, so that it does not
+// matter how far apart they are
+type
+  TPointSet = class
+    private var Keys: TInt64Array
+    private var Used: TByteArray
+    private var Mask: Int64
+    var Count: Int32
+
+    constructor Create(room: Int32)
+      var n := 16
+      while n < room * 2 do n *= 2
+      self.Keys.SetLen(n)
+      self.Used.SetLen(n)
+      self.Mask := n - 1
+
+    func Find(key: Int64): Int64
+      Result := ((key * $9E3779B1) xor (key shr 29)) and self.Mask
+      while (self.Used[Result] != 0) and (self.Keys[Result] != key) do
+        Result := (Result + 1) and self.Mask
+
+    // False if it was there already
+    func Add(p: TPoint): Bool
+      var key := __Key(p.X, p.Y)
+      var i := self.Find(key)
+      if self.Used[i] != 0 then return False
+      self.Used[i] := 1
+      self.Keys[i] := key
+      self.Count += 1
+      return True
+
+    func Has(p: TPoint): Bool
+      return self.Used[self.Find(__Key(p.X, p.Y))] != 0
+
+implementation
+
+func __Order(w: TDoubleArray; lowToHigh: Bool): TIntegerArray
+  // a merge sort of indices
+  var n := w.system::Len()
+  var a, b: TIntegerArray
+  a.SetLen(n)
+  b.SetLen(n)
+  for (var i := 0; i < n; i += 1) do a[i] := i
+  var step := 1
+  while step < n do
+    var lo := 0
+    while lo < n do
+      var mid := Min(lo + step, n)
+      var hi := Min(lo + step * 2, n)
+      var l := lo
+      var r := mid
+      for (var k := lo; k < hi; k += 1) do
+        var left := l < mid
+        if left and (r < hi) then
+          left := if(lowToHigh) w[a[l]] <= w[a[r]] else w[a[l]] >= w[a[r]]
+        if left then
+          b[k] := a[l]
+          l += 1
+        else
+          b[k] := a[r]
+          r += 1
+      lo += step * 2
+    var t := a
+    a := b
+    b := t
+    step *= 2
+  return a

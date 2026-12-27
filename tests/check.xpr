@@ -1,0 +1,13 @@
+// What the tests have in common: Check(is it right?, what)
+unit Check
+
+interface
+var Failed: Int
+func Check(right: Bool; what: String)
+  ref Failed
+  if right then return
+  Failed += 1
+  print 'NOT RIGHT: ' + what
+
+func Done()
+  if Failed > 0 then raise new Exception(Failed.ToStr() + ' checks failed')

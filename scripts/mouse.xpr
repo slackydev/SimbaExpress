@@ -1,0 +1,9 @@
+// Moves the mouse while the script goes on
+var mouse := new TASyncMouse(Target)
+for(var i := 0; i < 4; i += 1) do
+  mouse.Move(Target.Bounds.RandomPoint())
+  var rounds := 0
+  while mouse.IsMoving do
+    rounds += 1
+    Sleep(1)
+  print 'There at', Target.MouseXY, 'and', rounds, 'rounds of work were done on the way'

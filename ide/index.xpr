@@ -1,0 +1,513 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What the editor knows of the library, of a script and of what it includes: the
+  names, how they are declared and where. It reads the declarations by how the lines
+  look, which is quick enough to be done while somebody types.
+*)
+unit IDEIndex
+
+interface
+{$hints off}
+import 'system/ui/document.xpr' as *
+import 'system/ui/disk.xpr' as *
+{$jit max}
+
+type
+  ESymbolKind = enum(Routine, Value, Kind, Member)
+
+  TSymbol = class
+    var Name, Low: String        // Low is in small letters
+    var Owner: String            // the type that it belongs to, in small letters
+    var Kind: ESymbolKind
+    var Text: String             // how it is declared
+    var Result_: String          // its type. Of a type: what it is made of
+    var Doc: String              // the comment above it
+    var Path: String
+    var Line: Int
+    var InGroup: String          // the file of the library that has it: 'image'
+
+  // The declarations of one text
+  TSource = class
+    var Path, Group: String
+    var Text: String             // only of what is in the editor
+    var Symbols: array of TSymbol
+    var Uses_: array of String   // the files that it includes
+
+  // A name in 'Target.FindColor(..)[0].X'
+  TLink = record
+    Name: String
+    Called: Bool
+    Indexed: Int
+
+  TIndex = class
+    var Library: array of TSource
+    var Script: TSource                 // what is in the editor
+    var Included: array of TSource
+    private var FFolder: String
+
+    // Reads all of the library in this folder
+    constructor Create(folder: String)
+      self.FFolder := folder
+      for var f in ListFolder(JoinPath(folder, 'simba')) do
+        if ExtensionOf(f.Path) = '.xpr' then self.Library.Append(ReadSource(f.Path, ReadFile(f.Path)))
+
+    // The text in the editor is another one
+    func Update(path, text: String)
+      self.Script := ReadSource(path, text)
+      self.Script.Text := text
+      var known := self.Included
+      self.Included := []
+      self.Include(self.Script, known, 0)
+
+    func Include(from: TSource; known: array of TSource; depth: Int)
+      if depth > 12 then return
+      for var name in from.Uses_ do
+        var path := self.FileOf(name, FolderOf(from.Path))
+        if path = '' then continue
+        var there := False
+        for var s in self.Included do there := there or (s.Path = path)
+        if there then continue
+        var found: TSource
+        for var s in known do
+          if s.Path = path then found := s
+        if (found = nil) or (found.Group != AgeOf(path).ToStr()) then
+          found := ReadSource(path, ReadFile(path))
+          found.Group := AgeOf(path).ToStr()
+        self.Included.Append(found)
+        self.Include(found, known, depth + 1)
+
+    // The library is known already. 'uses' names a file without its ending
+    func FileOf(name, folder: String): String
+      if name in ['simba', 'simba.xpr'] then return ''
+      if IsFullPath(name) then return if(FileExists(name)) name else ''
+      for var place in [folder, self.FFolder] do
+        for var ending in ['', '.xpr', '.simba', '.pas'] do
+          var path := JoinPath(place, name + ending)
+          if FileExists(path) and not FolderExists(path) then return path
+      return ''
+
+    // The whole of it, in the language that it is written in, with the comment above
+    func SourceOf(s: TSymbol; ref first: Int): String
+      var text := if((self.Script != nil) and (s.Path = self.Script.Path)) self.Script.Text else ReadFile(s.Path)
+      var lines := SplitLines(text)
+      first := Min(s.Line, lines.High())
+      var stop := EndOfDefinition(lines, first, s, Lowercase(ExtensionOf(s.Path)) in ['.xpr', ''])
+      while (first > 0) and Begins(Trimmed(lines[first - 1]), '//') do first -= 1
+      return JoinLines(lines[first..stop], Chr(10) + '')
+
+    // What the script itself has comes first
+    func Sources(): array of TSource
+      if self.Script != nil then Result.Append(self.Script)
+      Result += self.Included
+      Result += self.Library
+
+    // All that this name can be. owner is '' for what stands alone
+    func Find(name, owner: String): array of TSymbol
+      name := Lowercase(name)
+      for var source in self.Sources() do
+        for var s in source.Symbols do
+          if (s.Low = name) and (s.Owner = owner) then Result.Append(s)
+
+    // The same for something of a type, or of what it comes from
+    func FindIn_(name, kind: String): array of TSymbol
+      for var t in self.Family(kind) do
+        Result := self.Find(name, t)
+        if Result.Len() > 0 then return Result
+
+    // The type, what it is another name of and what it comes from, in small letters
+    func Family(kind: String): array of String
+      var t := Lowercase(kind)
+      while (t != '') and (Result.Len() < 9) and not (t in Result) do
+        Result.Append(t)
+        var up := ''
+        for var s in self.Find(t, '') do
+          if s.Kind = ESymbolKind.Kind then up := Lowercase(ParentOf(s.Result_))
+        t := up
+
+    func Members(kind: String): array of TSymbol
+      for var t in self.Family(kind) do
+        for var source in self.Sources() do
+          for var s in source.Symbols do
+            if s.Owner = t then Result.Append(s)
+
+    // What one item of this type is
+    func ItemOf(kind: String): String
+      var t := kind
+      for(var i := 0; i < 8; i += 1) do
+        if Begins(Lowercase(t), 'array') then
+          var k := FindIn(Lowercase(t), ' of ', 0)
+          return if(k < 0) '' else Trimmed(t[k + 4..t.Len()])
+        if Lowercase(t) = 'string' then return 'Char'
+        var all := self.Find(t, '')
+        t := ''
+        for var s in all do
+          if s.Kind = ESymbolKind.Kind then t := s.Result_
+      return ''
+
+    // The type of what stands before the dot. lines is the text up to there, and the
+    // names that are declared in it are looked for from its end
+    func KindOf(links: array of TLink; lines: array of String; depth: Int = 0): String
+      if (links.Len() = 0) or (depth > 6) then return ''
+      for(var i := 0; i < links.Len(); i += 1) do
+        var link := links[i]
+        var found: array of TSymbol
+        if i > 0 then
+          found := self.FindIn_(link.Name, Result)
+        else
+          Result := self.LocalType(link.Name, lines, depth)
+          if Result = '' then found := self.Find(link.Name, '')
+        if found.Len() > 0 then
+          var s := found[0]
+          Result := if(s.Kind = ESymbolKind.Kind) s.Name else s.Result_
+          // Pixel[x, y] takes its index as a routine does
+          if (link.Indexed > 0) and not link.Called and (FindIn(s.Text, s.Name + '(', 0) >= 0) then link.Indexed -= 1
+        elif i > 0 then
+          return ''
+        for(var k := 0; k < link.Indexed; k += 1) do Result := self.ItemOf(Result)
+        if Result = '' then return ''
+
+    // 'x: T', 'x := new T(..)' and 'x := something', upwards from the end
+    func LocalType(name: String; lines: array of String; depth: Int): String
+      var low := Lowercase(name)
+      for(var n := lines.High(); n >= 0; n -= 1) do
+        var line := lines[n]
+        var small := Lowercase(line)
+        if low = 'self' then
+          var owner := OwnerIn(small)
+          if owner != '' then return owner
+          continue
+        var i := FindIn(small, low, 0)
+        while i >= 0 do
+          var stop := i + low.Len()
+          if ((i = 0) or not (IsWordPart(small, i - 1) or (Ord(small[i - 1]) = 46))) and not IsWordPart(small, stop) then
+            while (stop < line.Len()) and (Ord(line[stop]) = 32) do stop += 1
+            // the others of 'a, b: T' lie between
+            var k := stop
+            while (k < line.Len()) and ((Ord(line[k]) = 44) or (Ord(line[k]) = 32) or IsWordPart(line, k)) do k += 1
+            if (k < line.Len()) and (Ord(line[k]) = 58) and not IsAt_(line, k + 1, 61) and ((k = stop) or (Ord(line[stop]) = 44)) then
+              return TypeIn(line, k + 1)
+            if IsAt_(line, stop, 58) and IsAt_(line, stop + 1, 61) then
+              var value := Trimmed(line[stop + 2..line.Len()])
+              if Begins(Lowercase(value), 'new ') then return TypeIn(value, 4)
+              while (value != '') and (Ord(value[value.High()]) = 59) do value := value[0..value.High()]
+              var before: array of String := lines[0..n]
+              var t := self.KindOf(LinksOf(value), before, depth + 1)
+              if t != '' then return t
+          i := FindIn(small, low, i + 1)
+      return ''
+
+func ReadSource(path, text: String): TSource
+
+// The names that lead up to the end of s
+func LinksOf(s: String): array of TLink
+func ParentOf(made: String): String
+func EndOfDefinition(lines: array of String; first: Int; s: TSymbol; express: Bool): Int
+func Begins(s, what: String): Bool
+func Trimmed(s: String): String
+
+implementation
+{$hints off}
+{$jit max}
+
+func Begins(s, what: String): Bool
+  if s.Len() < what.Len() then return False
+  for(var i := 0; i < what.Len(); i += 1) do
+    if s[i] != what[i] then return False
+  return True
+
+func IsAt_(s: String; i, code: Int): Bool
+  return (i >= 0) and (i < s.Len()) and (Ord(s[i]) = code)
+
+func Trimmed(s: String): String
+  var a := 0
+  var b := s.Len()
+  while (a < b) and (Ord(s[a]) <= 32) do a += 1
+  while (b > a) and (Ord(s[b - 1]) <= 32) do b -= 1
+  return s[a..b]
+
+func IndentOf(line: String): Int
+  Result := 0
+  while IsAt_(line, Result, 32) do Result += 1
+
+// The line after it. Express goes by how far the lines are in, Pascal has an end
+func EndOfDefinition(lines: array of String; first: Int; s: TSymbol; express: Bool): Int
+  var own := IndentOf(lines[first])
+  var i := first + 1
+  if express then
+    while (i < lines.Len()) and ((Trimmed(lines[i]) = '') or (IndentOf(lines[i]) > own)) do i += 1
+    while Trimmed(lines[i - 1]) = '' do i -= 1
+    return i
+  var made := Lowercase(s.Result_)
+  if (s.Kind != ESymbolKind.Routine) and not Begins(made, 'record') and not Begins(made, 'class') and not Begins(made, 'packed') then return i
+  if (s.Kind = ESymbolKind.Routine) and (s.Owner != '') and (own > 0) then return i // declared in its class only
+  while i < lines.Len() do
+    if (IndentOf(lines[i]) <= own) and (Lowercase(NameAt(Trimmed(lines[i]), 0)) = 'end') then return i + 1
+    i += 1
+  return i
+
+func NameAt(s: String; i: Int): String
+  var stop := i
+  while IsWordPart(s, stop) do stop += 1
+  return s[i..stop]
+
+// The type that is written at i: up to what can not be a part of it
+func TypeIn(s: String; i: Int): String
+  while (i < s.Len()) and (Ord(s[i]) = 32) do i += 1
+  var stop := i
+  var small := Lowercase(s)
+  if Begins(small[i..s.Len()], 'array') then
+    while (stop < s.Len()) and not (s[stop] in [';', ')', '=']) and not IsAt_(s, stop + 1, 61) do stop += 1
+  else
+    while IsWordPart(s, stop) do stop += 1
+  return Trimmed(s[i..stop])
+
+// 'class(TFinder)' and 'TFinder' come from TFinder
+func ParentOf(made: String): String
+  var low := Lowercase(made)
+  if Begins(low, 'class(') or Begins(low, 'record(') then return NameAt(made, FindIn(made, '(', 0) + 1)
+  if Begins(low, 'class') or Begins(low, 'record') or Begins(low, 'array') or Begins(low, 'enum') or Begins(low, 'type ') then return ''
+  return if(IsWordPart(made, 0)) NameAt(made, 0) else ''
+
+// The type whose routine this line starts
+func OwnerIn(small: String): String
+  for var word in ['func ', 'function ', 'procedure ', 'property ', 'constructor '] do
+    if Begins(small, word) then
+      var name := NameAt(small, word.Len())
+      return if(IsAt_(small, word.Len() + name.Len(), 46)) name else ''
+  if (small != '') and IsAt_(small, 0, 32) and IsAt_(small, 1, 32) and (FindIn(small, '= class', 0) > 0) then return NameAt(small, 2)
+  return ''
+
+func LinksOf(s: String): array of TLink
+  var i := s.Len()
+  while True do
+    var link: TLink
+    // what is in brackets, from the end
+    while (i > 0) and (s[i - 1] in [')', ']']) do
+      if Ord(s[i - 1]) = 41 then link.Called := True
+      else link.Indexed += 1
+      var depth := 0
+      while i > 0 do
+        i -= 1
+        if s[i] in [')', ']'] then depth += 1
+        if s[i] in ['(', '['] then
+          depth -= 1
+          if depth = 0 then
+            // a[1, 2] is twice an index
+            break
+    var stop := i
+    while (i > 0) and IsWordPart(s, i - 1) do i -= 1
+    link.Name := s[i..stop]
+    if link.Name = '' then return []
+    Result.Insert(0, link)
+    if not IsAt_(s, i - 1, 46) then return Result
+    i -= 1
+
+// 'A, B: Integer' at i: adds each of the names
+func AddNames(source: TSource; line: String; i: Int; make: lambda(String): TSymbol)
+  var names: array of String
+  var k := i
+  while k < line.Len() do
+    while IsAt_(line, k, 32) do k += 1
+    var name := NameAt(line, k)
+    if name = '' then return
+    names.Append(name)
+    k += name.Len()
+    while IsAt_(line, k, 32) do k += 1
+    if not IsAt_(line, k, 44) then break
+    k += 1
+  var kind := ''
+  if IsAt_(line, k, 58) and not IsAt_(line, k + 1, 61) then
+    kind := TypeIn(line, k + 1)
+  else
+    var made := FindIn(line, 'new ', k)
+    if made >= 0 then kind := NameAt(line, made + 4)
+    elif not ((k < line.Len()) and (line[k] in [':', '='])) then return
+  for var name in names do
+    var s := make(name)
+    if s != nil then s.Result_ := kind
+
+// What comes after the last bracket and a colon
+func ResultIn(line: String; from: Int): String
+  var depth := 0
+  for(var i := from; i < line.Len(); i += 1) do
+    if line[i] in ['(', '['] then depth += 1
+    if line[i] in [')', ']'] then depth -= 1
+    if (depth = 0) and IsAt_(line, i, 58) then return TypeIn(line, i + 1)
+    if (depth = 0) and IsAt_(line, i, 59) then return ''
+  return ''
+
+// The names of an enum
+func AddItems(line: String; make: lambda(String): TSymbol)
+  var i := 0
+  while i < line.Len() do
+    if IsWordPart(line, i) then
+      var name := NameAt(line, i)
+      if not (line[i] in ['0'..'9']) then make(name)
+      i += name.Len()
+      while (i < line.Len()) and not (line[i] in [',', ')']) do i += 1
+      if IsAt_(line, i, 41) then return
+    else
+      i += 1
+
+func ReadSource(path, text: String): TSource
+  var source := new TSource()
+  source.Path  := path
+  source.Group := NameOfFile(path)
+  source.Group := source.Group[0..source.Group.Len() - ExtensionOf(path).Len()]
+  Result := source
+  var express := Lowercase(ExtensionOf(path)) in ['.xpr', '']
+  var lines := SplitLines(text)
+  var section, owner, doc: String
+  var ownerIndent, indent, n: Int
+  var inEnum, inBody, inComment: Bool
+  var t: String
+
+  // one more, unless it is for inside of the library
+  var make := lambda(name, of_: String; kind: ESymbolKind): TSymbol
+    if (name = '') or Begins(name, '__') then return nil
+    var s := new TSymbol()
+    s.Name  := name
+    s.Low   := Lowercase(name)
+    s.Owner := Lowercase(of_)
+    s.Kind  := kind
+    s.Text  := t
+    s.Doc   := doc
+    s.Path  := path
+    s.Line  := n
+    s.InGroup := source.Group
+    source.Symbols.Append(s)
+    return s
+
+  for(n := 0; n < lines.Len(); n += 1) do
+    var line := lines[n]
+    t := Trimmed(line)
+    indent := 0
+    while IsAt_(line, indent, 32) do indent += 1
+    if inComment then
+      inComment := (FindIn(t, '*)', 0) < 0) and (FindIn(t, '}', 0) < 0)
+      continue
+    if t = '' then
+      doc := ''
+      continue
+    if Begins(t, '//') then
+      if express or (indent = 0) then doc += if(doc = '') Trimmed(t[2..t.Len()]) else ' ' + Trimmed(t[2..t.Len()])
+      continue
+    var low := Lowercase(t)
+    if Begins(low, '{$$i ') or Begins(low, '{$$include ') or Begins(low, '{$$include_once ') then
+      var from := FindIn(t, ' ', 0)
+      source.Uses_.Append(Trimmed(t[from..Max(from, FindIn(t, '}', 0))]))
+      continue
+    if Begins(t, '(*') or (Begins(t, '{') and not Begins(t, '{$$')) then
+      inComment := (FindIn(t, '*)', 0) < 0) and (FindIn(t, '}', 0) < 0)
+      continue
+    if Begins(t, '@') or Begins(t, '{$$') then continue
+    if inEnum then
+      AddItems(t, lambda(name: String): TSymbol
+        return make(name, owner, ESymbolKind.Member))
+      inEnum := FindIn(t, ')', 0) < 0
+      if not inEnum then owner := ''
+      continue
+    if Begins(low, 'import ') then
+      var a := FindIn(t, Chr(39) + '', 0)
+      var b := FindIn(t, Chr(39) + '', a + 1)
+      if (a >= 0) and (b > a) then source.Uses_.Append(t[a + 1..b])
+      continue
+    if Begins(low, 'uses ') then
+      var k := 5
+      while k < t.Len() do
+        var name := NameAt(t, k)
+        if name != '' then source.Uses_.Append(name)
+        k += Max(name.Len(), 1)
+      continue
+    if express and (low = 'implementation') then return Result
+    if express then
+      if (owner != '') and (indent <= ownerIndent) then owner := ''
+      if indent = 0 then section := ''
+      if Begins(low, 'private ') then continue
+    elif inBody then
+      if indent > 0 then continue
+      inBody := low != 'end;'
+      if (not inBody) or not (NameAt(low, 0) in ['function', 'procedure', 'property', 'operator', 'var', 'const', 'type']) then continue
+
+    var word := NameAt(low, 0)
+    if word in ['func', 'function', 'procedure', 'constructor', 'property'] then
+      if express and not (if(owner = '') indent = 0 else indent = ownerIndent + 2) then continue
+      var at_ := word.Len()
+      while IsAt_(t, at_, 32) do at_ += 1
+      var name := NameAt(t, at_)
+      var of_ := owner
+      at_ += name.Len()
+      if IsAt_(t, at_, 60) then at_ := FindIn(t, '>', at_) + 1
+      if IsAt_(t, at_, 46) then
+        of_  := name
+        name := NameAt(t, at_ + 1)
+        at_  += 1 + name.Len()
+      if word != 'constructor' then
+        var s := make(name, of_, ESymbolKind.Routine)
+        if s != nil then
+          s.Result_ := ResultIn(t, at_)
+          if (word = 'property') and (s.Result_ = '') then source.Symbols.Pop() // what sets it
+      elif of_ != '' then
+        var s := make('Create', of_, ESymbolKind.Routine)
+        s.Result_ := of_
+      doc := ''
+      if not express and (owner = '') then
+        inBody  := True
+        section := ''
+      continue
+    if (not express) and (owner != '') then
+      if Begins(low, 'end') then owner := ''
+      else AddNames(source, t, 0, lambda(name: String): TSymbol
+        return make(name, owner, ESymbolKind.Member))
+      continue
+    if word in ['var', 'const', 'type'] then
+      if indent = 0 then
+        section := word
+      elif not (express and (owner != '') and (indent = ownerIndent + 2)) then
+        continue
+      if low = word then continue
+      t   := Trimmed(t[word.Len()..t.Len()])
+      low := Lowercase(t)
+      if owner != '' then
+        AddNames(source, t, 0, lambda(name: String): TSymbol
+          return make(name, owner, ESymbolKind.Member))
+        doc := ''
+        continue
+    if express and (owner != '') then
+      if indent = ownerIndent + 2 then
+        AddNames(source, t, 0, lambda(name: String): TSymbol
+          return make(name, owner, ESymbolKind.Member))
+      doc := ''
+      continue
+    if (word = 'begin') or ((word != 'type') and (section != 'type') and (indent > 2)) then section := if(word = 'begin') '' else section
+    if section = 'type' then
+      var name := NameAt(t, 0)
+      var is_ := FindIn(t, '=', name.Len())
+      if (name = '') or (is_ < 0) or (express and (indent > 2)) then continue
+      var made := Trimmed(t[is_ + 1..t.Len()])
+      if Begins(Lowercase(made), 'specialize ') then made := made[11..made.Len()]
+      while (made != '') and (Ord(made[made.High()]) = 59) do made := made[0..made.High()]
+      var s := make(name, '', ESymbolKind.Kind)
+      if s = nil then continue
+      s.Result_ := made
+      var madeLow := Lowercase(made)
+      if Begins(madeLow, 'class') or Begins(madeLow, 'record') then
+        owner := name
+        ownerIndent := indent
+      elif Begins(madeLow, 'enum') or Begins(made, '(') then
+        s.Result_ := 'enum'
+        owner := name
+        ownerIndent := indent
+        var open := FindIn(made, '(', 0) + 1
+        t := name
+        AddItems(made[open..made.Len()], lambda(item: String): TSymbol
+          return make(item, name, ESymbolKind.Member))
+        inEnum := FindIn(made, ')', 0) < 0
+        if not inEnum then owner := ''
+      doc := ''
+    elif section in ['var', 'const'] then
+      if express and (indent > 0) and (word != section) and (indent > 2) then continue
+      AddNames(source, t, 0, lambda(name: String): TSymbol
+        return make(name, '', ESymbolKind.Value))
+      doc := ''

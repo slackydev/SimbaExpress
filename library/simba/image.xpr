@@ -1,0 +1,926 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  TImage: pixels in memory, and all that is drawn on them. The canvas of an image is
+  the image itself, so img.DrawBox(b) and img.Canvas.DrawBox(b) are the same.
+*)
+unit SimbaImage
+
+interface
+{$hints off}
+import 'simba/color.xpr' as *
+import 'simba/shapes.xpr' as *
+import 'simba/points.xpr' as *
+import 'simba/matrix.xpr' as *
+{$jit max}
+
+type
+  EImageMirrorStyle    = enum(WIDTH, HEIGHT, LINE)
+  EImageResizeAlgo     = enum(NEAREST_NEIGHBOUR, BILINEAR, LANCZOS, BOX, HAMMING, BICUBIC)
+  EImageRotateAlgo     = enum(NEAREST_NEIGHBOUR, BILINEAR)
+  EImageBlurAlgo       = enum(BOX, GAUSS)
+  EImageThresholdAlgo  = enum(MEAN, WOLF, GAUSSIAN)
+  ECanvasTextAlign     = enum(LEFT, CENTER, RIGHT, TOP, BOTTOM)
+
+  // the engine's own: a pixel is $AARRGGBB, a row follows the other
+  TPicture = record
+    Pixels: array of UInt32
+    Width, Height: Int32
+
+  TCanvasState = record
+    DrawColor: TColor
+    DrawAlpha: UInt8
+    DrawThickness: Single
+    DrawAntialiasing: Bool
+    DrawFeather: Single
+    DrawFilled: Bool
+    FontName: String
+    FontSize: Single
+    FontAntialiasing, FontBold, FontItalic, FontUnderline: Bool
+
+  // the letters in one size: how much of each pixel they cover
+  TLetters = class
+    var Size: Single
+    var Width, Height: Int32
+    var Advance: Double
+    var Cover: TByteArray
+
+@native('!host::LoadPicture')
+func __Load(fileName: String): TPicture
+@native('!host::PictureFromData')
+func __FromData(data: String): TPicture
+@native('!host::ReadZip')
+func ZipRead(zipFile, entry: String): String
+@native('!host::SavePicture')
+func __Save(ref p: TPicture; fileName: String)
+@native('!host::PictureFromString')
+func __FromString(s: String): TPicture
+@native('!host::PictureToString')
+func __ToString(ref p: TPicture): String
+@native('!host::Resize')
+func __Resize(ref p: TPicture; w, h, algo: Int32): TPicture
+@native('!host::Rotate')
+func __Rotate(ref p: TPicture; radians: Double; expand, smooth: Bool): TPicture
+@native('!host::Convolute')
+func __Convolute(ref p: TPicture; kernel: TSingleArray; w, h: Int32): TPicture
+@native('!host::Blur')
+func __Blur(ref p: TPicture; radius: Single; gauss: Bool): TPicture
+@native('!host::Threshold')
+func __Threshold(ref p: TPicture; algo: Int32; invert: Bool; radius: Int32; c: Single): TPicture
+@native('!host::Inflate')
+func __Inflate(s: String): String
+@native('!host::DecodeBase64')
+func __Decode64(s: String): String
+
+func __Letters(size: Single): TLetters
+
+// default, when it has no such entry
+func ZipRead(zipFile, entry, default: String): String
+  try
+    return ZipRead(zipFile, entry)
+  except
+    return default
+
+const __OPAQUE_BLACK: UInt32 := $FF000000
+
+// Colours for the things in a list: next to each other they are far apart
+func GetDistinctColor(index: Int32): TColor
+  var hue := (index * 137.508) % 360.0
+  var light := if(index % 3 = 0) 50 else if(index % 3 = 1) 65 else 38
+  return __FromSpace([Single(hue), Single(90), Single(light)], 2)
+
+// 0..1 as a colour: blue to red, black to blue to white, grey, or a rainbow
+func __MapColor(v: Single; map: Int32): TColor
+  if map = 1 then return __FromSpace([Single(240), Single(100), Single(v * 100)], 2)
+  if map = 2 then return __FromSpace([Single(0), Single(0), Single(v * 100)], 2)
+  if map = 3 then return __FromSpace([Single(v * 100), Single(100), Single(v * 100)], 2)
+  if map = 4 then return __FromSpace([Single((1 - v) * 300), Single(100), Single(50)], 2)
+  return __FromSpace([Single((1 - v) * 240), Single(40 + v * 60), Single(50)], 2)
+
+func __Byte(v: Int32): Int32
+  return if(v < 0) 0 else if(v > 255) 255 else v
+
+func __Over(under, over: UInt32; cover: Int32): UInt32
+  // cover is 0..255. The colours of what shows nothing do not come through
+  if cover >= 255 then return over or $FF000000
+  var a := Int32(under shr 24)
+  if a = 0 then return (over and $FFFFFF) or (UInt32(cover) shl 24)
+  var all := cover * 255 + a * (255 - cover)
+  var o := cover * 255
+  var u := a * (255 - cover)
+  var b := (Int32(over and $FF) * o + Int32(under and $FF) * u) div all
+  var g := (Int32((over shr 8) and $FF) * o + Int32((under shr 8) and $FF) * u) div all
+  var r := (Int32((over shr 16) and $FF) * o + Int32((under shr 16) and $FF) * u) div all
+  return UInt32(b) or (UInt32(g) shl 8) or (UInt32(r) shl 16) or (UInt32((all + 127) div 255) shl 24)
+
+type
+  TImage = class
+    var P: TPicture
+    var Name: String
+    var DrawColor: TColor
+    var DrawAlpha: UInt8
+    var DrawThickness: Single
+    var DrawAntialiasing: Bool
+    var DrawFeather: Single
+    var DrawFilled: Bool
+    var DefaultPixel: TColorBGRA      // what Clear fills with
+    var FontName: String
+    var FontSize: Single
+    var FontAntialiasing, FontBold, FontItalic, FontUnderline: Bool
+    // a shape before it is on the image: how much of each pixel of Area it covers
+    private var Mask: TByteArray
+    private var Area: TBox
+
+    func Defaults()
+      self.DefaultPixel := [0, 0, 0, 255]
+      self.DrawColor := -1
+      self.DrawAlpha := 255
+      self.DrawThickness := 1
+      self.DrawFeather := 1
+      self.FontSize := 20
+      self.FontAntialiasing := True
+
+    constructor Create()
+      self.Defaults()
+
+    constructor Create(width, height: Int32)
+      self.Defaults()
+      self.SetSize(width, height)
+
+    constructor Create(fileName: String)
+      self.Defaults()
+      self.P := __Load(fileName)
+
+    func Free()
+      self.P.Pixels := nil
+      self.P.Width := 0
+      self.P.Height := 0
+
+    property Width(): Int32
+      return self.P.Width
+    property Height(): Int32
+      return self.P.Height
+    property Center(): TPoint
+      return [self.P.Width div 2, self.P.Height div 2]
+    property Canvas(): TImage
+      return self
+    func Bounds(): TBox
+      return [0, 0, self.P.Width - 1, self.P.Height - 1]
+
+    func InImage(x, y: Int32): Bool
+      return (x >= 0) and (y >= 0) and (x < self.P.Width) and (y < self.P.Height)
+
+    func __At(x, y: Int32): Int32
+      if (x < 0) or (y < 0) or (x >= self.P.Width) or (y >= self.P.Height) then
+        raise new Exception('(' + x.ToStr() + ', ' + y.ToStr() + ') is not in the image, which is ' + self.P.Width.ToStr() + 'x' + self.P.Height.ToStr())
+      return y * self.P.Width + x
+
+    property Pixel(x, y: Int32): TColor
+      return __Color(self.P.Pixels[self.__At(x, y)])
+    property Pixel(x, y: Int32; color: TColor)
+      self.P.Pixels[self.__At(x, y)] := __Pixel(color)
+    property Alpha(x, y: Int32): UInt8
+      return UInt8(self.P.Pixels[self.__At(x, y)] shr 24)
+    property Alpha(x, y: Int32; value: UInt8)
+      var i := self.__At(x, y)
+      self.P.Pixels[i] := (self.P.Pixels[i] and $FFFFFF) or (UInt32(value) shl 24)
+
+    func GetPixels(points: TPointArray): TColorArray
+      Result.SetLen(points.Len())
+      for(var i := 0; i < points.Len(); i += 1) do
+        Result[i] := __Color(self.P.Pixels[self.__At(points[i].X, points[i].Y)])
+    func SetPixels(points: TPointArray; color: TColor)
+      for var p in points do
+        if self.InImage(p.X, p.Y) then self.P.Pixels[p.Y * self.P.Width + p.X] := __Pixel(color)
+    func SetPixels(points: TPointArray; colors: TColorArray)
+      if points.Len() != colors.Len() then raise new Exception('SetPixels wants a colour for each point')
+      for(var i := 0; i < points.Len(); i += 1) do
+        if self.InImage(points[i].X, points[i].Y) then self.P.Pixels[points[i].Y * self.P.Width + points[i].X] := __Pixel(colors[i])
+
+    // -- size and content ------------------------------------------------------------
+
+    func SetSize(newWidth, newHeight: Int32)
+      if (newWidth < 0) or (newHeight < 0) then raise new Exception('An image cannot be ' + newWidth.ToStr() + 'x' + newHeight.ToStr())
+      var q := self.Part([0, 0, newWidth - 1, newHeight - 1])
+      self.P := q
+
+    // a box of it. What is outside is black
+    func Part(b: TBox): TPicture
+      Result.Width := b.X2 - b.X1 + 1
+      Result.Height := b.Y2 - b.Y1 + 1
+      if (Result.Width <= 0) or (Result.Height <= 0) then
+        Result.Width := 0
+        Result.Height := 0
+        return Result
+      Result.Pixels.SetLen(Result.Width * Result.Height)
+      var inside := (b.X1 >= 0) and (b.Y1 >= 0) and (b.X2 < self.P.Width) and (b.Y2 < self.P.Height)
+      if not inside then
+        for(var i := 0; i < Result.Pixels.Len(); i += 1) do Result.Pixels[i] := __OPAQUE_BLACK
+      var x1 := Max(b.X1, 0)
+      var x2 := Min(b.X2, self.P.Width - 1)
+      for(var y := Max(b.Y1, 0); y <= Min(b.Y2, self.P.Height - 1); y += 1) do
+        var src := y * self.P.Width
+        var dst := (y - b.Y1) * Result.Width - b.X1
+        for(var x := x1; x <= x2; x += 1) do
+          Result.Pixels[dst + x] := self.P.Pixels[src + x]
+
+    func Copy(): TImage
+      Result := new TImage()
+      Result.P := self.Part(self.Bounds())
+    func Copy(b: TBox): TImage
+      Result := new TImage()
+      b := b.Clip(self.Bounds())
+      Result.P := self.Part(b)
+    func Crop(b: TBox)
+      self.P := self.Part(b.Clip(self.Bounds()))
+    func Pad(amount: Int32)
+      if amount > 0 then self.P := self.Part([-amount, -amount, self.P.Width + amount - 1, self.P.Height + amount - 1])
+    func Offset(x, y: Int32)
+      self.P := self.Part([-x, -y, self.P.Width - x - 1, self.P.Height - y - 1])
+
+    func Fill(color: TColor)
+      var c := __Pixel(color)
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do self.P.Pixels[i] := c
+    func FillWithAlpha(value: UInt8)
+      var a := UInt32(value) shl 24
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do self.P.Pixels[i] := (self.P.Pixels[i] and $FFFFFF) or a
+    func Blank(): UInt32
+      var d := self.DefaultPixel
+      return UInt32(d.B) or (UInt32(d.G) shl 8) or (UInt32(d.R) shl 16) or (UInt32(d.A) shl 24)
+    func Clear()
+      var c := self.Blank()
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do self.P.Pixels[i] := c
+    func Clear(b: TBox)
+      var c := self.Blank()
+      b := b.Clip(self.Bounds())
+      for(var y := b.Y1; y <= b.Y2; y += 1) do
+        for(var x := b.X1; x <= b.X2; x += 1) do
+          self.P.Pixels[y * self.P.Width + x] := c
+    func ClearInverted(b: TBox)
+      var c := self.Blank()
+      for(var y := 0; y < self.P.Height; y += 1) do
+        for(var x := 0; x < self.P.Width; x += 1) do
+          if (x < b.X1) or (y < b.Y1) or (x > b.X2) or (y > b.Y2) then self.P.Pixels[y * self.P.Width + x] := c
+
+    func ToColors(): TColorArray
+      Result.SetLen(self.P.Pixels.Len())
+      for(var i := 0; i < Result.Len(); i += 1) do Result[i] := __Color(self.P.Pixels[i])
+    func ToColors(b: TBox): TColorArray
+      return self.Copy(b).ToColors()
+
+    func ToChannels(ref b, g, r, a: TByteArray)
+      var n := self.P.Pixels.Len()
+      b.SetLen(n)
+      g.SetLen(n)
+      r.SetLen(n)
+      a.SetLen(n)
+      for(var i := 0; i < n; i += 1) do
+        var c := self.P.Pixels[i]
+        b[i] := UInt8(c and $FF)
+        g[i] := UInt8((c shr 8) and $FF)
+        r[i] := UInt8((c shr 16) and $FF)
+        a[i] := UInt8(c shr 24)
+    func ToChannels(ref b, g, r: TByteArray)
+      var a: TByteArray
+      self.ToChannels(b, g, r, a)
+    func FromChannels(b, g, r, a: TByteArray; w, h: Int32)
+      if (b.Len() != w * h) or (g.Len() != w * h) or (r.Len() != w * h) or (a.Len() != w * h) then
+        raise new Exception('FromChannels wants channels of width * height')
+      self.SetSize(w, h)
+      for(var i := 0; i < w * h; i += 1) do
+        self.P.Pixels[i] := UInt32(b[i]) or (UInt32(g[i]) shl 8) or (UInt32(r[i]) shl 16) or (UInt32(a[i]) shl 24)
+    func FromChannels(b, g, r: TByteArray; w, h: Int32)
+      var a: TByteArray
+      a.SetLen(b.Len())
+      for(var i := 0; i < a.Len(); i += 1) do a[i] := 255
+      self.FromChannels(b, g, r, a, w, h)
+
+    func ToMatrix(b: TBox): TIntegerMatrix
+      b := b.Clip(self.Bounds())
+      Result.SetLen(b.Y2 - b.Y1 + 1)
+      for(var y := b.Y1; y <= b.Y2; y += 1) do
+        var row: TIntegerArray
+        row.SetLen(b.X2 - b.X1 + 1)
+        for(var x := b.X1; x <= b.X2; x += 1) do row[x - b.X1] := __Color(self.P.Pixels[y * self.P.Width + x])
+        Result[y - b.Y1] := row
+    func ToMatrix(): TIntegerMatrix
+      return self.ToMatrix(self.Bounds())
+    func ToGreyMatrix(): TByteMatrix
+      Result.SetLen(self.P.Height)
+      for(var y := 0; y < self.P.Height; y += 1) do
+        var row: TByteArray
+        row.SetLen(self.P.Width)
+        for(var x := 0; x < self.P.Width; x += 1) do row[x] := self.Grey(y * self.P.Width + x)
+        Result[y] := row
+    func FromMatrix(matrix: TIntegerMatrix)
+      self.P := [nil, 0, 0]
+      if matrix.Len() = 0 then return
+      self.SetSize(matrix[0].Len(), matrix.Len())
+      for(var y := 0; y < self.P.Height; y += 1) do
+        for(var x := 0; x < self.P.Width; x += 1) do self.P.Pixels[y * self.P.Width + x] := __Pixel(matrix[y][x])
+    func FromMatrix(matrix: TSingleMatrix; colorMapType: Int32 = 0)
+      self.P := [nil, 0, 0]
+      if matrix.Len() = 0 then return
+      self.SetSize(matrix[0].Len(), matrix.Len())
+      var lo := matrix.Min()
+      var span := matrix.Max() - lo
+      if span = 0 then span := 1
+      var colors: array of UInt32
+      colors.SetLen(256)
+      for(var i := 0; i < 256; i += 1) do colors[i] := __Pixel(__MapColor(Single(i / 255.0), colorMapType))
+      for(var y := 0; y < self.P.Height; y += 1) do
+        for(var x := 0; x < self.P.Width; x += 1) do
+          self.P.Pixels[y * self.P.Width + x] := colors[EnsureRange(Int32(Round((matrix[y][x] - lo) / span * 255)), 0, 255)]
+
+    func Load(fileName: String)
+      self.P := __Load(fileName)
+    func Load(fileName: String; b: TBox)
+      self.P := __Load(fileName)
+      self.Crop(b)
+    func Save(fileName: String; overwriteIfExists: Bool = False): Bool
+      if (not overwriteIfExists) and FileExists(fileName) then return False
+      __Save(self.P, fileName)
+      return True
+    func FromString(s: String)
+      self.P := __FromString(s)
+    // the data of a file: .png, .bmp or .jpg
+    func FromFileData(data: String)
+      self.P := __FromData(data)
+    func FromZip(zipFile, zipEntry: String)
+      self.FromFileData(ZipRead(zipFile, zipEntry))
+    // what CreateFromString reads, here and in Simba
+    func SaveToString(): String
+      return __ToString(self.P)
+
+    // -- filters: each gives a new image ---------------------------------------------
+
+    func __Of(p: TPicture): TImage
+      Result := new TImage()
+      Result.P := p
+
+    func Grey(i: Int32): UInt8
+      var c := self.P.Pixels[i]
+      return UInt8(Round(((c shr 16) and $FF) * 0.299 + ((c shr 8) and $FF) * 0.587 + (c and $FF) * 0.114))
+
+    func Resize(algo: EImageResizeAlgo; newWidth, newHeight: Int32): TImage
+      return self.__Of(__Resize(self.P, newWidth, newHeight, Int32(algo)))
+    func Resize(algo: EImageResizeAlgo; scale: Single): TImage
+      return self.Resize(algo, Int32(Trunc(self.P.Width * scale)), Int32(Trunc(self.P.Height * scale)))
+    func Resize(scale: Single): TImage
+      return self.Resize(EImageResizeAlgo.BILINEAR, scale)
+    func Rotate(algo: EImageRotateAlgo; radians: Single; expand: Bool): TImage
+      return self.__Of(__Rotate(self.P, Double(radians), expand, algo = EImageRotateAlgo.BILINEAR))
+    func Blur(algo: EImageBlurAlgo; radius: Single): TImage
+      return self.__Of(__Blur(self.P, radius, algo = EImageBlurAlgo.GAUSS))
+    func Threshold(algo: EImageThresholdAlgo; invert: Bool; radius: Int32; c: Single): TImage
+      return self.__Of(__Threshold(self.P, Int32(algo), invert, radius, c))
+    func Threshold(algo: EImageThresholdAlgo; invert: Bool = False; radius: Int32 = 10): TImage
+      return self.Threshold(algo, invert, radius, if(algo = EImageThresholdAlgo.WOLF) Single(0.25) else Single(10))
+    func Convolute(matrix: TDoubleMatrix): TImage
+      var kernel: TSingleArray
+      for var row in matrix do
+        for var v in row do kernel += Single(v)
+      if matrix.Len() = 0 then raise new Exception('Convolute wants a matrix that is not empty')
+      return self.__Of(__Convolute(self.P, kernel, matrix[0].Len(), matrix.Len()))
+
+    func Mirror(style: EImageMirrorStyle): TImage
+      var w := self.P.Width
+      var h := self.P.Height
+      Result := if(style = EImageMirrorStyle.LINE) new TImage(h, w) else new TImage(w, h)
+      for(var y := 0; y < h; y += 1) do
+        for(var x := 0; x < w; x += 1) do
+          var c := self.P.Pixels[y * w + x]
+          if style = EImageMirrorStyle.WIDTH then
+            Result.P.Pixels[y * w + w - 1 - x] := c
+          elif style = EImageMirrorStyle.HEIGHT then
+            Result.P.Pixels[(h - 1 - y) * w + x] := c
+          else
+            Result.P.Pixels[x * h + y] := c
+
+    func GreyScale(): TImage
+      Result := new TImage(self.P.Width, self.P.Height)
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do
+        Result.P.Pixels[i] := $FF000000 or (UInt32(self.Grey(i)) * $010101)
+    func Brightness(value: Int32): TImage
+      Result := new TImage(self.P.Width, self.P.Height)
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do
+        var c := self.P.Pixels[i]
+        Result.P.Pixels[i] := (UInt32($FF000000) or
+          UInt32(__Byte(Int32(c and $FF) + value)) or
+          (UInt32(__Byte(Int32((c shr 8) and $FF) + value)) shl 8) or
+          (UInt32(__Byte(Int32((c shr 16) and $FF) + value)) shl 16))
+    func Invert(): TImage
+      Result := new TImage(self.P.Width, self.P.Height)
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do
+        Result.P.Pixels[i] := (self.P.Pixels[i] xor $FFFFFF) or $FF000000
+
+    func Sobel(): TImage
+      var w := self.P.Width
+      var h := self.P.Height
+      Result := new TImage(w, h)
+      var grey: TIntegerArray
+      grey.SetLen(w * h)
+      for(var i := 0; i < w * h; i += 1) do grey[i] := self.Grey(i)
+      for(var y := 0; y < h; y += 1) do
+        var up := (if(y > 0) y - 1 else y) * w
+        var mid := y * w
+        var down := (if(y < h - 1) y + 1 else y) * w
+        for(var x := 0; x < w; x += 1) do
+          var l := if(x > 0) x - 1 else x
+          var r := if(x < w - 1) x + 1 else x
+          var gx := grey[up + r] - grey[up + l] + 2 * (grey[mid + r] - grey[mid + l]) + grey[down + r] - grey[down + l]
+          var gy := grey[down + l] - grey[up + l] + 2 * (grey[down + x] - grey[up + x]) + grey[down + r] - grey[up + r]
+          var v := EnsureRange(Int32(Round(Hypot(gx, gy))), 0, 255)
+          Result.P.Pixels[mid + x] := $FF000000 or (UInt32(v) * $010101)
+
+    // the points become the average of what is around them. Neither they nor the
+    // ignored ones are part of that
+    func BlendFromSurrounding(points: TPointArray; radius: Int32; ignorePoints: TPointArray): TImage
+      Result := self.Copy()
+      Result.FillWithAlpha(255)
+      var skip: TBooleanArray
+      skip.SetLen(self.P.Pixels.Len())
+      for var p in points do
+        if self.InImage(p.X, p.Y) then skip[p.Y * self.P.Width + p.X] := True
+      for var p in ignorePoints do
+        if self.InImage(p.X, p.Y) then skip[p.Y * self.P.Width + p.X] := True
+      for var p in points do
+        if not self.InImage(p.X, p.Y) then continue
+        var r, g, b, n: Int64
+        for(var y := Max(p.Y - radius, 0); y <= Min(p.Y + radius, self.P.Height - 1); y += 1) do
+          for(var x := Max(p.X - radius, 0); x <= Min(p.X + radius, self.P.Width - 1); x += 1) do
+            var i := y * self.P.Width + x
+            if skip[i] then continue
+            var c := self.P.Pixels[i]
+            b += c and $FF
+            g += (c shr 8) and $FF
+            r += (c shr 16) and $FF
+            n += 1
+        if n > 0 then
+          Result.P.Pixels[p.Y * self.P.Width + p.X] := $FF000000 or UInt32(b div n) or (UInt32(g div n) shl 8) or (UInt32(r div n) shl 16)
+    func BlendFromSurrounding(points: TPointArray; radius: Int32): TImage
+      var none: TPointArray
+      return self.BlendFromSurrounding(points, radius, none)
+
+    func ReplaceColor(oldColor, newColor: TColor; tolerance: Single = 0)
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do
+        if __Near(self.P.Pixels[i], __Pixel(oldColor), tolerance) then
+          self.P.Pixels[i] := (self.P.Pixels[i] and $FF000000) or (__Pixel(newColor) and $FFFFFF)
+    func ReplaceColorBinary(invert: Bool; colors: TColorArray; tolerance: Single = 0)
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do
+        var hit := invert
+        for var c in colors do
+          if __Near(self.P.Pixels[i], __Pixel(c), tolerance) then
+            hit := not invert
+            break
+        self.P.Pixels[i] := if(hit) UInt32($FFFFFFFF) else __OPAQUE_BLACK
+    func ReplaceColorBinary(invert: Bool; color: TColor; tolerance: Single = 0)
+      var one: TColorArray := [color]
+      self.ReplaceColorBinary(invert, one, tolerance)
+
+    func Equals(other: TImage): Bool
+      if (other.P.Width != self.P.Width) or (other.P.Height != self.P.Height) then return False
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do
+        if ((self.P.Pixels[i] xor other.P.Pixels[i]) and $FFFFFF) != 0 then return False
+      return True
+
+    // 1 is the same, -1 the opposite: the CCOEFF_NORMED of a template match
+    func Compare(other: TImage): Single
+      if (other.P.Width != self.P.Width) or (other.P.Height != self.P.Height) then raise new Exception('Compare wants images of the same size')
+      var n := self.P.Pixels.Len()
+      if n = 0 then return 0
+      var cross, mine, its: Double
+      for(var shift := 0; shift <= 16; shift += 8) do
+        var a, b: Double
+        for(var i := 0; i < n; i += 1) do
+          a += (self.P.Pixels[i] shr shift) and $FF
+          b += (other.P.Pixels[i] shr shift) and $FF
+        a /= n
+        b /= n
+        for(var i := 0; i < n; i += 1) do
+          var x := ((self.P.Pixels[i] shr shift) and $FF) - a
+          var y := ((other.P.Pixels[i] shr shift) and $FF) - b
+          cross += x * y
+          mine += x * x
+          its += y * y
+      if (mine = 0) or (its = 0) then return 0
+      return Single(cross / Sqrt(mine * its))
+
+    func PixelDifference(other: TImage; tolerance: Single = 0): TPointArray
+      if (other.P.Width != self.P.Width) or (other.P.Height != self.P.Height) then raise new Exception('PixelDifference wants images of the same size')
+      for(var i := 0; i < self.P.Pixels.Len(); i += 1) do
+        if not __Near(self.P.Pixels[i], other.P.Pixels[i], tolerance) then
+          Result += Point(i % self.P.Width, i div self.P.Width)
+
+    // -- drawing ---------------------------------------------------------------------
+
+    property State(): TCanvasState
+      return [self.DrawColor, self.DrawAlpha, self.DrawThickness, self.DrawAntialiasing, self.DrawFeather, self.DrawFilled,
+              self.FontName, self.FontSize, self.FontAntialiasing, self.FontBold, self.FontItalic, self.FontUnderline]
+    property State(s: TCanvasState)
+      self.DrawColor := s.DrawColor
+      self.DrawAlpha := s.DrawAlpha
+      self.DrawThickness := s.DrawThickness
+      self.DrawAntialiasing := s.DrawAntialiasing
+      self.DrawFeather := s.DrawFeather
+      self.DrawFilled := s.DrawFilled
+      self.FontName := s.FontName
+      self.FontSize := s.FontSize
+      self.FontAntialiasing := s.FontAntialiasing
+      self.FontBold := s.FontBold
+      self.FontItalic := s.FontItalic
+      self.FontUnderline := s.FontUnderline
+
+    func Ink(): UInt32
+      return __Pixel(if(self.DrawColor = -1) GetDistinctColor(0) else self.DrawColor)
+
+    func Dot(x, y: Int32; ink: UInt32; cover: Int32)
+      if (x < 0) or (y < 0) or (x >= self.P.Width) or (y >= self.P.Height) or (cover <= 0) then return
+      var i := y * self.P.Width + x
+      self.P.Pixels[i] := __Over(self.P.Pixels[i], ink, cover)
+
+    // False: nothing of it is on the image
+    func Begin_(x1, y1, x2, y2: Double): Bool
+      self.Area := [Max(Int32(system::Floor(x1)), 0), Max(Int32(system::Floor(y1)), 0),
+                    Min(Int32(system::Ceil(x2)), self.P.Width - 1), Min(Int32(system::Ceil(y2)), self.P.Height - 1)]
+      if (self.Area.X1 > self.Area.X2) or (self.Area.Y1 > self.Area.Y2) then return False
+      self.Mask := nil
+      self.Mask.SetLen((self.Area.X2 - self.Area.X1 + 1) * (self.Area.Y2 - self.Area.Y1 + 1))
+      return True
+
+    func End_(inverted: Bool)
+      var ink := self.Ink()
+      var w := self.Area.X2 - self.Area.X1 + 1
+      if not inverted then
+        for(var y := self.Area.Y1; y <= self.Area.Y2; y += 1) do
+          for(var x := self.Area.X1; x <= self.Area.X2; x += 1) do
+            var c := Int32(self.Mask[(y - self.Area.Y1) * w + x - self.Area.X1])
+            if c != 0 then self.Dot(x, y, ink, c * self.DrawAlpha div 255)
+        return
+      for(var y := 0; y < self.P.Height; y += 1) do
+        for(var x := 0; x < self.P.Width; x += 1) do
+          var c := 0
+          if (x >= self.Area.X1) and (x <= self.Area.X2) and (y >= self.Area.Y1) and (y <= self.Area.Y2) then
+            c := Int32(self.Mask[(y - self.Area.Y1) * w + x - self.Area.X1])
+          if c < 255 then self.Dot(x, y, ink, (255 - c) * self.DrawAlpha div 255)
+
+    func Put(x, y: Int32; d, half: Double)
+      // d: how far the middle of the pixel is from the middle of the line
+      var c := 0
+      if self.DrawAntialiasing then
+        c := EnsureRange(Int32(Round((half - d) / Max(Double(self.DrawFeather), 0.01) * 255 + 127.5)), 0, 255)
+      elif d <= half then
+        c := 255
+      var i := (y - self.Area.Y1) * (self.Area.X2 - self.Area.X1 + 1) + x - self.Area.X1
+      if c > self.Mask[i] then self.Mask[i] := UInt8(c)
+
+    func Stroke(a, b: TPoint)
+      if (self.DrawThickness <= 1) and not self.DrawAntialiasing then
+        // Bresenham's line
+        var dx := Abs(b.X - a.X)
+        var dy := -Abs(b.Y - a.Y)
+        var sx := if(a.X < b.X) 1 else -1
+        var sy := if(a.Y < b.Y) 1 else -1
+        var err := dx + dy
+        var w := self.Area.X2 - self.Area.X1 + 1
+        while True do
+          if (a.X >= self.Area.X1) and (a.X <= self.Area.X2) and (a.Y >= self.Area.Y1) and (a.Y <= self.Area.Y2) then
+            self.Mask[(a.Y - self.Area.Y1) * w + a.X - self.Area.X1] := 255
+          if (a.X = b.X) and (a.Y = b.Y) then break
+          var e := err * 2
+          if e >= dy then
+            err += dy
+            a.X += sx
+          if e <= dx then
+            err += dx
+            a.Y += sy
+        return
+      var half := self.DrawThickness / 2.0
+      var reach := half + self.DrawFeather + 1
+      var dx := Double(b.X - a.X)
+      var dy := Double(b.Y - a.Y)
+      var len := dx * dx + dy * dy
+      for(var y := Max(Int32(system::Floor(Min(a.Y, b.Y) - reach)), self.Area.Y1); y <= Min(Int32(system::Ceil(Max(a.Y, b.Y) + reach)), self.Area.Y2); y += 1) do
+        var x1 := Min(a.X, b.X) - reach
+        var x2 := Max(a.X, b.X) + reach
+        if Abs(dy) > 1 then
+          // only the part of the row that is near the line
+          var mid := a.X + (y - a.Y) * dx / dy
+          var wide := reach * Sqrt(len) / Abs(dy)
+          x1 := Max(x1, mid - wide)
+          x2 := Min(x2, mid + wide)
+        for(var x := Max(Int32(system::Floor(x1)), self.Area.X1); x <= Min(Int32(system::Ceil(x2)), self.Area.X2); x += 1) do
+          var t := if(len = 0) 0.0 else Max(0.0, Min(1.0, ((x - a.X) * dx + (y - a.Y) * dy) / len))
+          self.Put(x, y, Hypot(x - a.X - dx * t, y - a.Y - dy * t), half)
+
+    func Room(): Double
+      return self.DrawThickness / 2.0 + self.DrawFeather + 1
+
+    func Edges(points: TPointArray)
+      for(var i := 0; i < points.Len(); i += 1) do
+        self.Stroke(points[i], points[(i + 1) % points.Len()])
+
+    // the inside of a polygon, with its edge; even-odd
+    func Inside(points: TPointArray)
+      var w := self.Area.X2 - self.Area.X1 + 1
+      var cuts: TDoubleArray
+      for(var y := self.Area.Y1; y <= self.Area.Y2; y += 1) do
+        cuts.SetLen(0)
+        for(var i := 0; i < points.Len(); i += 1) do
+          var a := points[i]
+          var b := points[(i + 1) % points.Len()]
+          if (a.Y <= y) = (b.Y <= y) then continue
+          cuts += a.X + (y - a.Y) * Double(b.X - a.X) / (b.Y - a.Y)
+        for(var i := 1; i < cuts.Len(); i += 1) do
+          var c := cuts[i]
+          var k := i - 1
+          while (k >= 0) and (cuts[k] > c) do
+            cuts[k + 1] := cuts[k]
+            k -= 1
+          cuts[k + 1] := c
+        for(var i := 0; i + 1 < cuts.Len(); i += 2) do
+          for(var x := Max(Int32(system::Ceil(cuts[i])), self.Area.X1); x <= Min(Int32(system::Floor(cuts[i + 1])), self.Area.X2); x += 1) do
+            self.Mask[(y - self.Area.Y1) * w + x - self.Area.X1] := 255
+
+    func DrawLine(start, stop: TPoint)
+      var r := self.Room()
+      if not self.Begin_(Min(start.X, stop.X) - r, Min(start.Y, stop.Y) - r, Max(start.X, stop.X) + r, Max(start.Y, stop.Y) + r) then return
+      self.Stroke(start, stop)
+      self.End_(False)
+
+    func __Polygon(points: TPointArray; filled, inverted: Bool)
+      if points.Len() = 0 then return
+      var b := TPointArray(points).Bounds()
+      var r := self.Room()
+      if not self.Begin_(b.X1 - r, b.Y1 - r, b.X2 + r, b.Y2 + r) then
+        if inverted then self.DrawBoxFilled(self.Bounds())
+        return
+      if filled then self.Inside(points)
+      self.Edges(points)
+      self.End_(inverted)
+
+    func DrawPolygon(points: TPolygon)
+      self.__Polygon(points, self.DrawFilled, False)
+    func DrawPolygonInverted(points: TPolygon)
+      self.__Polygon(points, True, True)
+    func DrawPolygonFilled(points: TPolygon)
+      self.__Polygon(points, True, False)
+    func DrawQuad(quad: TQuad)
+      self.__Polygon([quad.Top, quad.Right, quad.Bottom, quad.Left], self.DrawFilled, False)
+    func DrawQuadFilled(quad: TQuad)
+      self.__Polygon([quad.Top, quad.Right, quad.Bottom, quad.Left], True, False)
+    func DrawQuadInverted(quad: TQuad)
+      self.__Polygon([quad.Top, quad.Right, quad.Bottom, quad.Left], True, True)
+
+    func DrawBoxFilled(b: TBox)
+      var ink := self.Ink()
+      b := b.Clip(self.Bounds())
+      for(var y := b.Y1; y <= b.Y2; y += 1) do
+        for(var x := b.X1; x <= b.X2; x += 1) do self.Dot(x, y, ink, self.DrawAlpha)
+    func DrawBox(b: TBox)
+      if self.DrawFilled then
+        self.DrawBoxFilled(b)
+      elif self.DrawThickness > 1 then
+        self.__Polygon([Point(b.X1, b.Y1), Point(b.X2, b.Y1), Point(b.X2, b.Y2), Point(b.X1, b.Y2)], False, False)
+      else
+        self.DrawBoxFilled([b.X1, b.Y1, b.X2, b.Y1])
+        if b.Y2 > b.Y1 then self.DrawBoxFilled([b.X1, b.Y2, b.X2, b.Y2])
+        self.DrawBoxFilled([b.X1, b.Y1 + 1, b.X1, b.Y2 - 1])
+        if b.X2 > b.X1 then self.DrawBoxFilled([b.X2, b.Y1 + 1, b.X2, b.Y2 - 1])
+    func DrawBoxInverted(b: TBox)
+      var ink := self.Ink()
+      for(var y := 0; y < self.P.Height; y += 1) do
+        for(var x := 0; x < self.P.Width; x += 1) do
+          if (x < b.X1) or (y < b.Y1) or (x > b.X2) or (y > b.Y2) then self.Dot(x, y, ink, self.DrawAlpha)
+
+    func __Ellipse(center: TPoint; xRadius, yRadius: Int32; filled, inverted: Bool)
+      var r := self.Room()
+      if not self.Begin_(center.X - xRadius - r, center.Y - yRadius - r, center.X + xRadius + r, center.Y + yRadius + r) then
+        if inverted then self.DrawBoxFilled(self.Bounds())
+        return
+      if (self.DrawThickness <= 1) and not self.DrawAntialiasing then
+        // the same pixels as TPointArray.CreateFromEllipse
+        var rows := __EllipseRows(xRadius, yRadius)
+        for(var y := self.Area.Y1; y <= self.Area.Y2; y += 1) do
+          var dy := Abs(y - center.Y)
+          if dy > yRadius then continue
+          var next := if(dy < yRadius) rows[dy + 1] else -1
+          for(var x := self.Area.X1; x <= self.Area.X2; x += 1) do
+            var dx := Abs(x - center.X)
+            if (dx <= rows[dy]) and (filled or (dx = rows[dy]) or (dx > next)) then self.Put(x, y, 0, 1)
+        self.End_(inverted)
+        return
+      var half := self.DrawThickness / 2.0
+      var rx := Max(Double(xRadius), 0.5)
+      var ry := Max(Double(yRadius), 0.5)
+      for(var y := self.Area.Y1; y <= self.Area.Y2; y += 1) do
+        for(var x := self.Area.X1; x <= self.Area.X2; x += 1) do
+          var dx := Double(x - center.X)
+          var dy := Double(y - center.Y)
+          var d: Double
+          if xRadius = yRadius then
+            d := Sqrt(dx * dx + dy * dy) - rx
+          else
+            // near enough to an ellipse: its value over how fast it grows
+            var v := Sqrt(Sqr(dx / rx) + Sqr(dy / ry))
+            var grows := Sqrt(Sqr(dx / (rx * rx)) + Sqr(dy / (ry * ry)))
+            d := if(grows < 1e-9) -Min(rx, ry) else v * (v - 1) / grows
+          if filled and (d < 0) then d := 0
+          self.Put(x, y, Abs(d), half)
+      self.End_(inverted)
+
+    func DrawEllipse(center: TPoint; xRadius, yRadius: Int32)
+      self.__Ellipse(center, xRadius, yRadius, self.DrawFilled, False)
+    func DrawEllipseInverted(center: TPoint; xRadius, yRadius: Int32)
+      self.__Ellipse(center, xRadius, yRadius, True, True)
+    func DrawCircle(center: TPoint; radius: Int32)
+      self.__Ellipse(center, radius, radius, self.DrawFilled, False)
+    func DrawCircle(circle: TCircle)
+      self.DrawCircle(Point(circle.X, circle.Y), circle.Radius)
+    func DrawCircleFilled(center: TPoint; radius: Int32)
+      self.__Ellipse(center, radius, radius, True, False)
+    func DrawCircleInverted(center: TPoint; radius: Int32)
+      self.__Ellipse(center, radius, radius, True, True)
+    func DrawCircleInverted(circle: TCircle)
+      self.DrawCircleInverted(Point(circle.X, circle.Y), circle.Radius)
+
+    func DrawCrosshairs(center: TPoint; size: Int32)
+      self.DrawLine(Point(center.X - size, center.Y), Point(center.X + size, center.Y))
+      self.DrawLine(Point(center.X, center.Y - size), Point(center.X, center.Y + size))
+    func DrawCross(center: TPoint; radius: Int32)
+      radius := Int32(Round(radius * 0.70710678))
+      self.DrawLine(Point(center.X - radius, center.Y - radius), Point(center.X + radius, center.Y + radius))
+      self.DrawLine(Point(center.X - radius, center.Y + radius), Point(center.X + radius, center.Y - radius))
+
+    func DrawTPA(tpa: TPointArray)
+      var ink := self.Ink()
+      for var p in tpa do self.Dot(p.X, p.Y, ink, self.DrawAlpha)
+    func DrawATPA(atpa: T2DPointArray)
+      var color := self.DrawColor
+      for(var i := 0; i < atpa.Len(); i += 1) do
+        if color = -1 then self.DrawColor := GetDistinctColor(i)
+        self.DrawTPA(atpa[i])
+      self.DrawColor := color
+    func DrawBoxArray(boxes: TBoxArray)
+      var color := self.DrawColor
+      for(var i := 0; i < boxes.Len(); i += 1) do
+        if color = -1 then self.DrawColor := GetDistinctColor(i)
+        self.DrawBox(boxes[i])
+      self.DrawColor := color
+    func DrawQuadArray(quads: TQuadArray)
+      var color := self.DrawColor
+      for(var i := 0; i < quads.Len(); i += 1) do
+        if color = -1 then self.DrawColor := GetDistinctColor(i)
+        self.DrawQuad(quads[i])
+      self.DrawColor := color
+    func DrawPolygonArray(polygons: TPolygonArray)
+      var color := self.DrawColor
+      for(var i := 0; i < polygons.Len(); i += 1) do
+        if color = -1 then self.DrawColor := GetDistinctColor(i)
+        self.DrawPolygon(polygons[i])
+      self.DrawColor := color
+    func DrawCircleArray(centers: TPointArray; radius: Int32)
+      var color := self.DrawColor
+      for(var i := 0; i < centers.Len(); i += 1) do
+        if color = -1 then self.DrawColor := GetDistinctColor(i)
+        self.DrawCircle(centers[i], radius)
+      self.DrawColor := color
+    func DrawCrossArray(points: TPointArray; radius: Int32)
+      var color := self.DrawColor
+      for(var i := 0; i < points.Len(); i += 1) do
+        if color = -1 then self.DrawColor := GetDistinctColor(i)
+        self.DrawCross(points[i], radius)
+      self.DrawColor := color
+
+    // 0..1 in it, what is not is white
+    func DrawHeatmap(mat: TSingleMatrix)
+      for(var y := 0; y < Min(mat.Len(), self.P.Height); y += 1) do
+        for(var x := 0; x < Min(mat[y].Len(), self.P.Width); x += 1) do
+          var v := mat[y][x]
+          self.Dot(x, y, if((v >= 0) and (v <= 1)) __Pixel(__MapColor(v, 0)) else UInt32($FFFFFFFF), self.DrawAlpha)
+
+    func DrawImage(image: TImage; position: TPoint)
+      for(var y := 0; y < image.P.Height; y += 1) do
+        for(var x := 0; x < image.P.Width; x += 1) do
+          var c := image.P.Pixels[y * image.P.Width + x]
+          self.Dot(position.X + x, position.Y + y, c, Int32(c shr 24) * self.DrawAlpha div 255)
+
+    // -- text ------------------------------------------------------------------------
+
+    func TextSize(text: String): TPoint
+      var l := __Letters(self.FontSize)
+      var most := 0
+      var n := 0
+      var lines := 1
+      for(var i := 0; i < system::Len(text); i += 1) do
+        if text[i] = #10 then
+          lines += 1
+          n := 0
+        elif (text[i] != #13) and ((Ord(text[i]) and $C0) != $80) then
+          n += 1
+          if n > most then most := n
+      return [Int32(Round(most * l.Advance)), if(system::Len(text) = 0) 0 else l.Height * lines]
+    func TextWidth(text: String): Int32
+      return self.TextSize(text).X
+    func TextHeight(text: String): Int32
+      return self.TextSize(text).Y
+
+    func DrawText(text: String; position: TPoint)
+      var l := __Letters(self.FontSize)
+      var ink := self.Ink()
+      var left := Double(position.X)
+      for(var i := 0; i < system::Len(text); i += 1) do
+        var c := Ord(text[i])
+        if c = 10 then
+          left := position.X
+          position.Y += l.Height
+          continue
+        if (c = 13) or ((c and $C0) = $80) then continue
+        if (c < 32) or (c > 126) then c := 63 // '?'
+        var start := (c - 32) * l.Width * l.Height
+        var x0 := Int32(Round(left))
+        for(var y := 0; y < l.Height; y += 1) do
+          var lean := if(self.FontItalic) (l.Height * 3 div 4 - y) div 5 else 0
+          for(var x := 0; x < l.Width; x += 1) do
+            var v := Int32(l.Cover[start + y * l.Width + x])
+            if self.FontBold and (x > 0) then v := Max(v, Int32(l.Cover[start + y * l.Width + x - 1]))
+            if not self.FontAntialiasing then v := if(v >= 110) 255 else 0
+            if v > 0 then self.Dot(x0 + x + lean, position.Y + y, ink, v * self.DrawAlpha div 255)
+        if self.FontUnderline then
+          for(var x := 0; x < Int32(system::Ceil(l.Advance)); x += 1) do self.Dot(x0 + x, position.Y + l.Height * 5 div 6, ink, self.DrawAlpha)
+        left += l.Advance
+
+    // CENTER is of both ways, unless another is there for one of them
+    func DrawText(text: String; b: TBox; alignments: array of ECanvasTextAlign)
+      var size := self.TextSize(text)
+      var p := Point(b.X1, b.Y1)
+      if alignments.Contains(ECanvasTextAlign.RIGHT) then
+        p.X := b.X2 + 1 - size.X
+      elif alignments.Contains(ECanvasTextAlign.CENTER) and not alignments.Contains(ECanvasTextAlign.LEFT) then
+        p.X := b.X1 + (b.X2 - b.X1 + 1 - size.X) div 2
+      if alignments.Contains(ECanvasTextAlign.BOTTOM) then
+        p.Y := b.Y2 + 1 - size.Y
+      elif alignments.Contains(ECanvasTextAlign.CENTER) and not alignments.Contains(ECanvasTextAlign.TOP) then
+        p.Y := b.Y1 + (b.Y2 - b.Y1 + 1 - size.Y) div 2
+      self.DrawText(text, p)
+    func DrawTextLines(text: TStringArray; position: TPoint)
+      for var s in text do
+        self.DrawText(s, position)
+        position.Y += __Letters(self.FontSize).Height
+
+    func ToStr(): String
+      return 'TImage(' + self.P.Width.ToStr() + 'x' + self.P.Height.ToStr() + ')'
+
+  TCanvas = TImage
+  TImageArray = array of TImage
+
+@static
+func TImage.CreateFromString(s: String): TImage
+  Result := new TImage()
+  Result.FromString(s)
+
+func __Near(a, b: UInt32; tolerance: Single): Bool
+  if tolerance <= 0 then return ((a xor b) and $FFFFFF) = 0
+  var dr := Double((a shr 16) and $FF) - Double((b shr 16) and $FF)
+  var dg := Double((a shr 8) and $FF) - Double((b shr 8) and $FF)
+  var db := Double(a and $FF) - Double(b and $FF)
+  return Sqrt(dr * dr + dg * dg + db * db) / 441.6729559300637 * 100 <= tolerance
+
+implementation
+
+import 'simba/font.xpr' as *
+
+var Loaded: array of TLetters
+var FontBits: String
+
+// shrinks or grows the letters of font.xpr: each pixel is the mean of what is under it
+func __Letters(size: Single): TLetters
+  if size <= 0 then size := 20
+  for var l in Loaded do
+    if l.Size = size then return l
+  if FontBits = '' then FontBits := __Inflate(__Decode64(__FONT))
+  Result := new TLetters()
+  Result.Size := size
+  // the size of a font is that of its em, which is 32 there
+  var step := 32.0 / size
+  Result.Advance := 19.265625 / step
+  Result.Width := Int32(system::Ceil(__FONT_WIDTH / step)) + 1
+  Result.Height := Int32(system::Ceil(__FONT_HEIGHT / step))
+  Result.Cover.SetLen(95 * Result.Width * Result.Height)
+  for(var c := 0; c < 95; c += 1) do
+    for(var y := 0; y < Result.Height; y += 1) do
+      for(var x := 0; x < Result.Width; x += 1) do
+        var sum, all: Double
+        var y1 := y * step
+        var x1 := x * step
+        for(var v := Int32(Trunc(y1)); (v < __FONT_HEIGHT) and (v < y1 + step); v += 1) do
+          var tall := Min(v + 1.0, y1 + step) - Max(Double(v), y1)
+          for(var u := Int32(Trunc(x1)); (u < x1 + step); u += 1) do
+            var part := (Min(u + 1.0, x1 + step) - Max(Double(u), x1)) * tall
+            all += part
+            if u >= __FONT_WIDTH then continue
+            var i := (c * __FONT_HEIGHT + v) * __FONT_WIDTH + u
+            var b := Ord(FontBits[i div 2])
+            sum += part * (if((i and 1) = 0) b and 15 else b shr 4)
+        if all > 0 then Result.Cover[(c * Result.Height + y) * Result.Width + x] := UInt8(Round(sum / all * 17))
+  Loaded += Result
