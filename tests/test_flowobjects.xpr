@@ -1,0 +1,62 @@
+// Objects of a chart on the screen: the stone that is nearest to Myself, and waiting until
+// that has come to a stop
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-walk-' + GetProcessID().ToStr() + '.log'])
+const CHART := LOG + '.flow'
+
+FileWrite(LOG, '')
+var game := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/walk.xpr', LOG, '200', '150'])
+var w: TWindowHandle
+Check(WaitUntil(lambda(): Bool => FindWindow('Walk', w), 50, 60000), 'the world is there')
+w.Activate()
+Sleep(500)
+
+func ColorOf(r, g, b: Int): String
+  return (r or (g shl 8) or (b shl 16)).ToStr()
+
+var c := new TFlowChart()
+var stone := c.AddObject('Stone')
+stone['look.kind'] := 'colour'
+stone['look.color'] := ColorOf($C8, $64, $28)
+stone['look.tolerance'] := '3'
+var me := c.AddObject(MYSELF)
+me['look.kind'] := 'colour'
+me['look.color'] := ColorOf($40, $60, $C0)
+me['look.tolerance'] := '3'
+c.Add('start', 0, 0)['window'] := 'Walk'
+var click := c.Add('click', 200, 0)
+c.Use(click, 'Stone')
+click['look.pick'] := 'nearest to Myself'
+click['wait'] := '1'
+var busy := c.Add('busy', 400, 0)
+busy['where'] := 'at an object'
+busy['quiet'] := '0.5'
+busy['begin'] := '1'
+var stop := c.Add('stop', 200, 200)
+c.Start().Yes := click.Id
+click.Yes := busy.Id
+click.No := stop.Id
+busy.Yes := click.Id
+FileWrite(CHART, c.Save())
+
+var player := new TRunningProcess(__Arg(0), ['--run', CHART])
+var ended := WaitUntil(lambda(): Bool => not player.IsRunning, 50, 60000)
+var said := player.ReadString()
+Check(ended, 'it ends when there are no more: ' + said)
+var told := FileRead(LOG).Trim().Replace(#10, ' | ')
+Check(told = 'stone 1 | stone 2 | stone 3 | stone 4', 'always the nearest one, and none on its way: ' + told + ' ' + said)
+
+// the editor asks where an object is by its place in the list, counted down from -1
+var seeker := new TRunningProcess(__Arg(0), ['--run', CHART, '--editor', '--try=-2'])
+WaitUntil(lambda(): Bool => not seeker.IsRunning, 50, 30000)
+said := seeker.ReadString()
+Check(said.Contains('tried ') and (said.After('tried ').Trim().Len() > 5), 'Find it works for objects: ' + said)
+
+game.Terminate()
+FileDelete(LOG)
+FileDelete(CHART)
+Done()

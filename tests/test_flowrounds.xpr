@@ -73,6 +73,8 @@ if (click != nil) and (busy != nil) and (times != nil) then
   print 'colour', click['look.color'], 'tolerance', click['look.tolerance'], 'spread', click['look.spread'], 'level', busy['level'], 'quiet', busy['quiet'], 'pause', click['pause']
   Check(FlowNumber(click['look.spread'], 0) >= 2, 'it is known how far from the middle it was clicked')
   Check(FlowNumber(busy['quiet'], 0) > 0.55, 'a break is not the end: ' + busy['quiet'])
+  // as the editor does it with what was recorded
+  Check((c.CollectObjects() = 1) and (click['look.object'] != ''), 'the stone is an object now')
   times['count'] := '5'
   FileWrite(CHART, c.Save())
   var player := new TRunningProcess(__Arg(0), ['--run', CHART])

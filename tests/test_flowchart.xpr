@@ -117,6 +117,78 @@ Check(n.Step(ids[0]).Yes = ids[1], 'and wired as they were')
 Check(n.Picture(n.Step(ids[0])['look.picture']) = 'IMG:x', 'the picture is its own')
 Check(Min(n.Step(ids[0]).X, n.Step(ids[1]).X) = 500, 'where it was put')
 
+// -- objects ------------------------------------------------------------------------------
+
+var world := new TFlowChart()
+var go := Say(world, 'start')
+var rock := Say(world, 'click')
+go.Yes := rock.Id
+rock['look.kind'] := 'colour'
+rock['look.color'] := '1234'
+rock['look.says'] := 'Mine Rocks'
+rock['look.pick'] := 'any of them'
+rock['look.area'] := '1,2,3,4'
+var other := Say(world, 'there')
+rock.Yes := other.Id
+other['look.kind'] := 'colour'
+other['look.color'] := '1234'
+other['look.says'] := 'Mine Rocks'
+var bag := Say(world, 'click')
+bag['look.kind'] := 'colour'
+bag['look.color'] := '99'
+Check(world.CollectObjects() = 2, 'two things were recorded by their colour')
+Check((rock['look.object'] = 'Mine Rocks') and (other['look.object'] = 'Mine Rocks') and (bag['look.object'] = 'Object 2'), 'and have names: ' + bag['look.object'])
+Check((rock['look.color'] = '') and (world.Seen(rock)['look.color'] = '1234'), 'the object knows the colour')
+Check((world.Seen(rock)['look.pick'] = 'any of them') and (world.Seen(other)['look.pick'] = 'the best one'), 'and the step which of them')
+Check(rock.Caption() = 'Click "Mine Rocks"', 'the step has its name: ' + rock.Caption())
+other['look.pick'] := 'the best one'
+world.Object_('Mine Rocks')['look.pick'] := 'the largest'
+var reread := new TFlowChart()
+reread.Load(world.Save())
+Check(reread.Save() = world.Save(), 'it is the same when it is read again')
+Check((reread.Objects.Len() = 2) and (reread.Seen(reread.Step(other.Id))['look.pick'] = 'the best one'), 'what the step says counts')
+Check(reread.Seen(reread.Step(rock.Id))['look.area'] = '1,2,3,4', 'in that part of the screen')
+Check(world.RenameObject(world.Object_('Mine Rocks'), 'Rock') and (rock['look.object'] = 'Rock'), 'another name')
+Check(not world.RenameObject(world.Object_('Rock'), 'Object 2'), 'that is taken')
+
+var at_: array of Int
+Say(world, 'busy')['where'] := 'at an object'
+Check(world.Problems(at_).Len() = 1, 'nobody has shown it Myself')
+world.AddObject(MYSELF)
+Check(world.Problems(at_).Len() = 1, 'nor how it looks')
+world.Object_(MYSELF)['look.picture'] := world.AddPicture('me', 'IMG:me')
+Check(world.Problems(at_).Len() = 0, 'now it can be run')
+
+// a part of it takes its objects along
+var piece := world.Part([rock.Id, world.Steps[4].Id])
+var home := new TFlowChart()
+Say(home, 'start')
+home.AddPicture('me', 'IMG:another')
+var into := home.Insert(piece, 0, 0)
+Check((into.Len() = 2) and (home.Objects.Len() = 2), 'the objects came along')
+Check(home.Picture(home.Object_(MYSELF)['look.picture']) = 'IMG:me', 'with their pictures')
+home.Insert(piece, 0, 0)
+Check(home.Objects.Len() = 2, 'and are there once')
+home.Object_('Rock')['look.color'] := '77'
+into := home.Insert(piece, 0, 0)
+Check((home.Objects.Len() = 3) and (home.Step(into[0])['look.object'] = 'Rock 2'), 'another thing with the same name gets another one')
+home.Object_('Rock')['from'] := 'myGame'
+world.Object_('Rock')['from'] := 'myGame'
+into := home.Insert(world.Part([rock.Id]), 0, 0)
+Check((home.Objects.Len() = 3) and (home.Step(into[0])['look.object'] = 'Rock'), 'but one of the same library is the same thing')
+world.RemoveObject('Rock')
+Check((rock['look.object'] = '') and (rock['look.color'] = '1234') and (rock['look.pick'] = 'any of them'), 'without the object the step knows it by itself')
+
+// all of a chart goes into another one: the steps begin with the one after its start
+var whole := new TFlowChart()
+var late := Say(whole, 'say')
+var begins := Say(whole, 'start')
+var early := Say(whole, 'wait')
+begins.Yes := early.Id
+early.Yes := late.Id
+into := home.Insert(whole.Save(), 0, 0)
+Check((into.Len() = 2) and (home.Step(into[0]).Kind.Name = 'wait'), 'it goes on with its first step')
+
 // the little language
 type TLog = class(TLogicHost)
   var Names, Values: array of String

@@ -68,10 +68,16 @@ press Record, do the work once or a few times, press F8, and there is a chart of
   "Mine Rocks" before it clicks.
 - **When it cannot go on, it asks.** Show it what to do, and that is in the chart from then on. "Whenever this shows
   up" does the same for a popup that can come at any time.
+- **Objects.** What was recorded by its colour is in a list of objects, and others can be added from the screen. They
+  have names, and steps are about "Tree" and not about a colour of their own: change the tree once, and all steps know it.
+  One object is Myself, who or what you steer. "Wait until it is done" can go along with it, and a step can take what is
+  nearest to it.
+- **Libraries.** Steps (Ctrl+K), whole charts and objects can be kept in a library such as "myGame", and other charts are
+  made from them without recording anything. Steps are copied. An object stays the same in all charts that use it. A
+  library is a folder in `libraries`, next to the settings, that can be given to others.
 - **Everything can be changed**: the wires, the fields, the pictures. Pull either end of a wire to another box, or select two
   boxes and connect them from the menu of the right button. A picture can be reframed, and a text that was read wrong can
-  be corrected, or looked for in a part of the line only. Selected steps can be kept as a snippet
-  (Ctrl+K) and put in other charts. A "Logic" step holds a few lines in words, for what boxes are clumsy at:
+  be corrected, or looked for in a part of the line only. A "Logic" step holds a few lines in words, for what boxes are clumsy at:
 
   ```
   add 1 to count
