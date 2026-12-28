@@ -78,10 +78,13 @@ type
     var Says: String                // what is there now, or ''
     var Moves, Rests: Int           // times it changed after the mouse moved, and while it stood still
     var Exact: Bool                 // in the letters of a game
+    var Learned: Bool
     var FOther: TBox        // where it is as long as it was seen only once: from the mouse
     var FMouse: TPoint
     func Sure(): Bool
-      return (self.Moves >= 2) and (self.Moves * 2 >= self.Rests) and ((self.Texts.Len() >= 2) or (self.Moves >= 3))
+      if (self.Moves >= 2) and (self.Moves * 2 >= self.Rests) and ((self.Texts.Len() >= 2) or (self.Moves >= 3)) then self.Learned := True
+      // once it is known it stays so, though things also move under a mouse that stands still
+      return self.Learned
 
   TFlowRecorder = class
     var Chart: TFlowChart
