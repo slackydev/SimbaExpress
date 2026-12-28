@@ -28,24 +28,46 @@ var place := reader.Find(line, 'continue', match)
 Check((match > 0.8) and (place.X1 > line.Width div 3), 'the place of a word')
 Check(reader.Read(new TImage(50, 20)) = '', 'nothing to read')
 
-func Spaced(s: String; size: Double): TImage
-  Result := new TImage(s.Len() * 14 + 10, Int(Round(size * 2)))
+// A pixel font: how wide a letter is, and its rows as the bits of a number
+const LETTERS := 'AtackGoblin(ev5)'
+var pixelFont: array of array of Int := [
+  [7, 0, 0, 0, 24, 20, 20, 38, 34, 62, 99, 65, 65, 0, 0, 0, 0, 0],
+  [4, 0, 0, 0, 4, 4, 15, 4, 4, 4, 4, 4, 3, 0, 0, 0, 0, 0],
+  [5, 0, 0, 0, 0, 0, 14, 17, 1, 15, 17, 17, 31, 0, 0, 0, 0, 0],
+  [5, 0, 0, 0, 0, 0, 15, 17, 16, 16, 16, 17, 15, 0, 0, 0, 0, 0],
+  [6, 0, 0, 0, 32, 32, 34, 36, 40, 56, 36, 38, 35, 0, 0, 0, 0, 0],
+  [8, 0, 0, 0, 126, 66, 128, 128, 143, 131, 131, 66, 60, 0, 0, 0, 0, 0],
+  [6, 0, 0, 0, 0, 0, 30, 35, 33, 33, 33, 35, 30, 0, 0, 0, 0, 0],
+  [6, 0, 0, 0, 32, 32, 46, 49, 33, 33, 33, 51, 46, 0, 0, 0, 0, 0],
+  [1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+  [1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+  [6, 0, 0, 0, 0, 0, 46, 50, 33, 33, 33, 33, 33, 0, 0, 0, 0, 0],
+  [3, 0, 0, 1, 3, 2, 2, 2, 2, 6, 2, 2, 2, 1, 1, 0, 0, 0],
+  [6, 0, 0, 0, 0, 0, 30, 34, 33, 63, 32, 34, 30, 0, 0, 0, 0, 0],
+  [6, 0, 0, 0, 0, 0, 33, 34, 34, 22, 20, 12, 8, 0, 0, 0, 0, 0],
+  [6, 0, 0, 0, 30, 16, 32, 62, 3, 1, 1, 51, 30, 0, 0, 0, 0, 0],
+  [2, 0, 0, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 0, 0, 0]]
+
+func Spaced(s: String): TImage
+  ref pixelFont
+  Result := new TImage(s.Len() * 14 + 10, 26)
   Result.Fill($F4F4F4)
   var x := 4
   for var c in s do
     if Ord(c) = 32 then
       x += 6
       continue
-    var one := Drawn('' + c, size, '')
-    var ink := one.Finder.FindColor($202020, 40)
-    var place := ink.Bounds()
-    one := one.Copy([place.X1, 0, place.X2, one.Height - 1])
-    Result.DrawImage(one, [x, 0])
-    x += one.Width + 1
+    for(var i := 0; i < LETTERS.Len(); i += 1) do
+      if LETTERS[i] != c then continue
+      var wide := pixelFont[i][0]
+      for(var y := 1; y <= 17; y += 1) do
+        for(var k := 0; k < wide; k += 1) do
+          if ((pixelFont[i][y] shr (wide - 1 - k)) and 1) = 1 then Result.Pixel[Int32(x + k), Int32(y + 4)] := $202020
+      x += wide + 1
 
 // Letters of one colour with a black shadow, over something that is another one each time
-func Sharp(s: String; size: Double): TImage
-  var smooth := Spaced(s, size)
+func Sharp(s: String): TImage
+  var smooth := Spaced(s)
   Result := new TImage(smooth.Width + 30, smooth.Height + 20)
   for(var y := 0; y < Result.Height; y += 1) do
     for(var x := 0; x < Result.Width; x += 1) do
@@ -57,10 +79,10 @@ func Sharp(s: String; size: Double): TImage
           Result.Pixel[x + 10 + under, y + 8 + under] := if(under = 1) TColor(0) else TColor($00FFFF)
 
 var pixels := new TTextReader()
-Check(pixels.Learn(Sharp('Attack Goblin (level 5)', 13), 'Attack Goblin (level 5)'), 'a pixel font is learned')
+Check(pixels.Learn(Sharp('Attack Goblin (level 5)'), 'Attack Goblin (level 5)'), 'a pixel font is learned')
 Check(pixels.Font != nil, 'and known as one')
 for(var i := 0; i < 5; i += 1) do
-  var got := pixels.Read(Sharp('Attack bat (level 5)', 13))
+  var got := pixels.Read(Sharp('Attack bat (level 5)'))
   Check(got = 'Attack bat (level 5)', 'it is read over anything: ' + got)
 Check(not new TTextReader().LearnSharp(Drawn('Attack Goblin', 13, ''), 'Attack Goblin', 'AttackGoblin'), 'smooth text is no pixel font')
 Done()

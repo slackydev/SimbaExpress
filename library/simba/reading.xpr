@@ -284,12 +284,24 @@ type
       line.Doubt := Single(doubt / Max(count, 1) / self.Limit)
       self.Lines += line
 
+    // What the shape alone does not tell well: a point stands on the line and a comma goes
+    // below it, and only ! has nothing between the line and its point
+    func Small_(ink: TInk; b: __TInkBox; size, base: Double; c: Char): Char
+      if c in ['.', ','] then return if(b.Y2 + 1 - base > Max(0.9, size * 0.07)) Chr(44) else Chr(46)
+      if not (c in ['l', 'I', '1', '|', '!']) then return c
+      for(var y := (b.Y1 + b.Y2) div 2; y < b.Y2; y += 1) do
+        var any := False
+        for(var x := b.X1; x <= b.X2; x += 1) do
+          if ink.A[y * ink.W + x] > DARK then any := True
+        if not any then return Chr(33)
+      return if(c = Chr(33)) Chr(108) else c
+
     // One letter, or more that touch: then it is cut where the pieces are most like letters
     func ReadBlob(ink: TInk; b: __TInkBox; size, base: Double; ref cost: Single): String
       var n := self.Nearest(__Letter(ink, b), size, base, b, cost)
       var wide := Int(b.X2 - b.X1 + 1)
-      if (n != nil) and (cost < self.Limit * Single(0.45)) then return '' + n.Value
-      var whole := if((n = nil) or (cost > self.Limit * 2)) '?' else '' + n.Value
+      if (n != nil) and (cost < self.Limit * Single(0.45)) then return '' + self.Small_(ink, b, size, base, n.Value)
+      var whole := if((n = nil) or (cost > self.Limit * 2)) '?' else '' + self.Small_(ink, b, size, base, n.Value)
       if cost > self.Limit then cost := self.Limit * Single(1.5)
       if (wide < size * 0.45) or (wide > 400) then return whole
 
@@ -310,7 +322,7 @@ type
           var m := self.Nearest(__Letter(ink, p), size, base, p, d)
           if m = nil then continue
           // a cut has to pay for itself
-          var c := best[x - w] + d + self.Limit * Single(0.12)
+          var c := best[x - w] + d + self.Limit * Single(0.2)
           if d > self.Limit then c += self.Limit * 2
           if c < best[x] then
             best[x] := c
@@ -580,8 +592,10 @@ func __Likely(s: String): String
     var digits := (before in ['0'..'9']) or ((next in ['0'..'9']) and not (before in ['a'..'z', 'A'..'Z']))
     if c in ['O', 'D', 'o'] then
       if (before in ['0'..'9']) and not (next in ['a'..'z', 'A'..'Z']) then c := #48
-    elif c in ['I', 'l', '|', '1', '!', '['] then
-      if digits and (c != #33) and (c != #91) then c := #49
+    elif c = #48 then
+      if (next in ['a'..'z']) and not (before in ['0'..'9']) then c := #79
+    elif c in ['I', 'l', '|', '1', '['] then
+      if digits and (c != #91) then c := #49
       elif small and (before in ['a'..'z', 'A'..'Z']) then c := #108
       elif small and (c = #49) then c := #108
       elif (c = #124) and small then c := #73

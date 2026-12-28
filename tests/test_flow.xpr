@@ -12,6 +12,9 @@ func Shop(x, y: Int; popup: String): TRunningProcess
   Result := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/shop.xpr', LOG, x.ToStr(), y.ToStr(), popup])
   var w: TWindowHandle
   Check(WaitUntil(lambda(): Bool => FindWindow('Little shop', w), 50, 60000), 'the shop opens')
+  if w = 0 then
+    print Result.ReadString()
+    for var o in GetVisibleWindows() do print 'there is', o.GetTitle(), o.GetBounds()
   Sleep(700)
 
 // a part of the window, as a picture of the chart
@@ -81,7 +84,14 @@ shop.Terminate()
 shop := Shop(620, 420, 'popup')
 var flow := new TFlow(c)
 var watch := MarkTime()
-Check(flow.Run(), 'the chart comes to its end')
+try
+  Check(flow.Run(), 'the chart comes to its end')
+except on E: Exception do
+  Check(False, 'the chart comes to its end: ' + E.Message)
+  print FileRead(LOG)
+  // what it can read there
+  new TTarget().GetImage().Save(PathJoin([GetTempDir(), 'simbaexpress-shop.png']), True)
+  print flow.Reader.Read(new TTarget().GetImage())
 print 'the chart took', Round(MarkTime() - watch), 'ms'
 Check(FileRead(LOG) = 'add apples' + #10 + 'popup closed' + #10 + 'add Milk, 2 litres' + #10 + 'add bread' + #10 + 'order' + #10, 'what the shop was told: ' + FileRead(LOG).Replace(#10 + '', ' | '))
 Check(flow['number'] = '4711', 'what was read: ' + flow['text'])

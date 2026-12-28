@@ -37,7 +37,13 @@ func CountOf(what: String): Int
     if l = what then Result += 1
 
 var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record', '--game'])
-Sleep(2500)
+var told := ''
+func Started(): Bool
+  ref told, recorder
+  told += recorder.ReadString()
+  return told.Contains('flow recording')
+Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
+Sleep(300)
 for(var i := 0; i < 3; i += 1) do
   while True do
     // away from it first, as one looks around
@@ -60,7 +66,7 @@ __Key(119, True)
 Sleep(60)
 __Key(119, False)
 Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 30000), 'the recording ends')
-var told := recorder.ReadString()
+told += recorder.ReadString()
 
 if not FileExists(CHART) then
   print told

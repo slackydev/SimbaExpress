@@ -2,6 +2,8 @@
 // a file. Its arguments: the file, x, y, and "popup" for a message in the way
 import 'system/ui.xpr' as *
 
+// the same letters on every machine
+AddTheme('shop', 'window { font: DejaVu Sans 13; }')
 var path := __Arg(__ArgCount() - 3)
 var win := Window('Little shop', 420, 340)
 win.PlaceAt(StrToInt(__Arg(__ArgCount() - 2), 0), StrToInt(__Arg(__ArgCount() - 1), 0))
