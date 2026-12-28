@@ -892,8 +892,7 @@ func TargetArg(): TWindowHandle
 func TFlow.Aim(): Bool
   var start := self.Chart.Start()
   self.OnlyTitle := if(start = nil) '' else start['window']
-  if start = nil then
-    // the recorder: its chart is empty yet
+  if self.OnlyTitle = '' then
     for(var i := 1; i <= __ArgCount(); i += 1) do
       if __Arg(i).StartsWith('--window=') then self.OnlyTitle := __Arg(i).After('=')
   self.Only := TargetArg()
