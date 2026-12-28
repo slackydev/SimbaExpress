@@ -3,7 +3,7 @@
 
   The types of Simba, with their names, and the small things all files here use.
 *)
-unit SimbaTypes
+unit Types
 
 interface
 {$hints off}

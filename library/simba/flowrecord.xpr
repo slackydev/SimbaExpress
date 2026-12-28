@@ -25,7 +25,7 @@
 
     SimbaExpress --run new.flow --record [--game]     until F8 is pressed
 *)
-unit SimbaFlowRecord
+unit FlowRecord
 
 interface
 {$hints off}

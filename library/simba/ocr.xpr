@@ -12,7 +12,7 @@
   A font is a folder of images, 32.bmp to 126.bmp by the code of the letter: white is
   the letter, and red its shadow.
 *)
-unit SimbaOCR
+unit OCR
 
 interface
 {$hints off}

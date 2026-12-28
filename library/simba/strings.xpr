@@ -4,7 +4,7 @@
   The methods of strings. Places in a string count from where the language of the
   script does: 0 in Express.
 *)
-unit SimbaStrings
+unit Strings
 
 interface
 {$hints off}

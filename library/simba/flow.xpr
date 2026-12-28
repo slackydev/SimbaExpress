@@ -17,7 +17,7 @@
     5. An earlier step whose effect is gone: it goes on from there.
     6. The user, in the editor. What the user shows it is known from then on.
 *)
-unit SimbaFlow
+unit Flow
 
 interface
 {$hints off}

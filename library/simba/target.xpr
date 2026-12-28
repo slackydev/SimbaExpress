@@ -5,7 +5,7 @@
   image, that also has a mouse and a keyboard. Both take a box to look in; without one
   it is all of it.
 *)
-unit SimbaTarget
+unit Target
 
 interface
 {$hints off}

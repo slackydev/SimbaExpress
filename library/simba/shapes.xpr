@@ -3,7 +3,7 @@
 
   Points, boxes, quads, circles, triangles and polygons.
 *)
-unit SimbaShapes
+unit Shapes
 
 interface
 {$hints off}

@@ -3,7 +3,7 @@
 
   Windows of the system, by their handle; and the keys and buttons there are.
 *)
-unit SimbaWindow
+unit Window
 
 interface
 {$hints off}

@@ -5,7 +5,7 @@
   box grows until there is nothing but calm around it. The recorder and the picker of
   the chart editor use it, on pixels that are $RRGGBB, one row after the other.
 *)
-unit SimbaBoxing
+unit Boxing
 
 interface
 {$hints off}

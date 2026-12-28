@@ -16,7 +16,7 @@
   It is read into a tree, and TLogic.Run walks it. What touches the screen is done by
   the host it was given.
 *)
-unit SimbaFlowLogic
+unit FlowLogic
 
 interface
 {$hints off}
