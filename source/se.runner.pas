@@ -174,12 +174,22 @@ end;
 
 // The editor runs what is not saved: the text of the script is in another file then
 function TextOf(const FileName: string): string;
-var i: Int32;
+var
+  i: Int32;
+  Name: string;
 begin
   Result := FileName;
-  // a flowchart is walked by simba/flow.xpr
+  // a flowchart is walked by simba/flow.xpr, made by simba/flowrecord.xpr with --record,
+  // and with --try=N only the thing that step N looks for is found
   if LowerCase(ExtractFileExt(FileName)) = '.flow' then
-    Exit('import ''simba/flow.xpr'' as *; RunFlow(''' + StringReplace(ExpandFileName(FileName), '''', '''''', [rfReplaceAll]) + ''')');
+  begin
+    Name := '''' + StringReplace(ExpandFileName(FileName), '''', '''''', [rfReplaceAll]) + '''';
+    for i := 3 to ParamCount do
+      if ParamStr(i) = '--record' then Exit('import ''simba/flowrecord.xpr'' as *; RecordFlow(' + Name + ')')
+      else if Copy(ParamStr(i), 1, 6) = '--try=' then
+        Exit('import ''simba/flow.xpr'' as *; TryStep(' + Name + ', ' + IntToStr(StrToIntDef(Copy(ParamStr(i), 7, MaxInt), 0)) + ')');
+    Exit('import ''simba/flow.xpr'' as *; RunFlow(' + Name + ')');
+  end;
   for i := 3 to ParamCount do
     if Copy(ParamStr(i), 1, 9) = '--source=' then Result := Copy(ParamStr(i), 10, MaxInt);
   Result := ReadFile(Result);

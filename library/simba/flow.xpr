@@ -65,11 +65,14 @@ type
     private var FTry: Int           // which other size is next
     var Size: Double                // that it was found in: 1.25 for a page that was zoomed
     var Reader: TTextReader
+    var Says: String                // a text at the mouse, once it is on it: a tooltip
+    var SaysIn: TBox                // or in this part of its window
 
     constructor Create()
       self.Size := 1
       self.Match := 0.85
       self.Area := [0, 0, -1, -1]
+      self.SaysIn := [0, 0, -1, -1]
 
   TFlow = class
     var Chart: TFlowChart
@@ -147,6 +150,7 @@ func TFlow.IsGone(look: TLook; seconds: Double): Bool
 func TFlow.Read(look: TLook; width, height: Int32): String
 // Goes there, and follows it if it moves
 func TFlow.GoTo(look: TLook)
+func TFlow.PointAt(look: TLook; seconds: Double): Bool
 func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
 func TFlow.Drag(look: TLook; dx, dy: Int32; seconds: Double): Bool
 func TFlow.TypeText(text: String)
@@ -168,6 +172,11 @@ func TFlow.Changed_(now: TSight): Bool
 // Goes through a chart in a file
 func RunFlow(path: String): Bool
   return new TFlow(path).Run()
+
+// The process of --without=, whose windows are not looked at
+func HiddenProcess(): Int
+// Only looks for the thing of one step, and tells the editor all places
+func TryStep(path: String; id: Int)
 
 @native('!host::EditorWord')
 func __EditorWord(): String
@@ -330,9 +339,14 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   Result.Near := s[name + '.near']
   Result.Pick := s[name + '.pick']
   Result.Window := s[name + '.window']
-  var area := FlowParts(s[name + '.area'], ',')
-  if area.Len() = 4 then
-    Result.Area := [Int32(Round(FlowNumber(area[0], 0))), Int32(Round(FlowNumber(area[1], 0))), Int32(Round(FlowNumber(area[2], -1))), Int32(Round(FlowNumber(area[3], -1)))]
+  Result.Says := s[name + '.says']
+  func AreaOf(text: String): TBox
+    Result := [0, 0, -1, -1]
+    var parts := FlowParts(text, ',')
+    if parts.Len() = 4 then
+      Result := [Int32(Round(FlowNumber(parts[0], 0))), Int32(Round(FlowNumber(parts[1], 0))), Int32(Round(FlowNumber(parts[2], -1))), Int32(Round(FlowNumber(parts[3], -1)))]
+  Result.Area := AreaOf(s[name + '.area'])
+  Result.SaysIn := AreaOf(s[name + '.saysin'])
   Result.Beside := [Int32(Round(FlowNumber(s[name + '.dx'], 0))), Int32(Round(FlowNumber(s[name + '.dy'], 0)))]
   if Result.Kind = 'place' then Result.Beside := [Int32(Round(FlowNumber(s[name + '.x'], 0))), Int32(Round(FlowNumber(s[name + '.y'], 0)))]
 
@@ -399,11 +413,11 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
   return found
 
 // The windows of the editor are not looked at: it shows the same pictures
-func Hidden(): Int
+func HiddenProcess(): Int
   for(var i := 1; i <= __ArgCount(); i += 1) do
     if __Arg(i).StartsWith('--without=') then return __Arg(i).After('=').ToInt(0)
   return 0
-var _hidden := Hidden()
+var _hidden := HiddenProcess()
 
 func TFlow.See(area: TBox): TSight
   ref _hidden
@@ -514,9 +528,32 @@ func TFlow.GoTo(look: TLook)
       Sleep(15)
   mouse.Wait(self.Screen.Options.MouseTimeout)
 
+// The mouse is on it, and what shows up there says that it is the right one. If not,
+// it goes on to the next that looks like it
+func TFlow.PointAt(look: TLook; seconds: Double): Bool
+  for(var n := 0; n < 8; n += 1) do
+    if not self.Find(look, seconds) then return False
+    self.GoTo(look)
+    if look.Says = '' then return True
+    var tip := new TLook()
+    tip.Kind := 'text'
+    tip.Text := look.Says
+    if look.SaysIn.X2 > 0 then
+      tip.Area := look.SaysIn.Offset(__WindowBounds(__RootWindow(__WindowAt(look.Last.Spot, 0))).TopLeft)
+    else
+      tip.Near := 'at the mouse'
+    tip.Match := 0.8
+    tip.Reader := self.Reader
+    var stop := MarkTime() + 900
+    while MarkTime() < stop do
+      if self.FindOnce(tip) then return True
+      Sleep(50)
+    look.Failed += look.Last.Spot
+  self.FReason := 'I do not see the text "' + look.Says + '" when the mouse is on it'
+  return False
+
 func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
-  if not self.Find(look, seconds) then return False
-  self.GoTo(look)
+  if not self.PointAt(look, seconds) then return False
   switch how of
     case 'only point at it': Sleep(60)
     case 'right':  self.Screen.MouseClick(EMouseButton.RIGHT)
@@ -529,8 +566,7 @@ func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
   return True
 
 func TFlow.Drag(look: TLook; dx, dy: Int32; seconds: Double): Bool
-  if not self.Find(look, seconds) then return False
-  self.GoTo(look)
+  if not self.PointAt(look, seconds) then return False
   self.Screen.MouseDown(EMouseButton.LEFT)
   try
     Sleep(120)
@@ -867,7 +903,8 @@ func TFlow.WayBack(): Int
 func TFlow.Next(s: TFlowStep): Int
   self.Tell_('step ' + s.Id.ToStr())
   if self.Log and not (s.Kind.Name in ['start', 'say', 'stop']) then
-    var detail := self.Fill(s.Detail())
+    // what is kept is told by its name
+    var detail := if(s.Kind.Group in ['Keep', 'Repeat']) s.Detail() else self.Fill(s.Detail())
     print '  ' + s.Caption() + (if(detail = '') '' else ': ' + detail)
   self.Steps += 1
   if s.Kind.Asks then return if(self.Act(s)) s.Yes else s.No
@@ -939,6 +976,23 @@ func TFlow.AskUser(s: TFlowStep): Int
     self.Click(look, 'left', 2)
     Sleep(300)
   return s.Id
+
+func TryStep(path: String; id: Int)
+  var flow := new TFlow(path)
+  var s := flow.Chart.Step(id)
+  var look := flow.LookOf(s)
+  // each size once
+  for(var i := 0; i < 9; i += 1) do
+    if flow.FindOnce(look) then break
+    if look.Kind != 'picture' then break
+  var all := ''
+  if look.Last.Match > 0 then
+    var sight := flow.See(look.Area)
+    for var f in look.Matches(sight, False) do
+      if all.Len() > 2000 then break
+      all += (if(all = '') '' else ' ') + f.Box.X1.ToStr() + ',' + f.Box.Y1.ToStr() + ',' + f.Box.X2.ToStr() + ',' + f.Box.Y2.ToStr() + ',' + f.Spot.X.ToStr() + ',' + f.Spot.Y.ToStr()
+  flow.Tell_('tried ' + all)
+  if (s.Kind.Name = 'read') and (all != '') then flow.Tell_('reads ' + flow.Read(look, Int32(Round(FlowNumber(s['width'], 0))), Int32(Round(FlowNumber(s['height'], 0)))))
 
 func TFlow.Walk(first: Int)
   var id := first

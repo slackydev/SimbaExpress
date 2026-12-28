@@ -486,6 +486,26 @@ begin
   Result := Keys[K shr 3] shr (K and 7) and 1 <> 0;
 end;
 
+var
+  KeyCodes: array[Byte] of Int32; // of what the server calls a key
+
+procedure DownKeys(out Down: TDownKeys);
+var
+  Keys: TKeys;
+  Code, K: Int32;
+begin
+  Down := Default(TDownKeys);
+  if KeyCodes[8] = 0 then
+  begin
+    for K := 8 to 255 do KeyCodes[K] := $100 + K;
+    for Code := 254 downto 8 do
+      if (not (Code in [16..18])) and (CodeOfKey(Code) >= 8) then KeyCodes[CodeOfKey(Code)] := Code;
+  end;
+  XQueryKeymap(X, Keys);
+  for K := 8 to 255 do
+    if Keys[K shr 3] shr (K and 7) and 1 <> 0 then Down[KeyCodes[K]] := True;
+end;
+
 function KeyOfChar(C: Char; out Code, Shift: Int32): Boolean;
 var
   Sym: XID;

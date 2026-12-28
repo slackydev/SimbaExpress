@@ -22,7 +22,7 @@ implementation
 
 uses
   SysUtils, Classes, Process, xpr.Types,
-  se.types, se.color, se.finder, se.template, se.image, se.window, se.mouse, se.process;
+  se.types, se.color, se.finder, se.template, se.image, se.window, se.mouse, se.process, se.recording;
 
 type
   PStr = ^string;
@@ -35,6 +35,7 @@ type
   PIntMatrix = ^TInt32Matrix;
   PDoubles = ^TDoubleArray;
   PSingles = ^TSingleArray;
+  PInts = ^TInt32Array;
   PPicture = ^TPicture;
   PWindowId = ^TWindowId;
   PWindows = ^TWindowArray;
@@ -264,6 +265,9 @@ begin
   LeaveCriticalSection(WordsLock);
 end;
 
+procedure WatchInput_ NATIVE;     begin WatchInput(PBool(Params^[0])^); end;
+procedure NextInput_ NATIVE;      begin PInts(Result)^ := NextInput; end;
+
 procedure AddNatives(Express: TExpress);
   procedure Add(const Name: string; P: Pointer);
   begin
@@ -330,6 +334,8 @@ begin
   Add('StopProcess', @StopProcess_);
   Add('FreeProcess', @FreeProcess_);
   Add('EditorWord', @EditorWord_);
+  Add('WatchInput', @WatchInput_);
+  Add('NextInput', @NextInput_);
 end;
 
 initialization

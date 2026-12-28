@@ -251,6 +251,14 @@ begin
   Result := GetAsyncKeyState(Code) < 0;
 end;
 
+procedure DownKeys(out Down: TDownKeys);
+var Code: Int32;
+begin
+  Down := Default(TDownKeys);
+  for Code := 8 to 254 do
+    if not (Code in [16..18]) then Down[Code] := GetAsyncKeyState(Code) < 0;
+end;
+
 function KeyOfChar(C: Char; out Code, Shift: Int32): Boolean;
 var V: SHORT;
 begin
