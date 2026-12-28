@@ -59,6 +59,9 @@ func TRegions.Outline(i: Int): TBox
 // stripes of a sword are regions of their own, and lie on the same ground. X2 < 0 if it is
 // too large for a thing
 func TRegions.Body(p: TPoint; under: Int): TBox
+// The lines at a place that touch each other: what is drawn there, and not the thing next
+// to it, that may be a few pixels away. X2 < 0 if it is too large for a thing
+func TRegions.Drawn(p: TPoint): TBox
 
 // The thing at a place that has a fill or a frame of its own: a button, not its letters.
 // quick: about where it is, in a fifth of the time
@@ -220,6 +223,41 @@ func TRegions.Body(p: TPoint; under: Int): TBox
       todo += Int32(j)
   return b.Offset(self.Part.TopLeft)
 
+func TRegions.Drawn(p: TPoint): TBox
+  var w := self.FWidth
+  var x := Int(p.X - self.Part.X1)
+  var y := Int(p.Y - self.Part.Y1)
+  Result := [0, 0, -1, -1]
+  // the nearest line
+  var from := -1
+  var near := 200
+  for(var j := Max(0, y - 14); j <= Min(self.FHeight - 1, y + 14); j += 1) do
+    for(var i := Max(0, x - 14); i <= Min(w - 1, x + 14); i += 1) do
+      var far := (i - x) * (i - x) + (j - y) * (j - y)
+      if (far < near) and (self.FLabels[j * w + i] = -1) then
+        near := far
+        from := j * w + i
+  if from < 0 then return Result
+  var done: array of Bool
+  done.SetLen(self.FLabels.Len())
+  var todo: array of Int32
+  todo += Int32(from)
+  done[from] := True
+  var b: TBox := [Int32(from % w), Int32(from div w), Int32(from % w), Int32(from div w)]
+  for(var k := 0; k < todo.Len(); k += 1) do
+    var i := Int(todo[k])
+    var at_: TPoint := [Int32(i % w), Int32(i div w)]
+    b := [Min(b.X1, at_.X), Min(b.Y1, at_.Y), Max(b.X2, at_.X), Max(b.Y2, at_.Y)]
+    if (b.Width > 430) or (b.Height > 160) then return Result
+    for(var v := Max(0, Int(at_.Y) - 1); v <= Min(self.FHeight - 1, Int(at_.Y) + 1); v += 1) do
+      for(var u := Max(0, Int(at_.X) - 1); u <= Min(w - 1, Int(at_.X) + 1); u += 1) do
+        var j := v * w + u
+        if done[j] or (self.FLabels[j] != -1) then continue
+        done[j] := True
+        todo += Int32(j)
+  if not b.Expand(1).Contains([Int32(x), Int32(y)]) then return Result
+  return b.Offset(self.Part.TopLeft)
+
 func TRegions.Topmost(p: TPoint): Int
   var x := Int(p.X - self.Part.X1)
   var y := Int(p.Y - self.Part.Y1)
@@ -302,11 +340,12 @@ func ObjectAt(img: TImage; p: TPoint; ref box: TBox; quick: Bool = False): Bool
   for(var t := 0; t < list.Len(); t += 1) do
     var all := new TRegions(img, Abs(list[t]), [p.X - 440, p.Y - 160, p.X + 440, p.Y + 160], list[t] < 0)
     var i := all.Topmost(p)
-    if (i >= 0) and all.Items[i].AtBorder then continue
     func Add(b: TBox)
       if (b.Width < 12) or (b.Height < 10) or (b.Width > 420) or (b.Height > 160) then return
       boxes += b
       by += t
+    if list[t] > 0 then Add(all.Drawn(p))
+    if (i >= 0) and all.Items[i].AtBorder then continue
     // with a fill of its own. The bands of a gradient lie beside each other, and on nothing
     var k := i
     while (k >= 0) and not all.Items[k].AtBorder and (all.Items[k].Parent >= 0) do

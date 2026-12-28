@@ -15,14 +15,21 @@ func Papers(names: String): TRunningProcess
   var w: TWindowHandle
   for var name in names.Split(',') do
     Check(WaitUntil(lambda(): Bool => FindWindow(name, w), 50, 60000), name + ' opens')
+    // Windows may open it behind the window that is in use
+    w.Activate()
   Sleep(700)
+  for var name in names.Split(',') do
+    var p := In_(name, 190, 70)
+    var over := __WindowAt(p, 0).GetTitle()
+    Check(over = name, name + ' is not covered, there is: ' + over)
 
-// a place in a window, without the title that it has in Windows
+// a place in a window, without the title and the frame that it has in Windows
 func In_(name: String; x, y: Int32): TPoint
   var w: TWindowHandle
   FindWindow(name, w)
   var b := w.GetBounds()
-  return [b.X1 + x, b.Y1 + Int32(Max(0, Int(b.Height) - 220)) + y]
+  var frame := Int32(Max(0, Int(b.Width) - 380) div 2)
+  return [b.X1 + frame + x, b.Y2 - frame - 219 + y]
 
 var desk := new TTarget()
 func ClickAt(p: TPoint; look: Int; button: Int32 = 0; away: Bool = True)

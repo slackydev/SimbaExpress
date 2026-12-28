@@ -915,7 +915,13 @@ func TFlow.IsGone(look: TLook; seconds: Double): Bool
 
 func TFlow.Read(look: TLook; width, height: Int32): String
   var b := look.Last.Box
-  if (width > 0) and (height > 0) then b := Box(look.Last.Spot, width div 2, height div 2)
+  if (width > 0) and (height > 0) then
+    b := Box(look.Last.Spot, width div 2, height div 2)
+    // what lies beside its window is not a part of the line, and spoils the reading
+    var window := __WindowAt(look.Last.Spot, HiddenProcess())
+    if window != 0 then
+      var part := b.Clip(__WindowBounds(window))
+      if part.Contains(look.Last.Spot) then b := part
   elif (look.Beside.X != 0) or (look.Beside.Y != 0) then b := Box(look.Last.Spot, b.Width div 2, b.Height div 2)
   elif look.Near = 'at the mouse' then
     var m := __MousePosition()
