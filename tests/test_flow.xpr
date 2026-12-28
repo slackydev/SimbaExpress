@@ -1,0 +1,104 @@
+// A chart that uses a real program, whose window moved and that has a message in the
+// way. Its pictures are taken from the first window, as somebody would show them to it
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-shop-' + GetProcessID().ToStr() + '.log'])
+
+func Shop(x, y: Int; popup: String): TRunningProcess
+  FileWrite(LOG, '')
+  Result := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/shop.xpr', LOG, x.ToStr(), y.ToStr(), popup])
+  var w: TWindowHandle
+  Check(WaitUntil(lambda(): Bool => FindWindow('Little shop', w), 50, 60000), 'the shop opens')
+  Sleep(700)
+
+// a part of the window, as a picture of the chart
+func Shot(c: TFlowChart; name: String; b: TBox): String
+  var w: TWindowHandle
+  FindWindow('*', w)
+  for var o in GetVisibleWindows() do
+    if o.GetTitle() in ['Little shop', 'News'] then w := o
+  return c.AddPicture(name, new TTarget().GetImage(b.Offset(w.GetBounds().TopLeft)).SaveToString())
+
+var c := new TFlowChart()
+func Add_(kind: String): TFlowStep
+  ref c
+  Result := c.Add(kind, 0, 0)
+  if c.Steps.Len() > 1 then c.Steps[c.Steps.Len() - 2].Yes := Result.Id
+
+var shop := Shop(100, 80, 'no')
+Add_('start')
+var each := Add_('each')
+each['list'] := 'apples' + #10 + 'Milk, 2 litres' + #10 + 'bread'
+Add_('click')['look.picture'] := Shot(c, 'field', [22, 60, 70, 84])
+Add_('type')['text'] := '%item%'
+var add := Add_('click')
+add['look.picture'] := Shot(c, 'add', [295, 64, 390, 84])
+add['expect.kind'] := 'the screen changes'
+add.Yes := each.Id
+var order := c.Add('click', 0, 0)
+each.No := order.Id
+order['look.kind'] := 'text'
+order['look.text'] := 'Order'
+order['expect.kind'] := 'it goes away'
+var read := Add_('read')
+read['look.kind'] := 'text'
+read['look.text'] := 'Thank you!'
+read['look.pick'] := 'the topmost'
+read['width'] := '900'
+read['height'] := '40'
+read['wait'] := '3'
+var logic := Add_('logic')
+logic['code'] := 'if text contains "4711"' + #10 + '  set number to 4711' + #10 + 'otherwise' + #10 + '  answer no'
+shop.Terminate()
+
+// the message is shown to it once
+shop := Shop(100, 80, 'popup')
+var w: TWindowHandle
+FindWindow('Little shop', w)
+Target.SetWindow(w)
+Target.Options.KeyPressMax := 25
+Target.MouseMove([100, 72])
+Target.MouseClick()
+Target.KeySend('x')
+Target.MouseMove([340, 74])
+Target.MouseClick()
+var news: TWindowHandle
+Check(WaitUntil(lambda(): Bool => FindWindow('News', news), 50, 4000), 'the message comes')
+Sleep(400)
+var b := news.GetBounds()
+var seen := c.Add('seen', 0, 0)
+seen['look.picture'] := c.AddPicture('news', new TTarget().GetImage([b.X1 + 20, b.Y1 + 14, b.X1 + 210, b.Y1 + 44]).SaveToString())
+var no := c.Add('click', 0, 0)
+seen.Yes := no.Id
+no['look.kind'] := 'text'
+no['look.text'] := 'No thanks'
+no['expect.kind'] := 'it goes away'
+shop.Terminate()
+
+shop := Shop(620, 420, 'popup')
+var flow := new TFlow(c)
+var watch := MarkTime()
+Check(flow.Run(), 'the chart comes to its end')
+print 'the chart took', Round(MarkTime() - watch), 'ms'
+Check(FileRead(LOG) = 'add apples' + #10 + 'popup closed' + #10 + 'add Milk, 2 litres' + #10 + 'add bread' + #10 + 'order' + #10, 'what the shop was told: ' + FileRead(LOG).Replace(#10 + '', ' | '))
+Check(flow['number'] = '4711', 'what was read: ' + flow['text'])
+
+// with nobody to ask, it says why it cannot go on
+var lost := new TFlowChart()
+lost.Add('start', 0, 0).Yes := 2
+var click := lost.Add('click', 0, 0)
+click['look.kind'] := 'text'
+click['look.text'] := 'Nowhere to be found'
+click['wait'] := '0'
+var said := ''
+try
+  new TFlow(lost).Run()
+except on E: Exception do
+  said := E.Message
+Check(said.Contains('I do not see it'), 'why it stopped: ' + said)
+shop.Terminate()
+FileDelete(LOG)
+Done()

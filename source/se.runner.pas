@@ -144,6 +144,7 @@ begin
             end;
             Express.Stop;
           end;
+        else if Copy(Line, 1, 5) = 'word ' then AddEditorWord(Copy(Line, 6));
       end;
       Line := '';
     end;
@@ -176,6 +177,9 @@ function TextOf(const FileName: string): string;
 var i: Int32;
 begin
   Result := FileName;
+  // a flowchart is walked by simba/flow.xpr
+  if LowerCase(ExtractFileExt(FileName)) = '.flow' then
+    Exit('import ''simba/flow.xpr'' as *; RunFlow(''' + StringReplace(ExpandFileName(FileName), '''', '''''', [rfReplaceAll]) + ''')');
   for i := 3 to ParamCount do
     if Copy(ParamStr(i), 1, 9) = '--source=' then Result := Copy(ParamStr(i), 10, MaxInt);
   Result := ReadFile(Result);
@@ -213,7 +217,10 @@ var
 begin
   Result := 1;
   Output := TOutput.Create;
-  Output.IsPascal := LowerCase(ExtractFileExt(FileName)) <> '.xpr';
+  case LowerCase(ExtractFileExt(FileName)) of
+    '.xpr', '.flow': Output.IsPascal := False;
+    else Output.IsPascal := True;
+  end;
   X := nil;
   try
     try

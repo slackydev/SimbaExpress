@@ -1,0 +1,48 @@
+// A program for test_flow.xpr to use: a form with a list. It writes what was done to
+// a file. Its arguments: the file, x, y, and "popup" for a message in the way
+import 'system/ui.xpr' as *
+
+var path := __Arg(__ArgCount() - 3)
+var win := Window('Little shop', 420, 340)
+win.PlaceAt(StrToInt(__Arg(__ArgCount() - 2), 0), StrToInt(__Arg(__ArgCount() - 1), 0))
+var what := Input().Hint('What')
+var list := List([])
+var all: array of String
+var total := Text('Nothing yet').Style('heading')
+var log := ''
+
+func Note(s: String)
+  ref log
+  log += s + Chr(10)
+  WriteFile(path, log)
+
+var popup := Window('News', 300, 140)
+var add := Button('Add to basket').Style('primary').OnClick(lambda()
+  ref all
+  if (what.Text = '') or popup.IsOpen then return
+  all.Append(what.Text)
+  list.Items := all
+  total.Text := 'Basket: ' + all.Len().ToStr() + ' things'
+  Note('add ' + what.Text)
+  what.Text := ''
+  // it comes when it wants to
+  if (__Arg(__ArgCount()) = 'popup') and (all.Len() = 1) then
+    win.After(60, lambda()
+      popup.Open()))
+popup.PlaceAt(win.Place.x + 60, win.Place.y + 50)
+popup.Kind(EWindowKind.Tool, win)
+popup.Content(Column([
+  Text('Subscribe to our news?').Style('title'),
+  Row([Spacer(), Button('No thanks').OnClick(lambda()
+    Note('popup closed')
+    popup.Close())])]))
+
+win.Content(Column([
+  Text('Little shop').Style('title'),
+  Row([what.Grow(), add]),
+  list.Grow(),
+  Row([total, Spacer(), Button('Order').OnClick(lambda()
+    Note('order')
+    win.Content(Column([Text('Thank you! Your number is 4711').Style('title')])))])
+]))
+win.Run()

@@ -1,0 +1,66 @@
+// Text that is read without a font: smooth, and of pixels after one example
+{$hints off}
+import 'check.xpr' as *
+import 'simba/reading.xpr' as *
+import 'system/ui/canvas.xpr' as UI
+
+func Drawn(s: String; size: Double; family: String): TImage
+  var f := if(family = '') UI::Font(size) else UI::Font(family, size)
+  var i := new UI::TImage(Int(Round(UI::MeasureText(s, f).w)) + 14, Int(Round(size * 2)))
+  i.Canvas.Rect(0, 0, i.Width, i.Height, $F4F4F4)
+  i.Canvas.Text(6, 4, s, $202020, f)
+  Result := new TImage(i.Width, i.Height)
+  var d: ^UInt32 := i.Sync().Data
+  for(var k := 0; k < i.Width * i.Height; k += 1) do Result.P.Pixels[k] := (d + k * 4)^
+
+var reader := new TTextReader()
+var first, last: Int
+for var s in ['Sign in with your name', 'Add to cart', 'Save as ..', 'Total: 42.50'] do
+  for var size in [13.0, 16.0, 20.0] do
+    var got := reader.Read(Drawn(s, size, ''))
+    Check(__TextIn(got, s, first, last) > 0.88, '"' + s + '" was read as "' + got + '"')
+
+Check(__TextIn('Welcome back, ann', 'Goblin', first, last) < 0.6, 'what is not there')
+Check((__TextIn('Attack Gobiin (level 5)', 'goblin', first, last) > 0.99) and (first = 7) and (last = 12), 'where it is in the line')
+var match: Single
+var line := Drawn('Cancel     Continue', 16, '')
+var place := reader.Find(line, 'continue', match)
+Check((match > 0.8) and (place.X1 > line.Width div 3), 'the place of a word')
+Check(reader.Read(new TImage(50, 20)) = '', 'nothing to read')
+
+func Spaced(s: String; size: Double): TImage
+  Result := new TImage(s.Len() * 14 + 10, Int(Round(size * 2)))
+  Result.Fill($F4F4F4)
+  var x := 4
+  for var c in s do
+    if Ord(c) = 32 then
+      x += 6
+      continue
+    var one := Drawn('' + c, size, '')
+    var ink := one.Finder.FindColor($202020, 40)
+    var place := ink.Bounds()
+    one := one.Copy([place.X1, 0, place.X2, one.Height - 1])
+    Result.DrawImage(one, [x, 0])
+    x += one.Width + 1
+
+// Letters of one colour with a black shadow, over something that is another one each time
+func Sharp(s: String; size: Double): TImage
+  var smooth := Spaced(s, size)
+  Result := new TImage(smooth.Width + 30, smooth.Height + 20)
+  for(var y := 0; y < Result.Height; y += 1) do
+    for(var x := 0; x < Result.Width; x += 1) do
+      Result.Pixel[x, y] := TColor(Random(60, 110) + Random(60, 130) * 256 + Random(20, 90) * 65536)
+  for(var under := 1; under >= 0; under -= 1) do
+    for(var y := 0; y < smooth.Height; y += 1) do
+      for(var x := 0; x < smooth.Width; x += 1) do
+        if (smooth.Pixel[x, y] and $FF) < 128 then
+          Result.Pixel[x + 10 + under, y + 8 + under] := if(under = 1) TColor(0) else TColor($00FFFF)
+
+var pixels := new TTextReader()
+Check(pixels.Learn(Sharp('Attack Goblin (level 5)', 13), 'Attack Goblin (level 5)'), 'a pixel font is learned')
+Check(pixels.Font != nil, 'and known as one')
+for(var i := 0; i < 5; i += 1) do
+  var got := pixels.Read(Sharp('Attack bat (level 5)', 13))
+  Check(got = 'Attack bat (level 5)', 'it is read over anything: ' + got)
+Check(not new TTextReader().LearnSharp(Drawn('Attack Goblin', 13, ''), 'Attack Goblin', 'AttackGoblin'), 'smooth text is no pixel font')
+Done()

@@ -1,0 +1,704 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Reads text without being given a font.
+
+  Text of a pixel font has the same pixels each time, so it is read by TPixelOCR, once
+  the letters were seen: Learn(image, text) takes them from an example, whatever is
+  behind the letters.
+
+  Smooth text differs a little each time. There the letters are told apart by their
+  nearest neighbours (kNN), after Jarl's article "A step into machine learning". The
+  examples are letters that are drawn here, in the fonts of this system, and what
+  Learn was given. What is near to nothing is a '?'.
+
+    var reader := new TTextReader()
+    print reader.Read(Target.GetImage([10, 10, 200, 30]))
+*)
+unit SimbaReading
+
+interface
+{$hints off}
+import 'simba/ocr.xpr' as *
+{$jit max}
+
+const __GRID := 8
+const __CELLS := 64
+
+type
+  // A letter that was seen. Heights are parts of the size of the font
+  TSeenLetter = class
+    var Value: Char
+    var Ink: array of Single        // how dark it is, in 8 rows of 8
+    var Aspect: Single              // width by height
+    var Rare: Single                // one that is seldom written has to be nearer
+    var Height, Top: Single         // Top is above the line that letters stand on
+
+  // A piece of a line that is a letter, or more that touch
+  __TInkBox = record
+    X1, Y1, X2, Y2: Int32
+
+  // How much each pixel is of the text: 0..1
+  TInk = class
+    var W, H: Int32
+    var A: array of Single
+
+  TReadLine = record
+    Text: String
+    Bounds: TBox
+    Doubt: Single                   // 0 is sure, 1 and more are guesses
+
+  TTextReader = class
+    var Letters: array of TSeenLetter
+    var Font: TPixelFont            // nil until a sharp text was learned
+    var Lines: array of TReadLine   // that Read has found
+    var Limit: Single               // what differs more is not known
+    private var FDrawn: Bool
+
+    constructor Create()
+      self.Limit := 0.075
+
+    // From an example. False if its letters could not be told apart
+    func Learn(image: TImage; text: String): Bool
+      var plain := __NoSpaces(text)
+      if plain = '' then return False
+      if self.LearnSharp(image, text, plain) then return True
+      return self.LearnSmooth(image, plain)
+
+    // The lines of it, with #10 between them
+    func Read(image: TImage): String
+      self.Lines := nil
+      if image.Width * image.Height = 0 then return ''
+      if self.Font != nil then
+        var ocr: TPixelOCR
+        ocr.Tolerance := 6
+        ocr.ShadowTolerance := 40
+        var lines := ocr.RecognizeLines(image, self.Font)
+        for(var i := 0; i < lines.Len(); i += 1) do
+          if lines[i].Len() < 2 then continue
+          var l: TReadLine
+          l.Text := lines[i]
+          l.Bounds := ocr.Matches[i].Bounds
+          self.Lines += l
+      // a font that was learned from this place reads it, or it is of another kind
+      if self.Lines.Len() = 0 then self.ReadSmooth(image)
+      for var l in self.Lines do
+        if Result != '' then Result += #10
+        Result += l.Text
+
+    // -- pixel fonts ---------------------------------------------------------------
+
+    // The colours that are there most often are tried, as the text can have more than
+    // one. It is right when there are as many shapes as letters, and nothing between
+    // the colour of a letter and that of its surroundings
+    func LearnSharp(image: TImage; text, plain: String): Bool
+      var colors := __Frequent(image, 10)
+      var mask := new TInk()
+      mask.W := image.Width
+      mask.H := image.Height
+      for(var skip := 0; skip < Min(3, colors.Len()); skip += 1) do
+        // skip: the background is there more often than the letters
+        mask.A := nil
+        mask.A.SetLen(mask.W * mask.H)
+        for(var i := skip; i < colors.Len(); i += 1) do
+          var before := mask.A[0..mask.A.Len()]
+          var dark := (Int32(colors[i] and $FF) + Int32((colors[i] shr 8) and $FF) + Int32((colors[i] shr 16) and $FF)) < 24
+          if dark then continue        // a shadow is black
+          for(var k := 0; k < mask.A.Len(); k += 1) do
+            if (image.P.Pixels[k] and $FFFFFF) = colors[i] then mask.A[k] := 1
+          var parts := __Blobs(mask, [0, 0, mask.W - 1, mask.H - 1])
+          if parts.Len() = plain.Len() then
+            if self.TakeSharp(image, mask, parts, text, plain) then return True
+          elif parts.Len() > plain.Len() then
+            mask.A := before           // that was something else
+      return False
+
+    func TakeSharp(image: TImage; mask: TInk; parts: array of __TInkBox; text, plain: String): Bool
+      // smooth letters have pixels between the two colours all around them
+      var top := Int32(mask.H)
+      for var b in parts do top := Min(top, b.Y1)
+      var edge := 0
+      var between := 0
+      var dark := 0
+      var under := 0
+      for var b in parts do
+        var first := UInt32($FF000000)
+        for(var y := b.Y1; y <= b.Y2; y += 1) do
+          for(var x := b.X1; x <= b.X2; x += 1) do
+            if mask.A[y * mask.W + x] = 0 then continue
+            var color := image.P.Pixels[y * mask.W + x] and $FFFFFF
+            if first = UInt32($FF000000) then first := color
+            if color != first then return False    // a letter has one colour
+            if (x + 1 < mask.W) and (y + 1 < mask.H) and (mask.A[(y + 1) * mask.W + x + 1] = 0) then
+              under += 1
+              if __Darkness(image, x + 1, y + 1) then dark += 1
+            for(var s := -1; s <= 1; s += 2) do
+              if (x + s < 1) or (x + s >= mask.W - 1) then continue
+              var i := y * mask.W + x + s
+              if mask.A[i] != 0 then continue
+              edge += 1
+              if __Between(image.P.Pixels[i - s], image.P.Pixels[i], image.P.Pixels[Max(i + s, 0)]) then between += 1
+      if (edge > 0) and (between * 100 > edge * 12) then return False
+      var shadow := (under > 0) and (dark * 100 >= under * 90)
+
+      var font := if(self.Font = nil) new TPixelFont() else self.Font
+      var gap := 99
+      var i := 0
+      for(var n := 0; n < text.Len(); n += 1) do
+        if text[n] <= #32 then
+          if (i > 0) and (i < parts.Len()) then gap := Min(gap, parts[i].X1 - parts[i - 1].X2 - 1)
+          continue
+        var b := parts[i]
+        i += 1
+        var known := False
+        for var g in font.Glyphs do
+          if g.Value = text[n] then known := True
+        if known then continue
+        // white is the letter, and red its shadow
+        var glyph := new TImage(b.X2 - b.X1 + 3, mask.H + 2)
+        for(var y := b.Y1; y <= b.Y2; y += 1) do
+          for(var x := b.X1; x <= b.X2; x += 1) do
+            if mask.A[y * mask.W + x] = 0 then continue
+            glyph.Pixel[x - b.X1, y - top] := $FFFFFF
+        if shadow then
+          for(var y := b.Y1; y <= b.Y2; y += 1) do
+            for(var x := b.X1; x <= b.X2; x += 1) do
+              if mask.A[y * mask.W + x] = 0 then continue
+              if (x + 1 < mask.W) and (y + 1 < mask.H) and (mask.A[(y + 1) * mask.W + x + 1] = 0) and __Darkness(image, x + 1, y + 1) then
+                glyph.Pixel[x + 1 - b.X1, y + 1 - top] := $0000FF
+        font.Add(text[n], glyph)
+      if gap = 99 then gap := Max(2, (mask.H - top) div 4)
+      gap := Max(2, gap * 3 div 4)    // a letter ends before the space around it does
+      font.SpaceWidth := if(font.SpaceWidth > 0) Min(font.SpaceWidth, Int32(gap)) else Int32(gap)
+      self.Font := font
+      return True
+
+    // -- smooth text ------------------------------------------------------------------
+
+    func LearnSmooth(image: TImage; plain: String): Bool
+      self.DrawLetters()
+      var ink := __InkOf(image)
+      var parts := __Blobs(ink, [0, 0, ink.W - 1, ink.H - 1])
+      if parts.Len() != plain.Len() then return False
+      // the size of the font, by what is known of these letters
+      var sizes, bases: array of Double
+      for(var i := 0; i < parts.Len(); i += 1) do
+        for var l in self.Letters do
+          if l.Value != plain[i] then continue
+          sizes += Double(parts[i].Y2 - parts[i].Y1 + 1) / l.Height
+          break
+      if sizes.Len() = 0 then return False
+      var size := __Middle(sizes)
+      for(var i := 0; i < parts.Len(); i += 1) do
+        for var l in self.Letters do
+          if l.Value != plain[i] then continue
+          bases += parts[i].Y1 + l.Top * size
+          break
+      var base := __Middle(bases)
+      for(var i := 0; i < parts.Len(); i += 1) do
+        var l := __Letter(ink, parts[i])
+        l.Value := plain[i]
+        l.Height := Single((parts[i].Y2 - parts[i].Y1 + 1) / size)
+        l.Top := Single((base - parts[i].Y1) / size)
+        self.Letters += l
+      return True
+
+    // The examples that nobody has to give
+    func DrawLetters()
+      if self.FDrawn then return
+      self.FDrawn := True
+      self.Letters += __Drawn()
+
+    // The nearest letter. size is 0 as long as it is not known
+    func Nearest(l: TSeenLetter; size, base: Double; b: __TInkBox; ref distance: Single): TSeenLetter
+      distance := 9
+      Result := nil
+      var high := Single(0)
+      var top := Single(0)
+      var slim := Single(Min(0.7, 0.12 * Min(b.X2 - b.X1 + 1, b.Y2 - b.Y1 + 1)))
+      if size > 0 then
+        high := Single((b.Y2 - b.Y1 + 1) / size)
+        top := Single((base - b.Y1) / size)
+      for var o in self.Letters do
+        // a pixel more or less is much for a comma, and little for an m
+        var d := Abs(o.Aspect - l.Aspect) / (o.Aspect + l.Aspect)
+        d := d * d * slim + o.Rare
+        if size > 0 then
+          var dh := high - o.Height
+          var dt := top - o.Top
+          d += (dh * dh + dt * dt) * Single(1.2)
+        if d >= distance then continue
+        for(var i := 0; i < __CELLS; i += 1) do
+          var e := l.Ink[i] - o.Ink[i]
+          d += e * e * Single(0.015625)
+        if d < distance then
+          distance := d
+          Result := o
+
+    func ReadSmooth(image: TImage)
+      self.DrawLetters()
+      var ink := __InkOf(image)
+      for var row in __Rows(ink) do self.ReadRow(ink, row)
+
+    func ReadRow(ink: TInk; row: __TInkBox)
+      var parts := __Blobs(ink, row)
+      if (parts.Len() = 0) or (parts.Len() > 300) then return
+      var size, base: Double
+      // first by shape alone, to see how large the font is and where the letters stand
+      for(var round := 0; round < 2; round += 1) do
+        var sizes, bases: array of Double
+        for var b in parts do
+          var d: Single
+          var n := self.Nearest(__Letter(ink, b), size, base, b, d)
+          if (n = nil) or (d > self.Limit) then continue
+          // these look the same in both sizes
+          if (round = 0) and (n.Value in ['c', 'C', 'o', 'O', '0', 's', 'S', 'v', 'V', 'w', 'W', 'x', 'X', 'z', 'Z', 'l', 'I', '1', '|', '.', ',', '-', '_', #39, 'u', 'U', 'p', 'P']) then continue
+          var s := Double(b.Y2 - b.Y1 + 1) / n.Height
+          sizes += s
+          bases += b.Y1 + n.Top * s
+        if sizes.Len() > 0 then
+          size := __Middle(sizes)
+          base := __Middle(bases)
+      if size = 0 then
+        // nothing but such letters: the largest of them are capitals or as high as one
+        var high := 0
+        for var b in parts do high := Max(high, b.Y2 - b.Y1 + 1)
+        size := high / 0.73
+        base := row.Y2 + 1
+
+      var space := __SpaceFrom(parts, size)
+      var line: TReadLine
+      line.Bounds := [parts[0].X1, row.Y1, parts[0].X2, row.Y2]
+      var doubt := 0.0
+      var count := 0
+      for(var i := 0; i < parts.Len(); i += 1) do
+        var b := parts[i]
+        if (i > 0) and (b.X1 - parts[i - 1].X2 - 1 > space) then line.Text += ' '
+        var cost: Single
+        var text := self.ReadBlob(ink, b, size, base, cost)
+        line.Text += text
+        count += text.Len()
+        doubt += cost
+        line.Bounds.X2 := Max(line.Bounds.X2, b.X2)
+      line.Text := __Likely(line.Text)
+      line.Doubt := Single(doubt / Max(count, 1) / self.Limit)
+      self.Lines += line
+
+    // One letter, or more that touch: then it is cut where the pieces are most like letters
+    func ReadBlob(ink: TInk; b: __TInkBox; size, base: Double; ref cost: Single): String
+      var n := self.Nearest(__Letter(ink, b), size, base, b, cost)
+      var wide := Int(b.X2 - b.X1 + 1)
+      if (n != nil) and (cost < self.Limit * Single(0.45)) then return '' + n.Value
+      var whole := if((n = nil) or (cost > self.Limit * 2)) '?' else '' + n.Value
+      if cost > self.Limit then cost := self.Limit * Single(1.5)
+      if (wide < size * 0.45) or (wide > 400) then return whole
+
+      var best: array of Single
+      var from: array of Int
+      var value: array of Char
+      best.SetLen(wide + 1)
+      from.SetLen(wide + 1)
+      value.SetLen(wide + 1)
+      var most := Int(Round(size * 1.1))
+      for(var x := 1; x <= wide; x += 1) do
+        best[x] := 1000
+        for(var w := 1; w <= Min(most, x); w += 1) do
+          if best[x - w] >= best[x] then continue
+          var p := __Shrunk(ink, [Int32(b.X1 + x - w), b.Y1, Int32(b.X1 + x - 1), b.Y2])
+          if p.Y2 < p.Y1 then continue
+          var d: Single
+          var m := self.Nearest(__Letter(ink, p), size, base, p, d)
+          if m = nil then continue
+          // a cut has to pay for itself
+          var c := best[x - w] + d + self.Limit * Single(0.12)
+          if d > self.Limit then c += self.Limit * 2
+          if c < best[x] then
+            best[x] := c
+            from[x] := x - w
+            value[x] := m.Value
+      if best[wide] >= 1000 then return whole
+      var text := ''
+      var x := wide
+      var pieces := 0
+      while x > 0 do
+        text := '' + value[x] + text
+        x := from[x]
+        pieces += 1
+      if (best[wide] / pieces >= self.Limit) or ((whole != '?') and (best[wide] >= cost)) then return whole
+      cost := best[wide]
+      return text
+
+// Where in the image it says that: text that is there in part will do, and one letter
+// in six can be wrong. (0, 0, -1, -1) if it is nowhere
+func TTextReader.Find(image: TImage; text: String; ref match: Single): TBox
+
+// (inside)
+func __NoSpaces(s: String): String
+func __Middle(list: array of Double): Double
+func __Darkness(image: TImage; x, y: Int32): Bool
+func __Between(a, b, c: UInt32): Bool
+func __Frequent(image: TImage; count: Int32): array of UInt32
+func __InkOf(image: TImage): TInk
+func __Blobs(ink: TInk; area: __TInkBox): array of __TInkBox
+func __Rows(ink: TInk): array of __TInkBox
+func __Shrunk(ink: TInk; b: __TInkBox): __TInkBox
+func __Letter(ink: TInk; b: __TInkBox): TSeenLetter
+func __Drawn(): array of TSeenLetter
+func __SpaceFrom(parts: array of __TInkBox; size: Double): Double
+func __Likely(s: String): String
+// How much of what is looked for is in the text, 0..1, and where it starts and ends
+func __TextIn(text, what: String; ref first, last: Int): Single
+
+implementation
+{$hints off}
+{$jit max}
+import 'system/ui/canvas.xpr' as UI
+
+const DARK := 0.38
+
+func __NoSpaces(s: String): String
+  Result := ''
+  for var c in s do
+    if c > #32 then Result += c
+
+func __Middle(list: array of Double): Double
+  for(var i := 1; i < list.Len(); i += 1) do
+    var v := list[i]
+    var k := i
+    while (k > 0) and (list[k - 1] > v) do
+      list[k] := list[k - 1]
+      k -= 1
+    list[k] := v
+  return if(list.Len() = 0) 0.0 else list[list.Len() div 2]
+
+func __Darkness(image: TImage; x, y: Int32): Bool
+  var p := image.P.Pixels[y * image.P.Width + x]
+  return Int32(p and $FF) + Int32((p shr 8) and $FF) + Int32((p shr 16) and $FF) < 90
+
+// b is on the way from a to c, as at the edge of a smooth letter
+func __Between(a, b, c: UInt32): Bool
+  var most := 0
+  for(var s := 0; s < 24; s += 8) do
+    var x := Int32((a shr s) and $FF)
+    var y := Int32((b shr s) and $FF)
+    var z := Int32((c shr s) and $FF)
+    if (y < Min(x, z) - 4) or (y > Max(x, z) + 4) then return False
+    most := Max(most, Min(Abs(x - y), Abs(y - z)))
+  return most > 12
+
+func __Frequent(image: TImage; count: Int32): array of UInt32
+  var keys: array of UInt32
+  var hits: array of Int32
+  keys.SetLen(8192)
+  hits.SetLen(8192)
+  for var p in image.P.Pixels do
+    var c := p and $FFFFFF
+    var i := Int32(((c * 2654435) shr 9) and 8191)
+    for(var n := 0; n < 64; n += 1) do
+      if hits[i] = 0 then keys[i] := c
+      if keys[i] = c then
+        hits[i] += 1
+        break
+      i := (i + 1) and 8191
+  for(var n := 0; n < count; n += 1) do
+    var best := 0
+    for(var i := 1; i < 8192; i += 1) do
+      if hits[i] > hits[best] then best := i
+    if hits[best] < 3 then return Result
+    Result += keys[best]
+    hits[best] := 0
+
+// The background is what there is most of, and ink is what is far from it
+func __InkOf(image: TImage): TInk
+  Result := new TInk()
+  Result.W := image.Width
+  Result.H := image.Height
+  Result.A.SetLen(image.P.Pixels.Len())
+  var back := __Frequent(image, 1)
+  if back.Len() = 0 then return Result
+  var r := Single((back[0] shr 16) and $FF)
+  var g := Single((back[0] shr 8) and $FF)
+  var b := Single(back[0] and $FF)
+  var most := Single(0)
+  for(var i := 0; i < Result.A.Len(); i += 1) do
+    var p := image.P.Pixels[i]
+    var dr := Single((p shr 16) and $FF) - r
+    var dg := Single((p shr 8) and $FF) - g
+    var db := Single(p and $FF) - b
+    var d := Single(Sqrt(dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11))
+    Result.A[i] := d
+    if d > most then most := d
+  if most < 20 then
+    for(var i := 0; i < Result.A.Len(); i += 1) do Result.A[i] := 0
+    return Result
+  for(var i := 0; i < Result.A.Len(); i += 1) do Result.A[i] := Result.A[i] / most
+
+func __Shrunk(ink: TInk; b: __TInkBox): __TInkBox
+  func RowHas(y: Int32): Bool
+    for(var x := b.X1; x <= b.X2; x += 1) do
+      if ink.A[y * ink.W + x] > DARK then return True
+    return False
+  while (b.Y1 <= b.Y2) and not RowHas(b.Y1) do b.Y1 += 1
+  while (b.Y2 >= b.Y1) and not RowHas(b.Y2) do b.Y2 -= 1
+  return b
+
+// Lines of text: rows with ink, and none between them
+func __Rows(ink: TInk): array of __TInkBox
+  var start := -1
+  for(var y := 0; y <= ink.H; y += 1) do
+    var any := False
+    if y < ink.H then
+      for(var x := 0; x < ink.W; x += 1) do
+        if ink.A[y * ink.W + x] > DARK then
+          any := True
+          break
+    if any and (start < 0) then start := y
+    if (not any) and (start >= 0) then
+      // the dots of i alone belong to what is below them
+      if y - start >= 5 then Result += [Int32(0), Int32(start), Int32(ink.W - 1), Int32(y - 1)]
+      elif y < ink.H then
+        var below := y
+        while (below < Min(ink.H, y + 2)) do
+          var more := False
+          for(var x := 0; x < ink.W; x += 1) do
+            if ink.A[below * ink.W + x] > DARK then more := True
+          if more then break
+          below += 1
+        if below < Min(ink.H, y + 2) then continue
+      start := -1
+
+// What hangs together, from left to right. Parts above each other are one: i, = and %
+func __Blobs(ink: TInk; area: __TInkBox): array of __TInkBox
+  var w := ink.W
+  var seen: array of Bool
+  seen.SetLen(ink.A.Len())
+  var stack: array of Int32
+  var found: array of __TInkBox
+  for(var x := area.X1; x <= area.X2; x += 1) do
+    for(var y := area.Y1; y <= area.Y2; y += 1) do
+      var i := y * w + x
+      if seen[i] or (ink.A[i] <= DARK) then continue
+      var b: __TInkBox := [x, y, x, y]
+      stack := [Int32(i)]
+      seen[i] := True
+      while stack.Len() > 0 do
+        var at_ := stack.Pop()
+        var ax := at_ % w
+        var ay := at_ div w
+        b.X1 := Min(b.X1, ax)
+        b.Y1 := Min(b.Y1, ay)
+        b.X2 := Max(b.X2, ax)
+        b.Y2 := Max(b.Y2, ay)
+        for(var ny := Max(ay - 1, area.Y1); ny <= Min(ay + 1, area.Y2); ny += 1) do
+          for(var nx := Max(ax - 1, area.X1); nx <= Min(ax + 1, area.X2); nx += 1) do
+            var k := ny * w + nx
+            if seen[k] or (ink.A[k] <= DARK) then continue
+            seen[k] := True
+            stack += k
+      found += b
+  // by where they start
+  for(var i := 1; i < found.Len(); i += 1) do
+    var b := found[i]
+    var k := i
+    while (k > 0) and (found[k - 1].X1 > b.X1) do
+      found[k] := found[k - 1]
+      k -= 1
+    found[k] := b
+  for var b in found do
+    var last := Result.Len() - 1
+    if last >= 0 then
+      var o := Result[last]
+      var both := Min(o.X2, b.X2) - Max(o.X1, b.X1) + 1
+      if both * 2 > Min(o.X2 - o.X1, b.X2 - b.X1) + 1 then
+        Result[last] := [Min(o.X1, b.X1), Min(o.Y1, b.Y1), Max(o.X2, b.X2), Max(o.Y2, b.Y2)]
+        continue
+    Result += b
+
+// Its ink in 8 by 8 parts, each the mean of what it covers
+func __Letter(ink: TInk; b: __TInkBox): TSeenLetter
+  Result := new TSeenLetter()
+  Result.Ink.SetLen(__CELLS)
+  var w := Double(b.X2 - b.X1 + 1)
+  var h := Double(b.Y2 - b.Y1 + 1)
+  Result.Aspect := Single(w / h)
+  // a dot or a line is not made as wide as a letter
+  var side := Max(w, h * 0.35)
+  var tall := Max(h, w * 0.35)
+  var left := b.X1 - (side - w) / 2
+  var top := b.Y1 - (tall - h) / 2
+  var sx := side / __GRID
+  var sy := tall / __GRID
+  var most := Single(0)
+  for(var cy := 0; cy < __GRID; cy += 1) do
+    var y1 := top + cy * sy
+    var y2 := y1 + sy
+    for(var cx := 0; cx < __GRID; cx += 1) do
+      var x1 := left + cx * sx
+      var x2 := x1 + sx
+      var sum := 0.0
+      for(var y := Int(Floor(y1)); y < y2; y += 1) do
+        if (y < b.Y1) or (y > b.Y2) then continue
+        var hy := Min(y2, y + 1.0) - Max(y1, Double(y))
+        for(var x := Int(Floor(x1)); x < x2; x += 1) do
+          if (x < b.X1) or (x > b.X2) then continue
+          sum += ink.A[y * ink.W + x] * hy * (Min(x2, x + 1.0) - Max(x1, Double(x)))
+      var v := Single(sum / (sx * sy))
+      Result.Ink[cy * __GRID + cx] := v
+      if v > most then most := v
+  if most > 0 then
+    for(var i := 0; i < __CELLS; i += 1) do Result.Ink[i] := Result.Ink[i] / most
+
+// The gaps between words are larger than those in them: where the difference is
+func __SpaceFrom(parts: array of __TInkBox; size: Double): Double
+  var gaps: array of Double
+  for(var i := 1; i < parts.Len(); i += 1) do
+    var g := Double(parts[i].X1 - parts[i - 1].X2 - 1)
+    var k := gaps.Len()
+    gaps += g
+    while (k > 0) and (gaps[k - 1] > g) do
+      gaps[k] := gaps[k - 1]
+      k -= 1
+    gaps[k] := g
+  Result := size * 0.24
+  var most := size * 0.07
+  for(var i := 1; i < gaps.Len(); i += 1) do
+    var mid := (gaps[i] + gaps[i - 1]) / 2
+    if (gaps[i] - gaps[i - 1] > most) and (mid > size * 0.13) and (mid < size * 0.6) then
+      most := gaps[i] - gaps[i - 1]
+      Result := mid
+
+// l and I, and 0 and O, are often the same shape. What is beside them tells
+func __Likely(s: String): String
+  Result := ''
+  for(var i := 0; i < s.Len(); i += 1) do
+    var c := s[i]
+    var before := if(i > 0) s[i - 1] else #32
+    var next := if(i + 1 < s.Len()) s[i + 1] else #32
+    // past a comma or point in a number
+    if (before in ['.', ',']) and (i > 1) then before := s[i - 2]
+    var small := (before in ['a'..'z']) or (next in ['a'..'z'])
+    var digits := (before in ['0'..'9']) or ((next in ['0'..'9']) and not (before in ['a'..'z', 'A'..'Z']))
+    if c in ['O', 'D', 'o'] then
+      if (before in ['0'..'9']) and not (next in ['a'..'z', 'A'..'Z']) then c := #48
+    elif c in ['I', 'l', '|', '1', '!', '['] then
+      if digits and (c != #33) and (c != #91) then c := #49
+      elif small and (before in ['a'..'z', 'A'..'Z']) then c := #108
+      elif small and (c = #49) then c := #108
+      elif (c = #124) and small then c := #73
+    Result += c
+
+var _drawn: array of TSeenLetter
+
+func __Drawn(): array of TSeenLetter
+  ref _drawn
+  if _drawn.Len() > 0 then return _drawn
+  const SIZES: array[0..4] of Double := [11.0, 12.0, 14.0, 17.0, 24.0]
+  const CELL := 40
+  var widths: array of Double       // a font that is not there is drawn as another one
+  for var family in ['', 'Arial', 'Segoe UI', 'Verdana', 'Tahoma', 'DejaVu Sans', 'Liberation Sans', 'Times New Roman', 'Georgia', 'Courier New'] do
+    var probe := if(family = '') UI::Font(50) else UI::Font(family, 50)
+    var width := UI::MeasureText('The quick brown fox, 1234', probe).w
+    if width in widths then continue
+    widths += width
+    for var weight in [400, 700] do
+      if (weight = 700) and (family in ['Times New Roman', 'Courier New']) then continue
+      for var size in SIZES do
+        var img := new UI::TImage(16 * CELL, 6 * CELL)
+        var font := if(family = '') UI::Font(size, weight) else UI::Font(family, size, weight)
+        img.Canvas.Rect(0, 0, 16 * CELL, 6 * CELL, 0)
+        var ascent := UI::MeasureText('A', font).ascent
+        for(var c := 33; c < 127; c += 1) do
+          img.Canvas.Text(((c - 32) % 16) * CELL + 4, ((c - 32) div 16) * CELL + 4, '' + Chr(c), $FFFFFF, font)
+        var ink := new TInk()
+        ink.W := 16 * CELL
+        ink.H := 6 * CELL
+        ink.A.SetLen(ink.W * ink.H)
+        var data: ^UInt32 := img.Sync().Data
+        for(var i := 0; i < ink.A.Len(); i += 1) do ink.A[i] := Single(((data + i * 4)^ shr 8) and $FF) / 255
+        for(var c := 33; c < 127; c += 1) do
+          var x := Int32(((c - 32) % 16) * CELL)
+          var y := Int32(((c - 32) div 16) * CELL)
+          var b := __Shrunk(ink, [x, y, x + CELL - 1, y + CELL - 1])
+          if b.Y2 < b.Y1 then continue
+          for(var side := 0; side < 2; side += 1) do
+            while b.X1 < b.X2 do
+              var at_ := if(side = 0) b.X1 else b.X2
+              var any := False
+              for(var k := b.Y1; k <= b.Y2; k += 1) do
+                if ink.A[k * ink.W + at_] > DARK then any := True
+              if any then break
+              if side = 0 then b.X1 += 1
+              else b.X2 -= 1
+          var l := __Letter(ink, b)
+          l.Value := Chr(c)
+          if l.Value in ['{', '}', '[', ']', '|', '~', '^', '_', #96, #92, ';', '<', '>'] then l.Rare := Single(0.02)
+          l.Height := Single((b.Y2 - b.Y1 + 1) / size)
+          l.Top := Single((y + 4 + ascent - b.Y1) / size)
+          // a thin line can be too faint to be seen: that is not the letter then
+          if (l.Height < 0.22) and not (l.Value in ['-', '_', '.', ',', #39, #34, #96, '~']) then continue
+          _drawn += l
+  return _drawn
+
+// Letters that look alike are the same one here
+func Alike(a, b: Char): Bool
+  func Class_(c: Char): Char
+    if c in ['A'..'Z'] then c := Chr(Ord(c) + 32)
+    if c in ['1', 'i', '|', '!', 'j'] then return #108
+    if c = #48 then return #111
+    if c = #53 then return #115
+    if c = #56 then return #98
+    return c
+  return Class_(a) = Class_(b)
+
+// Edit distance, where the text can go on before and after what is looked for. A
+// space is worth less than a letter
+func __TextIn(text, what: String; ref first, last: Int): Single
+  var m := what.Len()
+  first := 0
+  last := -1
+  if (m = 0) or (text = '') then return 0
+  var row, start: array of Double
+  row.SetLen(m + 1)
+  start.SetLen(m + 1)
+  for(var k := 1; k <= m; k += 1) do row[k] := row[k - 1] + (if(Ord(what[k - 1]) <= 32) 0.3 else 1.0)
+  var best := row[m]
+  for(var i := 1; i <= text.Len(); i += 1) do
+    var corner := row[0]
+    var cornerFrom := start[0]
+    row[0] := 0
+    start[0] := i
+    var skip := if(Ord(text[i - 1]) <= 32) 0.3 else 1.0
+    for(var k := 1; k <= m; k += 1) do
+      var same := corner + (if(Alike(text[i - 1], what[k - 1])) 0.0 else 1.0)
+      var more := row[k] + skip
+      var less := row[k - 1] + (if(Ord(what[k - 1]) <= 32) 0.3 else 1.0)
+      corner := row[k]
+      var from := cornerFrom
+      cornerFrom := start[k]
+      if (more < same) and (more <= less) then
+        same := more
+        from := start[k]
+      elif less < same then
+        same := less
+        from := start[k - 1]
+      row[k] := same
+      start[k] := from
+    if row[m] < best then
+      best := row[m]
+      first := Int(Round(start[m]))
+      last := i - 1
+  return Single(Max(0.0, 1 - best / m))
+
+func TTextReader.Find(image: TImage; text: String; ref match: Single): TBox
+  match := 0
+  Result := [0, 0, -1, -1]
+  self.Read(image)
+  for var l in self.Lines do
+    var first, last: Int
+    var s := __TextIn(l.Text, text, first, last)
+    if s > match then
+      match := s
+      // letters are taken to be equally wide: near enough to click on
+      var n := l.Text.Len()
+      var w := Double(l.Bounds.X2 - l.Bounds.X1 + 1)
+      Result := [Int32(Round(l.Bounds.X1 + w * first / n)), l.Bounds.Y1, Int32(Round(l.Bounds.X1 + w * (last + 1) / n)), l.Bounds.Y2]

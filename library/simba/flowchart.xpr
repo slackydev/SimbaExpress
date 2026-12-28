@@ -1,0 +1,645 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  A flowchart that does something: steps, and the wires between them. This is what the
+  chart editor changes and what is in a .flow file. It knows nothing of the screen:
+  TFlow in simba/flow.xpr walks from step to step and does them.
+
+  What a step can be is told by FlowKinds(). A new kind is an entry there, and a case
+  in TFlow.Act.
+*)
+unit SimbaFlowChart
+
+interface
+{$hints off}
+
+type
+  // What can be filled in. Kind is one of
+  //   line, text, number, keys, code     something to type
+  //   a|b|c                              one of these
+  //   look                               a thing on the screen: look.kind, look.picture ..
+  //   expect                             what has to happen after it: expect.kind ..
+  TFlowField = class
+    var Name, Title, Kind, Default, Hint: String
+
+  TFlowKind = class
+    var Name, Title, Icon, Group, Hint: String
+    var Yes, No: String              // what is said at its two ways out. '' if it has none
+    var Asks: Bool                   // no is an answer, and not a failure
+    var Fields: array of TFlowField
+    func Has(kind: String): Bool
+      for var f in self.Fields do
+        if f.Kind = kind then return True
+      return False
+
+
+// (inside) what is so when nothing was filled in, and the parts of a file
+func FlowParts(s, between: String): array of String   // 'a|b' as its parts
+func FlowNumber(s: String; default: Double): Double
+func FlowText(x: Double): String
+func FlowKinds(): array of TFlowKind
+func FlowKind(name: String): TFlowKind
+func DefaultOf(kind: TFlowKind; name: String): String
+func Find_(s, what: String; start: Int): Int
+func FirstLine(s: String): String
+func Pack(s: String): String
+func Unpack(s: String): String
+func Lines(text: String): array of String
+func After(s, head: String): String
+func LookText(s: TFlowStep): String
+const NL := Chr(10) + ''
+const HEAD := 'SimbaExpress flowchart 1'
+
+type
+  TFlowStep = class
+    var Id: Int                      // from 1
+    var Kind: TFlowKind
+    var X, Y: Double
+    var Yes, No: Int                 // the steps that come after it, 0 for none
+    var Names, Values: array of String
+    // what was filled in, or what it is without that
+    property __index__(name: String): String
+      for(var i := 0; i < self.Names.Len(); i += 1) do
+        if self.Names[i] = name then return self.Values[i]
+      return DefaultOf(self.Kind, name)
+
+    property __index__(name: String; value: String)
+      for(var i := 0; i < self.Names.Len(); i += 1) do
+        if self.Names[i] = name then
+          self.Values[i] := value
+          return
+      self.Names.Append(name)
+      self.Values.Append(value)
+
+    func Copy(): TFlowStep
+      Result := new TFlowStep()
+      Result.Id := self.Id
+      Result.Kind := self.Kind
+      Result.X := self.X
+      Result.Y := self.Y
+      Result.Yes := self.Yes
+      Result.No := self.No
+      Result.Names := self.Names[0..self.Names.Len()]
+      Result.Values := self.Values[0..self.Values.Len()]
+
+    // the name it was given, or what it does in a few words
+    func Caption(): String
+      return if(self['title'] != '') self['title'] else self.Kind.Title
+
+    func Detail(): String
+      var s := self
+      switch s.Kind.Name of
+        case 'type':    return FirstLine(s['text'])
+        case 'press':   return s['keys']
+        case 'scroll':  return s['steps']
+        case 'open':    return s['what']
+        case 'wait':    return s['seconds'] + ' s'
+        case 'compare': return s['a'] + ' ' + s['how'] + ' ' + s['b']
+        case 'each':    return FlowParts(s['list'], NL).Len().ToStr() + ' lines, as %' + s['name'] + '%'
+        case 'times':   return s['count']
+        case 'copy', 'read': return 'as %' + s['name'] + '%'
+        case 'put':     return '%' + s['name'] + '% is ' + s['value']
+        case 'write':   return s['text'] + ' to ' + s['file']
+        case 'say', 'stop': return s['text']
+        case 'logic':   return FirstLine(s['code'])
+        case 'chart':   return s['file']
+        case 'drag':    return s['dx'] + ', ' + s['dy'] + '  ' + LookText(s)
+      return if(s.Kind.Has('look')) LookText(s) else ''
+
+
+  TFlowPicture = class
+    var Name, Data: String           // as TImage.SaveToString has it
+    var Says: String                 // the text in it, for one that teaches to read
+
+  TFlowChart = class
+    var Steps: array of TFlowStep
+    var Pictures: array of TFlowPicture
+    var Folder: String               // where its files are, for one that was saved
+
+    func Add(kind: String; x, y: Double): TFlowStep
+      if FlowKind(kind) = nil then raise new Exception('There is no step "' + kind + '"')
+      Result := new TFlowStep()
+      Result.Id := self.NewId()
+      Result.Kind := FlowKind(kind)
+      Result.X := x
+      Result.Y := y
+      self.Steps.Append(Result)
+
+    func Step(id: Int): TFlowStep
+      for var s in self.Steps do
+        if s.Id = id then return s
+      return nil
+
+    func Start(): TFlowStep
+      for var s in self.Steps do
+        if s.Kind.Name = 'start' then return s
+      return nil
+
+    // and all wires that go to it
+    func Remove(s: TFlowStep)
+      var left: array of TFlowStep
+      for var o in self.Steps do
+        if o.Id = s.Id then continue
+        if o.Yes = s.Id then o.Yes := 0
+        if o.No = s.Id then o.No := 0
+        left.Append(o)
+      self.Steps := left
+
+    func NewId(): Int
+      Result := 1
+      for var s in self.Steps do Result := Max(Result, s.Id + 1)
+
+    // its name. The same picture is there once
+    func AddPicture(name, data: String): String
+      for var p in self.Pictures do
+        if p.Data = data then return p.Name
+      var free := name
+      var n := 1
+      while self.Picture(free) != '' do
+        n += 1
+        free := name + n.ToStr()
+      var p := new TFlowPicture()
+      p.Name := free
+      p.Data := data
+      self.Pictures.Append(p)
+      return free
+
+    func PictureOf(name: String): TFlowPicture
+      for var p in self.Pictures do
+        if p.Name = name then return p
+      return nil
+    func Picture(name: String): String
+      for var p in self.Pictures do
+        if p.Name = name then return p.Data
+      return ''
+
+    // Some of its steps as a chart: a snippet, for Insert. Wires to others are cut
+    func Part(ids: array of Int): String
+      var c := new TFlowChart()
+      for var s in self.Steps do
+        if s.Id in ids then c.Steps.Append(s.Copy())
+      for var s in c.Steps do
+        if not (s.Yes in ids) then s.Yes := 0
+        if not (s.No in ids) then s.No := 0
+      for var p in self.Pictures do
+        if p.Says = '' then c.Pictures.Append(p)
+      return c.Save()
+
+    // Puts the steps of another chart into this one, and says which they are
+    func Insert(text: String; x, y: Double): array of Int
+      var c := new TFlowChart()
+      c.Load(text)
+      var ids: array of Int
+      if c.Steps.Len() = 0 then return ids
+      var left := c.Steps[0].X
+      var top := c.Steps[0].Y
+      for var s in c.Steps do
+        left := Min(left, s.X)
+        top := Min(top, s.Y)
+      var names: array of String
+      for var p in c.Pictures do
+        names.Append(self.AddPicture(p.Name, p.Data))
+        if p.Says != '' then self.PictureOf(names[names.Len() - 1]).Says := p.Says
+      func Renamed(all: String): String
+        Result := ''
+        for var name in FlowParts(all, '|') do
+          for(var i := 0; i < names.Len(); i += 1) do
+            if c.Pictures[i].Name = name then
+              Result += (if(Result = '') '' else '|') + names[i]
+              break
+      var more := self.NewId()
+      for var s in c.Steps do
+        // there is one start
+        if (s.Kind.Name = 'start') and (self.Start() != nil) then continue
+        var o := s.Copy()
+        o.Id := s.Id + more
+        if o.Yes != 0 then o.Yes += more
+        if o.No != 0 then o.No += more
+        o.X += x - left
+        o.Y += y - top
+        for var name in ['look.picture', 'expect.picture'] do
+          if o[name] != '' then o[name] := Renamed(o[name])
+        self.Steps.Append(o)
+        ids.Append(o.Id)
+      return ids
+
+    // without the pictures that nothing uses
+    func Save(): String
+      var used: array of String
+      Result := HEAD + NL
+      for var s in self.Steps do
+        Result += NL + 'step ' + s.Id.ToStr() + ' ' + s.Kind.Name + NL
+        Result += 'at=' + Int(Round(s.X)).ToStr() + ',' + Int(Round(s.Y)).ToStr() + NL
+        if s.Yes != 0 then Result += 'yes=' + s.Yes.ToStr() + NL
+        if s.No != 0 then Result += 'no=' + s.No.ToStr() + NL
+        for(var i := 0; i < s.Names.Len(); i += 1) do
+          if s.Values[i] = DefaultOf(s.Kind, s.Names[i]) then continue
+          Result += s.Names[i] + '=' + Pack(s.Values[i]) + NL
+          if (s.Names[i] = 'look.picture') or (s.Names[i] = 'expect.picture') then used += FlowParts(s.Values[i], '|')
+      for var p in self.Pictures do
+        if (p.Name in used) or (p.Says != '') then
+          Result += NL + 'picture ' + p.Name + NL + (if(p.Says = '') '' else 'says=' + Pack(p.Says) + NL) + p.Data + NL
+
+    func Load(text: String)
+      self.Steps := []
+      self.Pictures := []
+      var s: TFlowStep
+      var p: TFlowPicture
+      var lines := Lines(text)
+      if lines[0] != HEAD then raise new Exception('This is not a flowchart of SimbaExpress')
+      for(var i := 1; i < lines.Len(); i += 1) do
+        var line := lines[i]
+        if line = '' then
+          s := nil
+          p := nil
+          continue
+        if p != nil then
+          if After(line, 'says=') != '' then p.Says := Unpack(After(line, 'says='))
+          else p.Data += line
+          continue
+        if s != nil then
+          var k := Find_(line, '=', 0)
+          if k < 0 then raise new Exception('Line ' + (i + 1).ToStr() + ' of the flowchart cannot be read')
+          var name := line[0..k]
+          var value := Unpack(line[k + 1..line.Len()])
+          switch name of
+            case 'yes': s.Yes := Int(Round(FlowNumber(value, 0)))
+            case 'no':  s.No  := Int(Round(FlowNumber(value, 0)))
+            case 'at':
+              var xy := FlowParts(value + ',0', ',')
+              s.X := FlowNumber(xy[0], 0)
+              s.Y := FlowNumber(xy[1], 0)
+            else s[name] := value
+        elif After(line, 'step ') != '' then
+          var parts := FlowParts(line + '  ', ' ')
+          s := self.Add(parts[2], 0, 0)
+          s.Id := Int(Round(FlowNumber(parts[1], 0)))
+        elif After(line, 'picture ') != '' then
+          p := new TFlowPicture()
+          p.Name := After(line, 'picture ')
+          self.Pictures.Append(p)
+        else
+          raise new Exception('Line ' + (i + 1).ToStr() + ' of the flowchart cannot be read')
+      // a wire to nowhere is none
+      for var o in self.Steps do
+        if self.Step(o.Yes) = nil then o.Yes := 0
+        if self.Step(o.No) = nil then o.No := 0
+
+    // what is missing: the step, and what it is
+    func Problems(ref at_: array of Int): array of String
+      var list: array of String
+      var places: array of Int
+      func Say(s: TFlowStep; what: String)
+        list.Append(s.Caption() + ': ' + what)
+        places.Append(s.Id)
+      func Look(s: TFlowStep; name: String)
+        if s[name + '.kind'] = 'colour' then
+          if s[name + '.color'] = '' then Say(s, 'click "Take from the screen" to choose a colour')
+        elif s[name + '.kind'] = 'text' then
+          if s[name + '.text'] = '' then Say(s, 'which text should it look for?')
+        elif s[name + '.kind'] != 'place' then
+          if s[name + '.picture'] = '' then Say(s, 'click "Take from the screen" to show it what to look for')
+
+      if self.Start() = nil then
+        list.Append('There is no Start')
+        places.Append(0)
+      elif self.Start().Yes = 0 then Say(self.Start(), 'wire it to the first step')
+      for var s in self.Steps do
+        if s.Kind.Has('look') and not ((s.Kind.Name = 'copy') and (s['select'][0] in ['n', 'C'])) then Look(s, 'look')
+        if s.Kind.Has('expect') and (s['expect.kind'] in ['a picture shows up', 'a picture goes away']) and (s['expect.picture'] = '') then
+          Say(s, 'which picture tells that it worked?')
+        if (s.Kind.Name = 'open') and (s['what'] = '') then Say(s, 'what should it open?')
+        if (s.Kind.Name = 'each') and (s['list'] = '') then Say(s, 'the list is empty')
+      at_ := places
+      return list
+
+
+// Steps that were done two or more times in a row become a loop. What was typed
+// differs from one time to the next: that is the list. Same tells if two steps look
+// for the same thing. True if there was something to fold
+type TSameStep = lambda(TFlowStep, TFlowStep): Bool
+func FoldLoops(chart: TFlowChart; same: TSameStep): Bool
+
+// Puts the steps where they can be read: along the wires, in rows
+func Arrange(chart: TFlowChart)
+
+implementation
+{$hints off}
+
+const QUOTE := Chr(39) + ''
+
+func Find_(s, what: String; start: Int): Int
+  for(var i := start; i + what.Len() <= s.Len(); i += 1) do
+    var k := 0
+    while (k < what.Len()) and (s[i + k] = what[k]) do k += 1
+    if k = what.Len() then return i
+  return -1
+
+func FlowParts(s, between: String): array of String
+  var start := 0
+  while True do
+    var i := Find_(s, between, start)
+    if i < 0 then break
+    Result.Append(s[start..i])
+    start := i + between.Len()
+  Result.Append(s[start..s.Len()])
+
+func FlowNumber(s: String; default: Double): Double
+  var i := 0
+  var minus := (s.Len() > 0) and (Ord(s[0]) = 45)
+  if minus then i := 1
+  var digits := 0
+  var part := 0.0
+  Result := 0
+  while i < s.Len() do
+    var c := Ord(s[i])
+    if (c >= 48) and (c <= 57) then
+      digits += 1
+      if part = 0 then Result := Result * 10 + (c - 48)
+      else
+        Result += (c - 48) * part
+        part /= 10
+    elif ((c = 46) or (c = 44)) and (part = 0) then part := 0.1
+    else return default
+    i += 1
+  if digits = 0 then return default
+  if minus then Result := -Result
+
+func FlowText(x: Double): String
+  var n := Int(Round(x * 1000))
+  var sign := if(n < 0) '-' else ''
+  n := Abs(n)
+  Result := sign + (n div 1000).ToStr()
+  if n % 1000 = 0 then return Result
+  var part := (n % 1000 + 1000).ToStr()[1..4]
+  while Ord(part[part.Len() - 1]) = 48 do part := part[0..part.Len() - 1]
+  Result += '.' + part
+
+// -- the kinds ---------------------------------------------------------------------
+
+var _kinds: array of TFlowKind
+
+func Field(name, title, kind: String; default: String = ''; hint: String = ''): TFlowField
+  Result := new TFlowField()
+  Result.Name := name
+  Result.Title := title
+  Result.Kind := kind
+  Result.Default := default
+  Result.Hint := hint
+
+func Kind(group, name, title, icon, hint, yes, no: String; fields: array of TFlowField): TFlowKind
+  ref _kinds
+  Result := new TFlowKind()
+  Result.Group := group
+  Result.Name := name
+  Result.Title := title
+  Result.Icon := icon
+  Result.Hint := hint
+  Result.Yes := yes
+  Result.No := no
+  Result.Fields := fields
+  _kinds.Append(Result)
+
+func FlowKinds(): array of TFlowKind
+  ref _kinds
+  if _kinds.Len() > 0 then return _kinds
+  const DONE := 'done'
+  const FAILED := 'failed'
+  var look   := Field('look', 'On what', 'look')
+  var expect := Field('expect', 'It worked when', 'expect')
+  var wait   := Field('wait', 'Look for it up to, in seconds', 'number', '10')
+
+  Kind('Begin', 'start', 'Start', 'play', 'Here it begins', 'go', '', [])
+  Kind('Begin', 'seen', 'Whenever this shows up', 'bell',
+    'For what can come at any time, such as a message in the way. If a step cannot go on and this is there, the steps after this one are done first', 'then', '',
+    [Field('look', 'What shows up', 'look')])
+
+  Kind('Do', 'click', 'Click', 'select', 'Finds something on the screen and clicks on it', DONE, FAILED,
+    [look, Field('button', 'How', 'left|double|right|middle|only point at it', 'left'), expect, wait])
+  Kind('Do', 'type', 'Type a text', 'text', 'Types a text where the cursor is. %name% is what was kept under that name', DONE, '',
+    [Field('text', 'Text', 'text')])
+  Kind('Do', 'press', 'Press keys', 'hash', 'Such as Enter, Ctrl+S or Alt+F4', DONE, '',
+    [Field('keys', 'Keys', 'line', 'Enter', 'Enter, Ctrl+S, F5 ..'), Field('hold', 'Hold them down, in seconds', 'number', '0')])
+  Kind('Do', 'drag', 'Drag', 'move', 'Takes hold of something, moves it and lets go', DONE, FAILED,
+    [look, Field('dx', 'To the right, in pixels', 'number', '100'), Field('dy', 'Down, in pixels', 'number', '0'), expect, wait])
+  Kind('Do', 'scroll', 'Scroll', 'down', 'Turns the mouse wheel', DONE, '',
+    [Field('steps', 'So many clicks of the wheel, up is less than 0', 'number', '3')])
+  Kind('Do', 'open', 'Open', 'link', 'Opens a website, a file or a program', DONE, FAILED,
+    [Field('what', 'Website, file or program', 'line', '', 'https://example.org')])
+  Kind('Do', 'wait', 'Wait a while', 'clock', 'It is better to wait for something: "Is it there?" does', DONE, '',
+    [Field('seconds', 'Seconds', 'number', '1')])
+
+  Kind('Ask', 'there', 'Is it there?', 'eye', 'Looks for something on the screen, and waits for it if you like', 'yes', 'no',
+    [Field('look', 'What', 'look'), Field('wait', 'Wait for it up to, in seconds', 'number', '0')]).Asks := True
+  Kind('Ask', 'gone', 'Is it gone?', 'hidden', 'Waits until something is no longer on the screen', 'yes', 'no',
+    [Field('look', 'What', 'look'), Field('wait', 'Wait up to, in seconds', 'number', '10')]).Asks := True
+  Kind('Ask', 'compare', 'Compare', 'question', 'Is what was kept the same as something else?', 'yes', 'no',
+    [Field('a', 'This', 'line', '%text%'), Field('how', 'Is it', 'the same as|not the same as|in it:|more than|less than', 'the same as'), Field('b', 'That', 'line')]).Asks := True
+
+  Kind('Repeat', 'each', 'Next from a list', 'list', 'Takes one line after the other. Wire the last step back to it', 'next', 'no more',
+    [Field('list', 'The list, a line each', 'text'), Field('name', 'Keep it as', 'line', 'item', 'Used as %item%')]).Asks := True
+  Kind('Repeat', 'times', 'So many times', 'refresh', 'Wire the last step back to it', 'again', 'enough',
+    [Field('count', 'How often', 'line', '10')]).Asks := True
+
+  Kind('Keep', 'copy', 'Copy a text', 'copy', 'Selects a text, copies it and keeps it', DONE, FAILED,
+    [Field('select', 'Select it with', 'nothing, it is selected|two clicks, a word|three clicks, a line|Ctrl+A, all of it', 'three clicks, a line'),
+     Field('look', 'On what', 'look'), Field('name', 'Keep it as', 'line', 'text', 'Used as %text%'), wait])
+  Kind('Keep', 'read', 'Read a text', 'zoom-in', 'Reads what is written somewhere and keeps it. The dot of the picture is where to read', DONE, FAILED,
+    [Field('look', 'Where', 'look'), Field('width', 'So wide, 0 is as wide as the picture', 'number', '0'), Field('height', 'So high', 'number', '0'), Field('name', 'Keep it as', 'line', 'text', 'Used as %text%'), wait])
+  Kind('Keep', 'put', 'Keep a value', 'edit', 'Gives something a name', DONE, '',
+    [Field('name', 'Name', 'line', 'text'), Field('value', 'Value', 'line')])
+  Kind('Keep', 'write', 'Write to a file', 'save', 'Adds a line to a file', DONE, FAILED,
+    [Field('file', 'File', 'line', 'results.txt'), Field('text', 'Line', 'line', '%text%')])
+  Kind('Keep', 'say', 'Say', 'info', 'Shows a line in the output', DONE, '',
+    [Field('text', 'Text', 'line')])
+
+  Kind('End', 'stop', 'Stop', 'stop', 'Ends here', '', '',
+    [Field('text', 'And say', 'line')])
+  Kind('More', 'logic', 'Logic', 'code', 'A few lines in words: set, add, if, repeat, say ..', 'yes', 'no',
+    [Field('code', 'What to do', 'logic', 'if text contains "ready"' + NL + '  answer yes' + NL + 'otherwise' + NL + '  answer no')]).Asks := True
+  Kind('More', 'chart', 'Do another chart', 'layers', 'Goes through a chart that was saved, and comes back', DONE, FAILED,
+    [Field('file', 'File', 'line')])
+  return _kinds
+
+func FlowKind(name: String): TFlowKind
+  for var k in FlowKinds() do
+    if k.Name = name then return k
+  return nil
+
+// -- a step -------------------------------------------------------------------------
+
+func DefaultOf(kind: TFlowKind; name: String): String
+  for var f in kind.Fields do
+    if f.Name = name then return f.Default
+  switch name of
+    case 'look.kind':     return 'picture'
+    case 'look.match':    return '85'
+    case 'look.pick':     return 'the best one'
+    case 'look.least':    return '20'
+    case 'look.gap':      return '3'
+    case 'look.dx', 'look.dy', 'look.x', 'look.y', 'look.tolerance': return '0'
+    case 'look.space':    return 'HSL'
+    case 'look.mods':     return '1,1,1'
+    case 'expect.kind':   return 'I do not check'
+    case 'expect.match':  return '85'
+    case 'expect.wait':   return '5'
+    case 'tries':         return '3'
+  return ''
+
+func FirstLine(s: String): String
+  var i := Find_(s, NL, 0)
+  return if(i < 0) s else s[0..i] + ' ..'
+
+func LookText(s: TFlowStep): String
+  switch s['look.kind'] of
+    case 'picture': return if(s['look.picture'] = '') 'no picture yet' else ''
+    case 'text':    return if(s['look.text'] = '') 'no text yet' else '"' + s['look.text'] + '"' + (if(s['look.near'] = '') '' else ' ' + s['look.near'])
+    case 'colour':  return if(s['look.color'] = '') 'no colour yet' else s['look.pick']
+  return if(s['look.window'] = '') 'at ' + s['look.x'] + ', ' + s['look.y'] else s['look.window'] + ' at ' + s['look.x'] + ', ' + s['look.y']
+
+// -- the chart ------------------------------------------------------------------------
+
+// a value is on one line
+func Pack(s: String): String
+  Result := ''
+  for var c in s do
+    if Ord(c) = 92 then Result += '\\'
+    elif Ord(c) = 10 then Result += '\n'
+    elif Ord(c) != 13 then Result += c
+func Unpack(s: String): String
+  Result := ''
+  var i := 0
+  while i < s.Len() do
+    if (Ord(s[i]) = 92) and (i + 1 < s.Len()) then
+      i += 1
+      Result += if(Ord(s[i]) = 110) NL else '' + s[i]
+    else
+      Result += s[i]
+    i += 1
+
+func Lines(text: String): array of String
+  var start := 0
+  for(var i := 0; i <= text.Len(); i += 1) do
+    if (i = text.Len()) or (Ord(text[i]) = 10) then
+      var stop := i
+      if (stop > start) and (Ord(text[stop - 1]) = 13) then stop -= 1
+      Result.Append(text[start..stop])
+      start := i + 1
+
+func After(s, head: String): String
+  return if((s.Len() > head.Len()) and (s[0..head.Len()] = head)) s[head.Len()..s.Len()] else ''
+
+// -- loops --------------------------------------------------------------------------------
+
+func SameDeed(a, b: TFlowStep; same: TSameStep; ref differs: Bool): Bool
+  differs := False
+  if a.Kind.Name != b.Kind.Name then return False
+  switch a.Kind.Name of
+    case 'type':
+      differs := a['text'] != b['text']
+      return True
+    case 'press':  return a['keys'] = b['keys']
+    case 'click':  return (a['button'] = b['button']) and same(a, b)
+    case 'drag':   return (Abs(FlowNumber(a['dx'], 0) - FlowNumber(b['dx'], 0)) < 12) and (Abs(FlowNumber(a['dy'], 0) - FlowNumber(b['dy'], 0)) < 12) and same(a, b)
+    case 'open':   return a['what'] = b['what']
+  return False
+
+// Text that has % in it is not to be taken for a name
+func FoldLoops(chart: TFlowChart; same: TSameStep): Bool
+  // the steps as they were done, in a line
+  var line: array of TFlowStep
+  var at_ := chart.Start()
+  if at_ = nil then return False
+  at_ := chart.Step(at_.Yes)
+  while (at_ != nil) and (line.Len() < 1000) do
+    line.Append(at_)
+    at_ := chart.Step(at_.Yes)
+
+  // the longest stretch that is made of the same few steps
+  var bestFrom := 0
+  var bestSize := 0
+  var bestTimes := 0
+  for(var size := 1; size <= line.Len() div 2; size += 1) do
+    for(var from := 0; from + 2 * size <= line.Len(); from += 1) do
+      var times := 1
+      while from + (times + 1) * size <= line.Len() do
+        var fits := True
+        for(var i := 0; fits and (i < size); i += 1) do
+          var differs: Bool
+          fits := SameDeed(line[from + i], line[from + times * size + i], same, differs)
+        if not fits then break
+        times += 1
+      // one key pressed twice is no loop
+      if (times < 2) or ((size = 1) and (times < 3)) then continue
+      if size * times > bestSize * bestTimes then
+        bestFrom := from
+        bestSize := size
+        bestTimes := times
+  if bestTimes < 2 then return False
+
+  // what differs in the texts, a list for each
+  var first := line[bestFrom]
+  var last := line[bestFrom + bestSize - 1]
+  var after := if(bestFrom + bestSize * bestTimes < line.Len()) line[bestFrom + bestSize * bestTimes].Id else 0
+  var loops: array of TFlowStep
+  for(var i := 0; i < bestSize; i += 1) do
+    var s := line[bestFrom + i]
+    if s.Kind.Name != 'type' then continue
+    var list := s['text']
+    var differs := False
+    for(var t := 1; t < bestTimes; t += 1) do
+      var other := line[bestFrom + t * bestSize + i]['text']
+      if other != s['text'] then differs := True
+      list += NL + other
+    if not differs then continue
+    var each := chart.Add('each', 0, 0)
+    each['list'] := list
+    each['name'] := if(loops.Len() = 0) 'item' else 'item' + (loops.Len() + 1).ToStr()
+    s['text'] := '%' + each['name'] + '%'
+    loops.Append(each)
+  if loops.Len() = 0 then
+    var often := chart.Add('times', 0, 0)
+    often['count'] := bestTimes.ToStr()
+    loops.Append(often)
+
+  for var s in chart.Steps do
+    if (s.Yes = first.Id) and (s.Id != line[bestFrom + bestSize - 1].Id) then s.Yes := loops[0].Id
+  for(var i := 0; i < loops.Len(); i += 1) do
+    loops[i].Yes := if(i + 1 < loops.Len()) loops[i + 1].Id else first.Id
+    loops[i].No := after
+  for(var i := bestSize; i < bestSize * bestTimes; i += 1) do chart.Remove(line[bestFrom + i])
+  last.Yes := loops[0].Id
+  // Remove has cut the wires to what is gone, and not this one
+  for var l in loops do l.No := after
+  return True
+
+func Arrange(chart: TFlowChart)
+  const WIDE := 290.0
+  const HIGH := 190.0
+  const COLUMNS := 4
+  var placed: array of Int
+  var row := 0
+  func Follow(s: TFlowStep)
+    var column := 0
+    while (s != nil) and not (s.Id in placed) do
+      if column = COLUMNS then
+        column := 0
+        row += 1
+      s.X := 40 + column * WIDE
+      s.Y := 40 + row * HIGH
+      placed.Append(s.Id)
+      column += 1
+      s := chart.Step(s.Yes)
+    if column > 0 then row += 1
+
+  if chart.Start() != nil then Follow(chart.Start())
+  // then what the red wires go to, and what is left
+  var i := 0
+  while i < placed.Len() do
+    var s := chart.Step(chart.Step(placed[i]).No)
+    if (s != nil) and not (s.Id in placed) then Follow(s)
+    i += 1
+  for var s in chart.Steps do
+    if (s.Kind.Name = 'seen') and not (s.Id in placed) then Follow(s)
+  for var s in chart.Steps do
+    if not (s.Id in placed) then Follow(s)
