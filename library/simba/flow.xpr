@@ -137,7 +137,7 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
 func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
 func TFlow.Use(chart: TFlowChart)
 // From the start to the end. False if it was stopped by a step
-func TFlow.Run(): Bool
+func TFlow.Run(first: Int = 0): Bool
 func TFlow.See(area: TBox): TSight
 func TFlow.LookOf(s: TFlowStep): TLook
 // Looks until it is there, and takes care of what is in the way
@@ -171,7 +171,6 @@ func TFlow.Changed_(now: TSight): Bool
 
 // Goes through a chart in a file
 func RunFlow(path: String): Bool
-  return new TFlow(path).Run()
 
 // The process of --without=, whose windows are not looked at
 func HiddenProcess(): Int
@@ -418,18 +417,28 @@ func HiddenProcess(): Int
     if __Arg(i).StartsWith('--without=') then return __Arg(i).After('=').ToInt(0)
   return 0
 var _hidden := HiddenProcess()
+func HiddenArea(): TBox
+  Result := [0, 0, -1, -1]
+  for(var i := 1; i <= __ArgCount(); i += 1) do
+    if not __Arg(i).StartsWith('--without-area=') then continue
+    var p := FlowParts(__Arg(i).After('='), ',')
+    if p.Len() = 4 then Result := [Int32(Round(FlowNumber(p[0], 0))), Int32(Round(FlowNumber(p[1], 0))), Int32(Round(FlowNumber(p[2], -1))), Int32(Round(FlowNumber(p[3], -1)))]
+var _hiddenArea := HiddenArea()
 
 func TFlow.See(area: TBox): TSight
-  ref _hidden
+  ref _hidden, _hiddenArea
   var all := self.Screen.Bounds
   if area.X2 < area.X1 then area := all
   area := area.Clip(all)
   if (area.X2 < area.X1) or (area.Y2 < area.Y1) then return nil
   Result := new TSight(self.Screen.GetImage(area), area.TopLeft)
   if _hidden = 0 then return Result
+  var without: array of TBox
+  if _hiddenArea.X2 > 0 then without += _hiddenArea
   for var w in GetVisibleWindows() do
-    if w.GetPID() != _hidden then continue
-    var b := w.GetBounds().Offset(-area.X1, -area.Y1).Clip(Result.Image.Bounds())
+    if w.GetPID() = _hidden then without += w.GetBounds()
+  for var o in without do
+    var b := o.Offset(-area.X1, -area.Y1).Clip(Result.Image.Bounds())
     for(var y := b.Y1; y <= b.Y2; y += 1) do
       for(var x := b.X1; x <= b.X2; x += 1) do
         Result.Image.P.Pixels[y * Result.Image.P.Width + x] := $FF000000
@@ -977,6 +986,16 @@ func TFlow.AskUser(s: TFlowStep): Int
     Sleep(300)
   return s.Id
 
+// --folder= is where its files are, if it is not where the chart is, and --from= is the
+// step to begin with
+func RunFlow(path: String): Bool
+  var flow := new TFlow(path)
+  var first := 0
+  for(var i := 1; i <= __ArgCount(); i += 1) do
+    if __Arg(i).StartsWith('--folder=') then flow.Chart.Folder := __Arg(i).After('=')
+    if __Arg(i).StartsWith('--from=') then first := __Arg(i).After('=').ToInt(0)
+  return flow.Run(first)
+
 func TryStep(path: String; id: Int)
   var flow := new TFlow(path)
   var s := flow.Chart.Step(id)
@@ -1001,12 +1020,12 @@ func TFlow.Walk(first: Int)
     if s = nil then return
     id := self.Next(s)
 
-func TFlow.Run(): Bool
+func TFlow.Run(first: Int = 0): Bool
   var spots: array of Int
   var wrong := self.Chart.Problems(spots)
   if wrong.Len() > 0 then raise new EFlowError(wrong.Join(#10))
   try
-    self.Walk(self.Chart.Start().Id)
+    self.Walk(if(first != 0) first else self.Chart.Start().Id)
     return True
   except on E: __EStop do
     return False

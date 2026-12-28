@@ -15,7 +15,8 @@ interface
 { What the program exits with. With Check the script is only compiled }
 function RunScript(const FileName: string; Check: Boolean): Int32;
 { The editor, which is a script too }
-function RunEditor: Int32;
+{ main.xpr is the editor for scripts, flow.xpr that for flowcharts. }
+function RunEditor(const Name: string): Int32;
 
 { library/, ide/ and Express's system/ are found from here }
 function HomeDir: string;
@@ -261,14 +262,14 @@ begin
   end;
 end;
 
-function RunEditor: Int32;
+function RunEditor(const Name: string): Int32;
 var X: TExpress;
 begin
   Result := 1;
   X := nil;
   try
     X := Prepare;
-    X.CompileFile(HomeDir + 'ide' + PathDelim + 'main.xpr');
+    X.CompileFile(HomeDir + 'ide' + PathDelim + Name);
     X.Run;
     Result := 0;
   except

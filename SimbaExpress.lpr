@@ -3,7 +3,8 @@
   Licensed under the Apache License, Version 2.0, see LICENSE.
 
     SimbaExpress [files]                              the editor
-    SimbaExpress --run script [--target=N] [args]     runs a script
+    SimbaExpress --flow [file]                        the editor for flowcharts
+    SimbaExpress --run script [--target=N] [args]     runs a script, or a flowchart
     SimbaExpress --check script                       only compiles it
 }
 program SimbaExpress;
@@ -33,6 +34,7 @@ begin
     {$IFDEF WINDOWS}
     FreeConsole; // of its own; the editor has windows
     {$ENDIF}
-    ExitCode := RunEditor;
+    if ParamStr(1) = '--flow' then ExitCode := RunEditor('flow.xpr')
+    else                           ExitCode := RunEditor('main.xpr');
   end;
 end.

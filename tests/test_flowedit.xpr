@@ -1,0 +1,111 @@
+// The editor for flowcharts, without a screen to look at: the mouse and the keys are
+// made up, and the window is painted into an image
+{$hints off}
+import 'system/ui.xpr' as *
+import 'ide/settings.xpr' as *
+import 'ide/flowedit.xpr' as *
+import 'ide/flowpick.xpr' as *
+import 'ide/host.xpr' as *
+import 'simba/flowchart.xpr' as Model
+
+var failed := 0
+func Expect(ok: Bool; what: String)
+  ref failed
+  if ok then return
+  failed += 1
+  print 'FAILED:', what
+
+var folder := 'flowedit-test-' + ProcessId().ToStr()
+MakeFolder(folder)
+var settings := new TSettings()
+settings.Folder := folder
+var ed := new TFlowEditor('', settings, folder)
+ed.win.Render(1)
+
+func ButtonNamed(w: TWidget; caption: String): TButton
+  if (w is TButton) and (TButton(w).Caption = caption) then return TButton(w)
+  for var k in w.Kids do
+    var b := ButtonNamed(k, caption)
+    if b != nil then return b
+  return nil
+func Push(caption: String)
+  var b := ButtonNamed(TStage(ed.win.Inside).Root, caption)
+  if b = nil then raise new Exception('There is no button ' + caption)
+  ed.win.Click(b)
+  ed.win.Advance(20)
+  ed.win.Render(1)
+
+Push('Next from a list')
+Push('Click')
+Push('Type a text')
+Expect(ed.Chart.Steps.Len() = 4, 'three steps and the start')
+var each := ed.Chart.Step(ed.Chart.Start().Yes)
+Expect((each != nil) and (each.Kind.Name = 'each'), 'each step comes after the one before')
+var click := ed.Chart.Step(each.Yes)
+Expect((click.Kind.Name = 'click') and (ed.Chart.Step(click.Yes).Kind.Name = 'type'), 'in the order they were added')
+var before := ed.Chart.Save()
+ed.win.Key('Ctrl+Z')
+Expect(ed.Chart.Steps.Len() = 3, 'undone')
+ed.win.Key('Ctrl+Y')
+Expect(ed.Chart.Save() = before, 'and done again')
+
+// every kind of step has a form that can be painted, in both themes
+for var theme in ['dark', 'light'] do
+  UseTheme(theme)
+  for var k in Model::FlowKinds() do
+    ed.AddNext(k.Name)
+    ed.win.Render(0.5)
+UseTheme('dark')
+Expect(ed.Chart.Steps.Len() > 40, 'one of each')
+
+// a part of it as a snippet
+var many := ed.Chart.Steps.Len()
+ed.CopySteps()
+ed.PasteSteps(Clipboard())
+Expect(ed.Chart.Steps.Len() = many + 1, 'copied and pasted')
+ed.TidyUp()
+ed.Path := folder + '/x.flow'
+Expect(ed.DoSave(), 'saved')
+var again := new TFlowEditor(folder + '/x.flow', settings, folder)
+Expect(again.Chart.Save() = ed.Chart.Save(), 'it is the same when it is opened again')
+
+// pointing at something in a picture of the screen
+var img := new TImage(300, 200)
+img.Canvas.Rect(0, 0, 300, 200, $204060)
+img.Canvas.RoundRect(100, 80, 90, 30, 6, $E0E0E0)
+img.Canvas.Text(120, 86, 'Hello', $202020)
+img.Canvas.Circle(40, 40, 12, $E03030)
+img.Save(folder + '/shot.png')
+var shot := LoadShot(folder + '/shot.png')
+var took: TPicked
+var picker := new TPicker(shot, ['picture', 'colour', 'text', 'place'], 'Point at it', lambda(p: TPicked)
+  ref took
+  took := p)
+picker.win.Render(1)
+func At_(x, y: Int; kind: EPen)
+  ref picker
+  var p := new TPenPoint()
+  p.Kind := kind
+  p.X := x
+  p.Y := y
+  picker.Pen(p)
+At_(125, 95, EPen.Down)
+At_(125, 95, EPen.Up)
+var a := picker.Now.Area
+Expect((a.X1 <= 120) and (a.X1 > 90) and (a.X2 >= 150) and (a.Y1 < 92) and (a.Y2 > 98), 'a click takes the word: ' + a.X1.ToStr() + ',' + a.Y1.ToStr() + ',' + a.X2.ToStr() + ',' + a.Y2.ToStr())
+At_(125, 95, EPen.Down)
+At_(125, 95, EPen.Up)
+a := picker.Now.Area
+Expect((a.X1 <= 100) and (a.X2 >= 188) and (a.Y1 <= 80) and (a.Y2 >= 108), 'and one more the button that it is on')
+picker.Use('colour')
+At_(40, 40, EPen.Down)
+At_(40, 40, EPen.Up)
+Expect((picker.Now.Count > 380) and (picker.Now.Count < 480), 'the colour of the spot, and of nothing else: ' + picker.Now.Count.ToStr())
+picker.win.Render(1)
+picker.Take()
+Expect(took = picker.Now, 'taken')
+
+for var f in ListFolder(folder) do
+  if not f.IsFolder then EraseFile(f.Path)
+EraseFile(folder)
+if failed > 0 then raise new Exception(failed.ToStr() + ' checks failed')

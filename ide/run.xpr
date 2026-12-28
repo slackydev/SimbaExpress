@@ -27,7 +27,7 @@ type
     var OnText: TLineProc_         // in the thread of the job
     var OnTell: TTellProc          // in the thread of the window
     private var FHandle: Pointer
-    private var FSend: String
+    private var FSend: array of String
     private var FStopAt: Double    // when it is ended the hard way
 
     constructor Create(args: array of String; folder: String)
@@ -54,9 +54,9 @@ type
           rest := rest[start..rest.Len()]
           continue
         if ended then break
-        if self.FSend != '' then
-          var word := self.FSend
-          self.FSend := ''
+        if self.FSend.Len() > 0 then
+          var word := self.FSend[0]
+          self.FSend.Delete(0)
           WriteProcess(self.FHandle, word + Chr(10))
         if self.Cancelled or ((self.FStopAt > 0) and (MarkTime() > self.FStopAt)) then StopProcess(self.FHandle)
         Sleep(5)
@@ -76,12 +76,16 @@ type
 
     func Pause(yes: Bool)
       self.Paused := yes
-      self.FSend  := if(yes) 'pause' else 'resume'
+      self.FSend.Append(if(yes) 'pause' else 'resume')
+
+    // An answer for a script that asked. EditorWord() has it there
+    func Say(word: String)
+      self.FSend.Append('word ' + word)
 
     // It gets a second to clean up
     func Stop()
       if self.FStopAt > 0 then return
-      self.FSend   := 'stop'
+      self.FSend.Append('stop')
       self.FStopAt := MarkTime() + 1000
 
   // 'path:12:5: error: what is wrong'
