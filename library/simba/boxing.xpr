@@ -23,6 +23,8 @@ type
 func PixelsIn(pixels: array of UInt32; width, height: Int): TPixelsIn
 // False if there is nothing to be seen near this place
 func BoxAround(ref p: TPixelsIn; x, y: Int; ref box: TBoxed): Bool
+// How many pixels are another colour than the one at their right or below them
+func Edges(ref p: TPixelsIn; l, t, r, b: Int): Int
 // The next larger one that is calm, for a thing that is there more than once
 func Wider(ref p: TPixelsIn; ref box: TBoxed; most: Int = 420): Bool
 // Colours that are on a thing and not beside it: $RRGGBB, for BestColor

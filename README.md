@@ -46,6 +46,8 @@ press Record, do the work once or a few times, press F8, and there is a chart of
 
 - **It looks for things, and not for places.** A step knows the thing it clicks by how it looks, by its colour or
   by its text, and it is found when the window has moved, or the page has another size.
+- **It knows one from another.** The X of a window is red when the mouse is on it, so its picture is the one from before the
+  mouse came. Of many that look the same it takes the one that has the same things around it, in the same line and window.
 - **What was done over and over is a loop.** Texts that were another each time become its list. For work that
   repeats, record it two or three times: that also shows what stays the same.
 - **Games.** Say when you start to record that things move there. Colours are looked for then, and what shows up at
@@ -53,7 +55,9 @@ press Record, do the work once or a few times, press F8, and there is a chart of
   record at least two on the same kind of thing.
 - **When it cannot go on, it asks.** Show it what to do, and that is in the chart from then on. "Whenever this shows
   up" does the same for a popup that can come at any time.
-- **Everything can be changed**: the wires, the fields, the pictures. Selected steps can be kept as a snippet
+- **Everything can be changed**: the wires, the fields, the pictures. Pull either end of a wire to another box, or select two
+  boxes and connect them from the menu of the right button. A picture can be reframed, and a text that was read wrong can
+  be corrected, or looked for in a part of the line only. Selected steps can be kept as a snippet
   (Ctrl+K) and put in other charts. A "Logic" step holds a few lines in words, for what boxes are clumsy at:
 
   ```
@@ -72,8 +76,7 @@ press Record, do the work once or a few times, press F8, and there is a chart of
 | `--run work.flow` | runs a chart without the editor |
 | `--run work.flow --record` | records until F8. `--game`: things move there |
 
-The wheel of the mouse is not recorded: take the Scroll step from the list. What is typed while it records is in the
-file as it is, so do not record a password. The chart is a control of Express, `Flowchart()` of `system/ui.xpr`,
+What is typed while it records is in the file as it is, so do not record a password. The chart is a control of Express, `Flowchart()` of `system/ui.xpr`,
 for programs of any kind.
 
 ## Two languages

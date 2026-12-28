@@ -350,7 +350,7 @@ type
 
 // Where in the image it says that: text that is there in part will do, and one letter
 // in six can be wrong. (0, 0, -1, -1) if it is nowhere
-func TTextReader.Find(image: TImage; text: String; ref match: Single): TBox
+func TTextReader.Find(image: TImage; text: String; ref match: Single; part: String = ''): TBox
 
 // (inside)
 func __NoSpaces(s: String): String
@@ -711,13 +711,18 @@ func __TextIn(text, what: String; ref first, last: Int): Single
       last := i - 1
   return Single(Max(0.0, 1 - best / m))
 
-func TTextReader.Find(image: TImage; text: String; ref match: Single): TBox
+func TTextReader.Find(image: TImage; text: String; ref match: Single; part: String = ''): TBox
   match := 0
   Result := [0, 0, -1, -1]
   self.Read(image)
   for var l in self.Lines do
     var first, last: Int
     var s := __TextIn(l.Text, text, first, last)
+    // what stands before or after it in the line, if it has to be the begin, the end or all
+    var over := 0
+    if part in ['all of it', 'its begin'] then over += __NoSpaces(l.Text[0..first]).Len()
+    if part in ['all of it', 'its end'] then over += __NoSpaces(l.Text[last + 1..l.Text.Len()]).Len()
+    if over > 0 then s := Single(s * Max(text.Len(), 1) / (Max(text.Len(), 1) + over * 2))
     if s > match then
       match := s
       // letters are taken to be equally wide: near enough to click on

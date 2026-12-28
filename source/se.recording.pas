@@ -4,7 +4,6 @@
 
   What the user does with the mouse and the keyboard, for a recording. A thread looks
   many times a second, so that nothing is lost while a script is busy with a picture.
-  The wheel is not here: no system tells about it without a hook in all programs.
 }
 unit se.recording;
 {$I se.inc}
@@ -16,13 +15,14 @@ uses
 
 procedure WatchInput(Yes: Boolean);
 { The next thing that happened, or nothing: how many milliseconds ago it was,
-  what (1 and 2 a button goes down and up, 3 and 4 a key), which, x and y. }
+  what (1 and 2 a button goes down and up, 3 and 4 a key, 5 the wheel), which,
+  x and y. Of the wheel it is how far it was turned: more than 0 is down. }
 function NextInput: TInt32Array;
 
 implementation
 
 uses
-  SysUtils, Classes, se.window;
+  SysUtils, Classes, se.window, se.wheel;
 
 type
   TWatch = class(TThread)
@@ -62,9 +62,11 @@ begin
   // what is down already is not a part of it
   DownKeys(WereKeys);
   for B := EMouseButton.LEFT to EMouseButton.MIDDLE do WereButtons[B] := MouseIsDown(B);
+  StartWheel;
   while not Terminated do
   begin
-    Sleep(6);
+    i := Turned(6);
+    if i <> 0 then Add(5, i);
     for B := EMouseButton.LEFT to EMouseButton.MIDDLE do
     begin
       Buttons[B] := MouseIsDown(B);
@@ -76,6 +78,7 @@ begin
     WereButtons := Buttons;
     WereKeys := Keys;
   end;
+  StopWheel;
 end;
 
 procedure WatchInput(Yes: Boolean);

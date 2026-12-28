@@ -26,6 +26,14 @@ var match: Single
 var line := Drawn('Cancel     Continue', 16, '')
 var place := reader.Find(line, 'continue', match)
 Check((match > 0.8) and (place.X1 > line.Width div 3), 'the place of a word')
+// only a part of the line, or its begin, its end, or all of it
+for var part in ['a part of it', 'its begin', 'its end', 'all of it'] do
+  reader.Find(line, 'continue', match, part)
+  Check((match > 0.8) = (part in ['a part of it', 'its end']), 'continue is ' + part + ': ' + match.ToStr())
+  reader.Find(line, 'cancel', match, part)
+  Check((match > 0.8) = (part in ['a part of it', 'its begin']), 'cancel is ' + part + ': ' + match.ToStr())
+  reader.Find(line, 'cancel continue', match, part)
+  Check(match > 0.8, 'the whole line is ' + part + ': ' + match.ToStr())
 Check(reader.Read(new TImage(50, 20)) = '', 'nothing to read')
 
 // A pixel font: how wide a letter is, and its rows as the bits of a number

@@ -1,0 +1,428 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What is on what in a picture. The edges cut it into regions of one fill, and a region
+  that is inside of another one lies on it: a letter on a button, the button on a dialog.
+  After SolveZTopology of Jarl's ACA tool, on a grid of labels instead of a tree of points.
+
+    import 'simba/regions.xpr' as *
+    var regions := new TRegions(img)
+    for var o in regions.Items do print o.Z, o.Box
+
+    var box: TBox
+    if ObjectAt(img, [200, 100], box) then img.Copy(box).Save('button.png')
+*)
+unit SimbaRegions
+
+interface
+{$hints off}
+import 'simba/image.xpr' as *
+import 'simba/target.xpr' as *
+{$jit max}
+
+type
+  TRegion = record
+    Box: TBox
+    Area: Int                       // of its own fill, without what lies on it
+    Parent: Int                     // what it lies on, or -1
+    Z: Int                          // 0 is the ground
+    AtBorder: Bool                  // it goes on outside of the picture
+    Color: UInt32                   // $RRGGBB
+
+  TRegions = class
+    var Items: array of TRegion
+    var Part: TBox                  // of the picture, that was looked at
+    private var FLabels: array of Int32
+    private var FWidth, FHeight: Int
+
+    // tolerance is that of FindEdges. soft: edges can be spread over a few pixels
+    constructor Create(img: TImage; tolerance: Single; part: TBox; soft: Bool = False)
+      self.Part := part.Clip(img.Bounds())
+      self.Solve(img, tolerance, soft)
+    constructor Create(img: TImage; tolerance: Single = 6)
+      self.Part := img.Bounds()
+      self.Solve(img, tolerance, False)
+
+func TRegions.Solve(img: TImage; tolerance: Single; soft: Bool)
+// Marks the edges that a smooth letter or a rounded button has: no step from a pixel to
+// the next one is large, but it is another colour a few pixels on, and stays that. A
+// gradient goes on, and is no edge
+func TRegions.SoftEdges(img: TImage; tolerance: Single; labels: array of Int32; reach: Int)
+// The number of the topmost one at a place, or -1. On an edge it is one beside it
+func TRegions.Topmost(p: TPoint): Int
+// So much of its box is filled by it and by what lies on it, 0..1
+func TRegions.Filled(i: Int): Double
+// With its frame
+func TRegions.Outline(i: Int): TBox
+
+// All that is one with what is at a place, when what lies under it is taken away: the
+// stripes of a sword are regions of their own, and lie on the same ground. X2 < 0 if it is
+// too large for a thing
+func TRegions.Body(p: TPoint; under: Int): TBox
+// The lines at a place that touch each other: what is drawn there, and not the thing next
+// to it, that may be a few pixels away. X2 < 0 if it is too large for a thing
+func TRegions.Drawn(p: TPoint): TBox
+
+// The thing at a place that has a fill or a frame of its own: a button, not its letters.
+// quick: about where it is, in a fifth of the time
+func ObjectAt(img: TImage; p: TPoint; ref box: TBox; quick: Bool = False): Bool
+// The even fill at a place, without what is written on it: the lit item of a menu, not the menu
+func FillAt(img: TImage; p: TPoint; ref box: TBox): Bool
+// What this thing lies on: the line of a list, a dialog. False if it is the ground
+func GroundOf(img: TImage; thing: TBox; ref box: TBox): Bool
+
+implementation
+{$hints off}
+{$jit max}
+
+func Far(a, b: UInt32): Int
+  return Abs(Int((a shr 16) and 255) - Int((b shr 16) and 255)) + Abs(Int((a shr 8) and 255) - Int((b shr 8) and 255)) + Abs(Int(a and 255) - Int(b and 255))
+
+func TRegions.SoftEdges(img: TImage; tolerance: Single; labels: array of Int32; reach: Int)
+  var least := Int(Round(tolerance * 4.4167 * 1.5))      // as a sum of three channels
+  var pixels := img.P.Pixels
+  // along the rows, and then down the columns
+  for(var way := 0; way < 2; way += 1) do
+    var many := if(way = 0) self.FHeight else self.FWidth
+    var long := if(way = 0) self.FWidth else self.FHeight
+    var step := if(way = 0) 1 else img.Width
+    var mark := if(way = 0) 1 else self.FWidth
+    for(var line := 0; line < many; line += 1) do
+      var from := if(way = 0) (self.Part.Y1 + line) * img.Width + self.Part.X1 else self.Part.Y1 * img.Width + self.Part.X1 + line
+      var into := if(way = 0) line * self.FWidth else line
+      for(var x := 0; x + reach < long; x += 1) do
+        var all := Far(pixels[from + x * step], pixels[from + (x + reach) * step])
+        if all <= least then continue
+        var wide := Far(pixels[from + Max(x - reach, 0) * step], pixels[from + Min(x + reach * 2, long - 1) * step])
+        if wide * 6 > all * 10 then continue
+        for(var k := x; k < x + reach; k += 1) do
+          if Far(pixels[from + k * step], pixels[from + (k + 1) * step]) * reach * 10 >= all * 6 then labels[into + k * mark] := -1
+
+func TRegions.Solve(img: TImage; tolerance: Single; soft: Bool)
+  var w := Int(self.Part.Width)
+  var h := Int(self.Part.Height)
+  self.FWidth := w
+  self.FHeight := h
+  const EDGE: Int32 := -1
+  const FREE: Int32 := -2
+  var labels: array of Int32
+  labels.SetLen(w * h)
+  for(var i := 0; i < w * h; i += 1) do labels[i] := FREE
+  for var p in img.Finder.FindEdges(tolerance, self.Part) do labels[(p.Y - self.Part.Y1) * w + p.X - self.Part.X1] := EDGE
+
+  if soft then
+    self.SoftEdges(img, tolerance, labels, 4)
+    self.SoftEdges(img, tolerance, labels, 8)
+
+  // the regions between the edges
+  var todo: array of Int32
+  todo.SetLen(w * h)
+  for(var start := 0; start < w * h; start += 1) do
+    if labels[start] != FREE then continue
+    var id := Int32(self.Items.Len())
+    var o: TRegion
+    o.Parent := -1
+    o.Box := [Int32(start % w), Int32(start div w), Int32(start % w), Int32(start div w)]
+    o.Color := img.P.Pixels[(self.Part.Y1 + start div w) * img.Width + self.Part.X1 + start % w] and $FFFFFF
+    var many := 1
+    todo[0] := Int32(start)
+    labels[start] := id
+    for(var k := 0; k < many; k += 1) do
+      var i := Int(todo[k])
+      var x := i % w
+      var y := i div w
+      if x < o.Box.X1 then o.Box.X1 := Int32(x)
+      if x > o.Box.X2 then o.Box.X2 := Int32(x)
+      if y > o.Box.Y2 then o.Box.Y2 := Int32(y)
+      if (x > 0) and (labels[i - 1] = FREE) then
+        labels[i - 1] := id
+        todo[many] := Int32(i - 1)
+        many += 1
+      if (x < w - 1) and (labels[i + 1] = FREE) then
+        labels[i + 1] := id
+        todo[many] := Int32(i + 1)
+        many += 1
+      if (y > 0) and (labels[i - w] = FREE) then
+        labels[i - w] := id
+        todo[many] := Int32(i - w)
+        many += 1
+      if (y < h - 1) and (labels[i + w] = FREE) then
+        labels[i + w] := id
+        todo[many] := Int32(i + w)
+        many += 1
+    o.Area := many
+    // the last row and column have no edges, as there is nothing beside them
+    o.AtBorder := (o.Box.X1 <= 0) or (o.Box.Y1 <= 0) or (o.Box.X2 >= w - 2) or (o.Box.Y2 >= h - 2)
+    self.Items.Append(o)
+  self.FLabels := labels
+
+  // what is met first on the way out, if it is larger and all around it
+  var n := self.Items.Len()
+  for(var i := 0; i < n; i += 1) do
+    var o := self.Items[i]
+    if o.AtBorder then continue
+    var best := -1
+    func Way(x, y, dx, dy: Int)
+      while (x >= 0) and (y >= 0) and (x < w) and (y < h) do
+        var at_ := Int(labels[y * w + x])
+        if (at_ >= 0) and (at_ != i) then
+          var c := self.Items[at_].Box
+          if c.Contains(o.Box.TopLeft) and c.Contains(o.Box.BottomRight) and (self.Items[at_].Area * 4 > o.Area) then
+            if (best < 0) or (c.Area < self.Items[best].Box.Area) then best := at_
+            return
+        x += dx
+        y += dy
+    var mx := (o.Box.X1 + o.Box.X2) div 2
+    var my := (o.Box.Y1 + o.Box.Y2) div 2
+    Way(o.Box.X1, my, -1, 0)
+    Way(o.Box.X2, my, 1, 0)
+    Way(mx, o.Box.Y1, 0, -1)
+    Way(mx, o.Box.Y2, 0, 1)
+    self.Items[i].Parent := best
+  for(var i := 0; i < n; i += 1) do
+    var up := self.Items[i].Parent
+    var z := 0
+    while (up >= 0) and (z < 60) do
+      z += 1
+      up := self.Items[up].Parent
+    self.Items[i].Z := z
+    self.Items[i].Box := self.Items[i].Box.Offset(self.Part.TopLeft)
+
+func TRegions.Body(p: TPoint; under: Int): TBox
+  var w := self.FWidth
+  var ground: array of Bool
+  ground.SetLen(self.Items.Len())
+  for(var i := 0; i < ground.Len(); i += 1) do ground[i] := self.Items[i].AtBorder
+  var up := under
+  for(var n := 0; (n < 60) and (up >= 0); n += 1) do
+    ground[up] := True
+    up := self.Items[up].Parent
+  var from := Int(p.Y - self.Part.Y1) * w + p.X - self.Part.X1
+  Result := [0, 0, -1, -1]
+  if (self.FLabels[from] >= 0) and ground[self.FLabels[from]] then return Result
+  var done: array of Bool
+  done.SetLen(self.FLabels.Len())
+  var todo: array of Int32
+  todo += Int32(from)
+  done[from] := True
+  var b: TBox := [Int32(from % w), Int32(from div w), Int32(from % w), Int32(from div w)]
+  for(var k := 0; k < todo.Len(); k += 1) do
+    var i := Int(todo[k])
+    var x := i % w
+    var y := i div w
+    b := [Min(b.X1, Int32(x)), Min(b.Y1, Int32(y)), Max(b.X2, Int32(x)), Max(b.Y2, Int32(y))]
+    if (b.Width > 430) or (b.Height > 160) then return Result
+    for(var d := 0; d < 4; d += 1) do
+      var u := x + (if(d = 0) 1 else if(d = 1) -1 else 0)
+      var v := y + (if(d = 2) 1 else if(d = 3) -1 else 0)
+      if (u < 0) or (v < 0) or (u >= w - 1) or (v >= self.FHeight - 1) then continue
+      var j := v * w + u
+      if done[j] then continue
+      done[j] := True
+      if (self.FLabels[j] >= 0) and ground[self.FLabels[j]] then continue
+      todo += Int32(j)
+  return b.Offset(self.Part.TopLeft)
+
+func TRegions.Drawn(p: TPoint): TBox
+  var w := self.FWidth
+  var x := Int(p.X - self.Part.X1)
+  var y := Int(p.Y - self.Part.Y1)
+  Result := [0, 0, -1, -1]
+  // the nearest line
+  var from := -1
+  var near := 200
+  for(var j := Max(0, y - 14); j <= Min(self.FHeight - 1, y + 14); j += 1) do
+    for(var i := Max(0, x - 14); i <= Min(w - 1, x + 14); i += 1) do
+      var far := (i - x) * (i - x) + (j - y) * (j - y)
+      if (far < near) and (self.FLabels[j * w + i] = -1) then
+        near := far
+        from := j * w + i
+  if from < 0 then return Result
+  var done: array of Bool
+  done.SetLen(self.FLabels.Len())
+  var todo: array of Int32
+  todo += Int32(from)
+  done[from] := True
+  var b: TBox := [Int32(from % w), Int32(from div w), Int32(from % w), Int32(from div w)]
+  for(var k := 0; k < todo.Len(); k += 1) do
+    var i := Int(todo[k])
+    var at_: TPoint := [Int32(i % w), Int32(i div w)]
+    b := [Min(b.X1, at_.X), Min(b.Y1, at_.Y), Max(b.X2, at_.X), Max(b.Y2, at_.Y)]
+    if (b.Width > 430) or (b.Height > 160) then return Result
+    for(var v := Max(0, Int(at_.Y) - 1); v <= Min(self.FHeight - 1, Int(at_.Y) + 1); v += 1) do
+      for(var u := Max(0, Int(at_.X) - 1); u <= Min(w - 1, Int(at_.X) + 1); u += 1) do
+        var j := v * w + u
+        if done[j] or (self.FLabels[j] != -1) then continue
+        done[j] := True
+        todo += Int32(j)
+  if not b.Expand(1).Contains([Int32(x), Int32(y)]) then return Result
+  return b.Offset(self.Part.TopLeft)
+
+func TRegions.Topmost(p: TPoint): Int
+  var x := Int(p.X - self.Part.X1)
+  var y := Int(p.Y - self.Part.Y1)
+  Result := -1
+  var near := 26
+  for(var j := Max(0, y - 5); j <= Min(self.FHeight - 1, y + 5); j += 1) do
+    for(var i := Max(0, x - 5); i <= Min(self.FWidth - 1, x + 5); i += 1) do
+      var id := Int(self.FLabels[j * self.FWidth + i])
+      var far := (i - x) * (i - x) + (j - y) * (j - y)
+      if (id >= 0) and (far < near) then
+        near := far
+        Result := id
+
+func TRegions.Filled(i: Int): Double
+  // what is in its box and is of something below it is not
+  var under: array of Bool
+  under.SetLen(self.Items.Len())
+  var up := self.Items[i].Parent
+  for(var n := 0; (n < 60) and (up >= 0); n += 1) do
+    under[up] := True
+    up := self.Items[up].Parent
+  for(var k := 0; k < self.Items.Len(); k += 1) do
+    if self.Items[k].AtBorder and (k != i) then under[k] := True
+  var b := self.Items[i].Box
+  var n := 0
+  for(var y := b.Y1; y <= b.Y2; y += 1) do
+    for(var x := b.X1; x <= b.X2; x += 1) do
+      var id := Int(self.FLabels[(y - self.Part.Y1) * self.FWidth + x - self.Part.X1])
+      if (id < 0) or not under[id] then n += 1
+  return Double(n) / b.Area
+
+func TRegions.Outline(i: Int): TBox
+  // a side goes on as far as its edge is wide
+  var b := self.Items[i].Box.Offset(-self.Part.X1, -self.Part.Y1)
+  func Edge(x, y, dx, dy: Int): Int32
+    while Result < 9 do
+      x += dx
+      y += dy
+      if (x < 0) or (y < 0) or (x >= self.FWidth) or (y >= self.FHeight) or (self.FLabels[y * self.FWidth + x] >= 0) then break
+      Result += 1
+  var c := b.Center
+  return [Max(b.X1 - Max(1, Edge(b.X1, c.Y, -1, 0)), 0) + self.Part.X1, Max(b.Y1 - Max(1, Edge(c.X, b.Y1, 0, -1)), 0) + self.Part.Y1,
+          Min(b.X2 + Max(2, Edge(b.X2, c.Y, 1, 0)), Int32(self.FWidth - 1)) + self.Part.X1, Min(b.Y2 + Max(2, Edge(c.X, b.Y2, 0, 1)), Int32(self.FHeight - 1)) + self.Part.Y1]
+
+// What is drawn has edges from a difference of 2 on, as games with a small palette do, and
+// 25 is enough for most of what is not even. A ground of stone in a game takes more than that
+// Here 1 is 4.4 of it. Below zero it is for soft edges
+const TOLERANCES: array of Single := [0.45, 1.5, 3, 5.7, 14, -1.5, -4, -9]
+const FOR_THINGS: array of Single := [0.45, 1.5, 3, 5.7, 9, 14, 20, -1.5, -4, -9]
+const FOR_QUICK: array of Single := [3, 14]
+
+// 0..1, how much two boxes are the same
+func Overlap(a, b: TBox): Double
+  var x := Min(a.X2, b.X2) - Max(a.X1, b.X1) + 1
+  var y := Min(a.Y2, b.Y2) - Max(a.Y1, b.Y1) + 1
+  if (x <= 0) or (y <= 0) then return 0
+  return Double(x) * y / (Double(a.Width) * a.Height + Double(b.Width) * b.Height - x * y)
+
+// There is more in the same line close to it, as next to a letter in a word
+func InWord(img: TImage; b, within: TBox; near: Int): Bool
+  var ink := 0
+  for(var x := Max(b.X1 - near, within.X1 + 4); x <= Min(b.X2 + near, within.X2 - 4); x += 1) do
+    if (x >= b.X1 - 1) and (x <= b.X2 + 1) then continue
+    var low := 999
+    var high := -1
+    for(var y: Int := b.Y1; y <= b.Y2; y += 1) do
+      var p := img.P.Pixels[y * img.Width + x]
+      var v := Int((p shr 16) and 255) + Int((p shr 8) and 255) + Int(p and 255)
+      low := Min(low, v)
+      high := Max(high, v)
+    if high - low > 150 then ink += 1
+  return ink >= Min(4, near div 3)
+
+func ObjectAt(img: TImage; p: TPoint; ref box: TBox; quick: Bool = False): Bool
+  // no tolerance is the right one for all: with a low one the grain of a stone is a thing, and
+  // with a high one the button is one with its panel. What is really there is found with many
+  var boxes: array of TBox
+  var by: array of Int
+  var list := if(quick) FOR_QUICK else FOR_THINGS
+  for(var t := 0; t < list.Len(); t += 1) do
+    var all := new TRegions(img, Abs(list[t]), [p.X - 440, p.Y - 160, p.X + 440, p.Y + 160], list[t] < 0)
+    var i := all.Topmost(p)
+    func Add(b: TBox)
+      if (b.Width < 12) or (b.Height < 10) or (b.Width > 420) or (b.Height > 160) then return
+      boxes += b
+      by += t
+    if list[t] > 0 then Add(all.Drawn(p))
+    if (i >= 0) and all.Items[i].AtBorder then continue
+    // with a fill of its own. The bands of a gradient lie beside each other, and on nothing
+    var k := i
+    while (k >= 0) and not all.Items[k].AtBorder and (all.Items[k].Parent >= 0) do
+      if (all.Items[k].Box.Width > 420) or (all.Items[k].Box.Height > 160) then break
+      if all.Filled(k) >= 0.8 then Add(all.Outline(k))
+      k := all.Items[k].Parent
+    // or all that is on the same ground
+    var up := if(i < 0) -1 else all.Items[i].Parent
+    for(var n := 0; n < 12; n += 1) do
+      var b := all.Body(p, up)
+      if b.X2 < 0 then break
+      Add(b)
+      if up < 0 then break
+      up := all.Items[up].Parent
+  if boxes.Len() = 0 then return False
+
+  var votes: array of Double
+  votes.SetLen(boxes.Len())
+  var best := 0
+  for(var i := 0; i < boxes.Len(); i += 1) do
+    var had := -1
+    var most := 0.0
+    var all := 0.0
+    for(var k := 0; k <= boxes.Len(); k += 1) do
+      if (k = boxes.Len()) or (by[k] != had) then
+        if had >= 0 then all += most * (if(list[had] < 0) 0.5 else 1.0)
+        most := 0
+        if k = boxes.Len() then break
+        had := by[k]
+      var same := Overlap(boxes[i], boxes[k])
+      if same >= 0.8 then most := Max(most, same)
+    votes[i] := all + Sqrt(Double(boxes[i].Width) * boxes[i].Height) * 0.003
+    // a letter
+    if (boxes[i].Width < 20) or (boxes[i].Height < 13) then votes[i] := votes[i] - 1.5
+    if votes[i] > votes[best] then best := i
+
+  // a word, or a large letter of it, is on something
+  var b := boxes[best]
+  if (b.Height <= 34) and not quick then
+    var up := -1
+    var bare := True
+    for(var i := 0; i < boxes.Len(); i += 1) do
+      var c := boxes[i]
+      if c.Contains(b.TopLeft) and c.Contains(b.BottomRight) and (c.Height > b.Height + 4) and (c.Height <= 72) then bare := False
+      if (votes[i] < 1.4) or (c.Height > 72) or (c.Height > b.Height * 7 div 2) or (c.Height < b.Height + 5) or (c.Width < b.Width + 8) then continue
+      if not c.Contains(b.TopLeft) or not c.Contains(b.BottomRight) then continue
+      if Abs((c.Y1 + c.Y2) - (b.Y1 + b.Y2)) * 5 > c.Height * 2 then continue
+      if (c.Width > b.Width * 3 + 60) and not InWord(img, b, c, b.Height * 3 div 2) then continue
+      if (up < 0) or (votes[i] > votes[up]) then up := i
+    if up >= 0 then best := up
+    // letters that touch, of a text that lies on nothing of its own
+    elif bare and (b.Height <= 20) and InWord(img, b, img.Bounds(), Max(3, b.Height div 2)) then return False
+  box := boxes[best]
+  return True
+
+func FillAt(img: TImage; p: TPoint; ref box: TBox): Bool
+  for var tolerance in TOLERANCES do
+    var all := new TRegions(img, Abs(tolerance), [p.X - 440, p.Y - 80, p.X + 440, p.Y + 80], tolerance < 0)
+    var i := all.Topmost(p)
+    while (i >= 0) and not all.Items[i].AtBorder and (all.Items[i].Parent >= 0) do
+      var b := all.Items[i].Box
+      if (b.Width >= 20) and (b.Height >= 13) and (all.Filled(i) >= 0.8) then
+        box := all.Outline(i)
+        return True
+      i := all.Items[i].Parent
+  return False
+
+func GroundOf(img: TImage; thing: TBox; ref box: TBox): Bool
+  for var tolerance in TOLERANCES do
+    var all := new TRegions(img, Abs(tolerance), thing.Expand(500, 170), tolerance < 0)
+    var found := -1
+    for(var i := 0; i < all.Items.Len(); i += 1) do
+      var b := all.Items[i].Box
+      if all.Items[i].AtBorder or not b.Contains(thing.TopLeft) or not b.Contains(thing.BottomRight) then continue
+      if (b.Area < thing.Area * 2) or (all.Filled(i) < 0.8) then continue
+      if (found < 0) or (b.Area < all.Items[found].Box.Area) then found := i
+    if found < 0 then continue
+    box := all.Outline(found)
+    return True
+  return False

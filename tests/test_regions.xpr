@@ -1,0 +1,58 @@
+// What lies on what in a picture that is made here: a button with letters on a panel, also
+// when all of its edges are soft
+{$hints off}
+import 'check.xpr' as *
+import 'simba/regions.xpr' as *
+
+func Fill(img: TImage; b: TBox; color: UInt32)
+  for(var y := b.Y1; y <= b.Y2; y += 1) do
+    for(var x := b.X1; x <= b.X2; x += 1) do img.P.Pixels[y * img.Width + x] := color
+
+// the ground gets darker to its right, slowly
+func Scene(): TImage
+  Result := new TImage(700, 360)
+  for(var y := 0; y < 360; y += 1) do
+    for(var x := 0; x < 700; x += 1) do Result.P.Pixels[y * 700 + x] := $FF000000 or (UInt32(250 - x div 12) * $10101)
+  Fill(Result, [100, 60, 599, 299], $FFA0A8B8)
+  Fill(Result, [300, 150, 399, 183], $FF3060C0)
+  for(var i := 0; i < 5; i += 1) do
+    Fill(Result, [Int32(325 + i * 11), 160, Int32(326 + i * 11), 173], $FFFFFFFF)
+    Fill(Result, [Int32(325 + i * 11), 160, Int32(331 + i * 11), 161], $FFFFFFFF)
+
+func Near(a, b: TBox; most: Int): Bool
+  return (Abs(a.X1 - b.X1) <= most) and (Abs(a.Y1 - b.Y1) <= most) and (Abs(a.X2 - b.X2) <= most) and (Abs(a.Y2 - b.Y2) <= most)
+
+var sharp := Scene()
+var regions := new TRegions(sharp, 6)
+var i := regions.Topmost([310, 155])
+Check(regions.Items[i].Z = 2, 'the button is on the panel, and that on the ground: ' + regions.Items[i].Z.ToStr())
+Check(regions.Items[regions.Items[i].Parent].Color = $A0A8B8, 'it lies on the panel')
+Check(regions.Items[regions.Topmost([20, 20])].Z = 0, 'the ground')
+
+for(var blur := 0; blur < 4; blur += 1) do
+  var img := if(blur = 0) sharp else sharp.Blur(EImageBlurAlgo.GAUSS, blur)
+  var how := ' with a blur of ' + blur.ToStr()
+  var box, ground: TBox
+  // on its fill, and on a letter
+  for var p in [Point(312, 168), Point(326, 167), Point(350, 160)] do
+    box := [0, 0, 0, 0]
+    Check(ObjectAt(img, p, box) and Near(box, [300, 150, 399, 183], 5), 'the button' + how + ': ' + box.ToStr())
+  ground := [0, 0, 0, 0]
+  Check(GroundOf(img, [300, 150, 399, 183], ground) and Near(ground, [100, 60, 599, 299], 5), 'the panel' + how + ': ' + ground.ToStr())
+  Check(not ObjectAt(img, [40, 340], box), 'the ground is no thing' + how)
+
+// an item of a game: pieces of many colours in a dark line, on stone that is not even
+var stone := new TImage(700, 300)
+var seed := 7
+for(var i := 0; i < 700 * 300; i += 1) do
+  seed := (seed * 16807) % 2147483647
+  stone.P.Pixels[i] := $FF000000 or UInt32(80 + seed % 14) * $10000 or UInt32(70 + seed % 14) * $100 or UInt32(58 + seed % 14)
+Fill(stone, [300, 100, 329, 128], $FF000000)
+Fill(stone, [301, 101, 328, 108], $FFD8D8E0)
+Fill(stone, [301, 109, 312, 127], $FF8A5A20)
+Fill(stone, [313, 109, 328, 116], $FFB02020)
+Fill(stone, [313, 117, 328, 127], $FF30A040)
+for var p in [Point(306, 118), Point(320, 112), Point(312, 104)] do
+  var item: TBox := [0, 0, 0, 0]
+  Check(ObjectAt(stone, p, item) and Near(item, [300, 100, 329, 128], 3), 'all of the item: ' + item.ToStr())
+Done()

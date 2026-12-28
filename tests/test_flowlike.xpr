@@ -1,0 +1,152 @@
+// Many things that look the same, and look different when the mouse is on them: the red X
+// of one of three windows, and one of three Delete buttons. They are recorded, and then
+// the windows change their places and the lines of the list their order
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-papers-' + GetProcessID().ToStr() + '.log'])
+const CHART := LOG + '.flow'
+
+func Papers(names: String): TRunningProcess
+  FileWrite(LOG, '')
+  Result := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/papers.xpr', LOG, names])
+  var w: TWindowHandle
+  for var name in names.Split(',') do
+    Check(WaitUntil(lambda(): Bool => FindWindow(name, w), 50, 60000), name + ' opens')
+    // Windows may open it behind the window that is in use
+    w.Activate()
+  Sleep(700)
+  for var name in names.Split(',') do
+    var p := In_(name, 190, 70)
+    var over := __WindowAt(p, 0).GetTitle()
+    Check(over = name, name + ' is not covered, there is: ' + over)
+
+// a place in a window, without the title and the frame that it has in Windows
+func In_(name: String; x, y: Int32): TPoint
+  var w: TWindowHandle
+  FindWindow(name, w)
+  var b := w.GetBounds()
+  var frame := Int32(Max(0, Int(b.Width) - 380) div 2)
+  return [b.X1 + frame + x, b.Y2 - frame - 219 + y]
+
+var desk := new TTarget()
+func ClickAt(p: TPoint; look: Int; button: Int32 = 0; away: Bool = True)
+  ref desk
+  if away then
+    desk.MouseTeleport([1000, 700])
+    Sleep(600)
+  desk.MouseTeleport(p)
+  Sleep(look)
+  __MouseButton(button, True)
+  Sleep(70)
+  __MouseButton(button, False)
+  Sleep(700)
+
+func Told(): String
+  return FileRead(LOG).Trim().Replace(#10, ' | ')
+
+type TWork = lambda()
+func RecordOf(what: TWork): String
+  ref desk, CHART
+  desk.MouseTeleport([1000, 700])
+  var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record'])
+  var told := ''
+  func Started(): Bool
+    told += recorder.ReadString()
+    return told.Contains('flow recording')
+  Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
+  Sleep(500)
+  what()
+  __Key(119, True)
+  Sleep(60)
+  __Key(119, False)
+  Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 30000), 'the recording ends')
+  return told + recorder.ReadString()
+
+var papers := Papers('Letter,Invoice,Notes')
+// the second line, and the X after a long look at it
+var told := RecordOf(lambda()
+  ClickAt(In_('Invoice', 312, 110), 250)
+  ClickAt(In_('Invoice', 338, 38), 3500))
+Check(Told() = 'delete bread | closed Invoice', 'what was recorded: ' + Told())
+papers.Terminate()
+
+var c := new TFlowChart()
+c.Load(FileRead(CHART))
+var clicks: array of TFlowStep
+for var s in c.Steps do
+  if s.Kind.Name = 'click' then clicks += s
+Check(clicks.Len() = 2, 'two clicks are two steps')
+for var s in clicks do
+  var look := LookFrom(c, s, 'look', nil)
+  Check((look.Pictures.Len() = 2) and not look.Over, 'how it looks without the mouse, and with it')
+  // light at rest: its corner is no red and no blue
+  var p := look.Pictures[0].P.Pixels[look.Pictures[0].Width * 4 + 4]
+  Check((p and $C0C0C0) = $C0C0C0, 'the first is the one without the mouse')
+if clicks.Len() != 2 then
+  print told
+  print FileRead(CHART)
+
+func Play(): String
+  var player := new TRunningProcess(__Arg(0), ['--run', CHART])
+  if not WaitUntil(lambda(): Bool => not player.IsRunning, 50, 60000) then player.Terminate()
+  return player.ReadString()
+
+desk.MouseTeleport([1000, 700])
+papers := Papers('Invoice,Letter,Notes')
+var said := Play()
+Check(Told() = 'delete bread | closed Invoice', 'what was done: ' + Told())
+if Told() != 'delete bread | closed Invoice' then print said
+papers.Terminate()
+
+// the window is not there: another one with the same X is left alone
+for var s in c.Steps do
+  s['wait'] := '2'
+  if s = clicks[0] then s.Yes := 0
+c.Start().Yes := clicks[1].Id
+FileWrite(CHART, c.Save())
+papers := Papers('Letter,Memo,Notes')
+said := Play()
+Check(Told() = '', 'no other window was closed: ' + Told())
+Check(said.Contains('in another window'), 'why it stopped: ' + said)
+papers.Terminate()
+
+// a menu of the right button, and the wheel down to a button that is not seen before
+papers := Papers('Letter,Invoice,Notes')
+told := RecordOf(lambda()
+  ref desk
+  var at_ := In_('Letter', 80, 74)
+  ClickAt(at_, 400, 1)
+  // over the first item to the second
+  desk.MouseTeleport([at_.X + 30, at_.Y + 20])
+  Sleep(250)
+  ClickAt([at_.X + 50, at_.Y + 46], 400, 0, False)
+  desk.MouseTeleport(In_('Notes', 150, 140))
+  Sleep(300)
+  desk.MouseScroll(14)
+  Sleep(900)
+  ClickAt(In_('Notes', 62, 170), 400, 0, False))
+Check(Told() = 'rename Letter | signed', 'what was recorded: ' + Told())
+papers.Terminate()
+c := new TFlowChart()
+c.Load(FileRead(CHART))
+var kinds := ''
+var at_ := c.Step(c.Start().Yes)
+while at_ != nil do
+  kinds += at_.Kind.Name + (if(at_.Kind.Name = 'click') ' ' + at_['button'] else '') + ', '
+  if at_.Kind.Name = 'scroll' then Check(at_['steps'] = '14', 'how far it was scrolled: ' + at_['steps'])
+  at_ := c.Step(at_.Yes)
+Check(kinds = 'click right, click left, scroll, click left, ', 'the steps: ' + kinds)
+
+// the page is longer now, and the windows are elsewhere
+desk.MouseTeleport([1000, 700])
+papers := Papers('Notes,Letter,Invoice')
+said := Play()
+Check(Told() = 'rename Letter | signed', 'what was done with the menu and the wheel: ' + Told())
+if Told() != 'rename Letter | signed' then print said
+papers.Terminate()
+FileDelete(LOG)
+FileDelete(CHART)
+Done()

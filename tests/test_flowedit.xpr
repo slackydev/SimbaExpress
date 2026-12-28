@@ -105,6 +105,43 @@ picker.win.Render(1)
 picker.Take()
 Expect(took = picker.Now, 'taken')
 
+// another part of a picture that was recorded: more of it to its left, and less at its right
+var all := shot.Part([80, 60, 219, 129])
+var part := shot.Part([100, 80, 189, 109])
+var lit := new TImage(90, 30)
+lit.Canvas.Rect(0, 0, 90, 30, $C01020)
+lit.Save(folder + '/lit.png')
+var over := LoadShot(folder + '/lit.png')
+var s := ed.Chart.Add('click', 0, 0)
+s['look.picture'] := ed.Chart.AddPicture('p', TextOfShot(part)) + '|' + ed.Chart.AddPicture('p', TextOfShot(over))
+s['look.around'] := ed.Chart.AddPicture('around', TextOfShot(all))
+s['look.hole'] := '20,20,109,49'
+s['look.dx'] := '5'
+s['look.text'] := 'Helo'
+Expect(s.Caption() = 'Click "Helo"', 'named after what it says')
+ed.TakeFrame(s, 'look', '', all, [20, 20, 109, 49], [10, 20, 79, 49], True)
+var names := Model::FlowParts(s['look.picture'], '|')
+Expect(names.Len() = 2, 'both looks have the new frame')
+var first := ShotFromText(ed.Chart.Picture(names[0]))
+var second := ShotFromText(ed.Chart.Picture(names[1]))
+Expect((first.Width = 70) and (first.Height = 30), 'as large as the frame')
+Expect((first.Pixel(2, 15) = shot.Pixel(92, 95)) and (first.Pixel(40, 5) = shot.Pixel(130, 85)), 'what was around it is in it now')
+Expect((second.Pixel(2, 15) = shot.Pixel(92, 95)) and (second.Pixel(40, 5) = over.Pixel(30, 5)), 'and in the other one')
+Expect((s['look.dx'] = '25') and (s['look.hole'] = '10,20,79,49'), 'the same place is clicked: ' + s['look.dx'])
+s['look.text'] := 'Hello'
+s['button'] := 'right'
+Expect(s.Caption() = 'Right click "Hello"', 'the name follows what is changed: ' + s.Caption())
+
+// pulling at a side of the box
+picker := new TPicker(all, ['picture'], 'Reframe it', nil)
+picker.Reframe([20, 20, 109, 49])
+picker.win.Render(1)
+At_(110, 35, EPen.Down)
+At_(90, 35, EPen.Move)
+At_(90, 35, EPen.Up)
+a := picker.Now.Area
+Expect((a.X1 = 20) and (a.X2 = 90) and (a.Y1 = 20) and (a.Y2 = 49), 'only the right side moved')
+
 for var f in ListFolder(folder) do
   if not f.IsFolder then EraseFile(f.Path)
 EraseFile(folder)
