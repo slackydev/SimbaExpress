@@ -1,0 +1,74 @@
+// The Record button of the editor, all the way: what is done in the target is in the chart, also
+// when an invisible window lies over the screen, and the Stop button of the little bar ends it
+{$hints off}
+import 'system/ui.xpr' as *
+import 'ide/settings.xpr' as *
+import 'ide/flowedit.xpr' as *
+import 'ide/host.xpr' as *
+import 'simba/flowchart.xpr' as Model
+
+var failed := 0
+func Expect(ok: Bool; what: String)
+  ref failed
+  if ok then return
+  failed += 1
+  print 'FAILED:', what
+
+var folder := JoinPath(FolderOf(ThisProgram()), 'flowdesk-test-' + ProcessId().ToStr())
+MakeFolder(folder)
+var settings := new TSettings()
+settings.Folder := folder
+var ed := new TFlowEditor('', settings, folder)
+var app := StartProcess(ThisProgram(), ['--run', 'tests/flow/papers.xpr', folder + '/log.txt', 'Letter,Memo,Report'], '.')
+var cover := StartProcess(ThisProgram(), ['--run', 'tests/flow/cover.xpr'], '.')
+var letter: TWindowId
+
+func Clicks(): String
+  Result := ''
+  for var s in ed.Chart.Steps do
+    if s.Kind.Name = 'click' then Result += s['look.window'] + s['look.title'] + ' '
+
+// each part begins when the recording before it has ended
+var part := 0
+var since := MarkTime()
+func Hand(args: array of String)
+  var all := ['--run', 'tests/flow/hand.xpr']
+  for var a in args do all.Append(a)
+  StartProcess(ThisProgram(), all, '.')
+
+func Next()
+  ref part, since, letter
+  if MarkTime() - since > 60000 then
+    Expect(False, 'part ' + part.ToStr() + ' comes to an end')
+    ed.win.Close()
+    return
+  switch part of
+    case 0:
+      for var w in TopWindows() do
+        if (WindowTitle(w) = 'Letter') and WindowIs(w, 1) then letter := w
+      if (letter = 0) or (MarkTime() - since < 6000) then return
+      ed.AimAt(letter)
+      // the bar is at the right of the top, with its button at the right
+      var desk := WindowArea(DesktopWindow())
+      Hand(['200,200', (desk.X2 - 46).ToStr() + ',30'])
+      ed.Record_(False)
+    case 1:
+      if ed.IsBusy() then return
+      Expect(Clicks() = 'Letter ', 'the click in the target, and not that on the button: ' + Clicks())
+      Hand(['200,200', '200,220', 'F8'])
+      ed.Record_(True)
+    case 2:
+      if ed.IsBusy() then return
+      Expect(ed.Chart.Steps.Len() >= 3, 'more of it comes after that: ' + Clicks())
+      ed.win.Close()
+      return
+  part += 1
+  since := MarkTime()
+ed.win.Every(300, lambda()
+  Next())
+ed.win.Run()
+StopProcess(app)
+StopProcess(cover)
+for var f in ListFolder(folder) do EraseFile(f.Path)
+EraseFile(folder)
+if failed > 0 then raise new Exception(failed.ToStr() + ' checks failed')

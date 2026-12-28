@@ -83,6 +83,8 @@ var
   XInitThreads: function(): cint; cdecl;
   XTestFakeKeyEvent: function(D: PDisplay; Code: cuint; Down: cint; Delay: culong): cint; cdecl;
   XTestFakeButtonEvent: function(D: PDisplay; Button: cuint; Down: cint; Delay: culong): cint; cdecl;
+  // nil if it is not installed
+  XShapeGetRectangles: function(D: PDisplay; W: XID; Kind: cint; out Count, Ordering: cint): Pointer; cdecl;
 
   Disp: PDisplay;
   Root: XID;
@@ -137,6 +139,9 @@ begin
   Pointer(XSync) := Load(Lib, 'XSync');
   Pointer(XSetErrorHandler) := Load(Lib, 'XSetErrorHandler');
   Pointer(XInitThreads) := Load(Lib, 'XInitThreads');
+  Pointer(XShapeGetRectangles) := nil;
+  if LoadLibrary('libXext.so.6') <> 0 then
+    Pointer(XShapeGetRectangles) := GetProcAddress(LoadLibrary('libXext.so.6'), 'XShapeGetRectangles');
   Pointer(XTestFakeKeyEvent) := Load(Tst, 'XTestFakeKeyEvent');
   Pointer(XTestFakeButtonEvent) := Load(Tst, 'XTestFakeButtonEvent');
   XInitThreads();
@@ -270,6 +275,25 @@ begin
      (Data <> nil) and (Format = 8) then
     SetString(Result, PChar(Data), Items);
   if Data <> nil then XFree(Data);
+end;
+
+function ClicksPass(W: TWindowId): Boolean;
+const SHAPE_INPUT = 2;
+var
+  Parts: Pointer;
+  Count, Ordering: cint;
+begin
+  if X = nil then Exit(False);
+  if not Assigned(XShapeGetRectangles) then Exit(False);
+  Count := -1;
+  Parts := XShapeGetRectangles(X, W, SHAPE_INPUT, Count, Ordering);
+  if Parts <> nil then XFree(Parts);
+  Result := Count = 0;
+end;
+
+function HitWindow(P: se.types.TPoint): TWindowId;
+begin
+  Result := 0;
 end;
 
 function WindowTitle(W: TWindowId): string;

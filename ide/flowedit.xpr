@@ -49,6 +49,8 @@ type
     private var FFocusAt: array of String
     private var FDid, FReads: String             // what it tells while it records
     private var FFailed: Bool
+    private var FOutside: Int                    // what was done in other windows than the target
+    private var FOutsideOf: String
     private var FRecord, FRun, FStop, FUndo, FRedo, FStay: TCommand
     private var FShown: Int                  // the step at the right
     private var FAimer: TTargetButton
@@ -131,6 +133,7 @@ func TFlowEditor.Record_(game: Bool)
 func TFlowEditor.DoRun()
 func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
 func TFlowEditor.DoStop()
+func TFlowEditor.IsBusy(): Bool             // something runs or is recorded
 func TFlowEditor.Told(what, text: String)
 func TFlowEditor.AskWhat(id: Int; reason, file: String)
 func TFlowEditor.ShowFocus_(places: String)
@@ -1419,6 +1422,7 @@ func TempFlow(settings: TSettings; name: String): String
 
 func TFlowEditor.Record_(game: Bool)
   var path := TempFlow(self.FSettings, 'recorded')
+  self.FOutside := 0
   var args := ['--record']
   var start := self.Chart.Start()
   if (start != nil) and (start['window'] != '') then args.Append('--window=' + start['window'])
@@ -1432,7 +1436,14 @@ func TFlowEditor.Record_(game: Bool)
     c.CollectObjects()
     text := c.Save()
     if c.Steps.Len() < 2 then
-      self.win.Toast('Nothing was done', 'info')
+      if self.FOutside = 0 then
+        self.win.Toast('Nothing was done', 'info')
+        return
+      // that is never told by an empty chart alone
+      var other := if(self.FOutsideOf = '') 'another window' else '"' + self.FOutsideOf + '"'
+      if Choose('All of it was done in ' + other + ', and the target is "' + self.FAimer.Caption + '".', ['Leave it', 'Record all of the screen']) = 'Record all of the screen' then
+        self.AimAt(0)
+        self.Record_(game)
       return
     if self.Chart.Steps.Len() <= 1 then
       // the objects that were made by hand stay
@@ -1515,7 +1526,8 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
   self.FStatus.Text := bar
   if aside then
     self.FBarText := Text(bar + (if(recording) '' else '   F8 stops it')).Css('min-width: 240')
-    self.FBar := Overlay(barW, 40)
+    // an Overlay() lets clicks pass, and this one has a button
+    self.FBar := new TWindow('', barW, 40).Kind(EWindowKind.Overlay).SeeThrough()
     self.FBar.Content(Row([Icon(if(recording) 'record' else 'play'), self.FBarText.Grow(), Button('Stop').OnClick(addr(self.DoStop))]).Css('pad: 4 10; gap: 10; back: panel; border: 1 line; align: center'))
     self.FBar.PlaceAt(barX, barY)
     self.win.Hide()
@@ -1523,6 +1535,7 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
   var watch: TTimer
   func Over_()
     watch.Stop()
+    WatchStopKey(False)
     self.ShowFocus_('')
     self.FScript := nil
     self.FRun.Enabled := True
@@ -1536,8 +1549,9 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
     if (not recording) and FileExists(path) then EraseFile(path)
     if ended != nil then ended()
   // a chart that runs has the mouse: a key has to stop it
+  WatchStopKey(True)
   watch := self.win.Every(40, lambda()
-    if (not recording) and KeyIsDown(119) then self.DoStop())
+    if StopKeyPressed() then self.DoStop())
   s.OnText := lambda(line: String)
     self.FLog.Post(line, if(Begins(line, 'from ') or Begins(line, '  at ')) 'muted' else '')
   s.OnTell := addr(self.Told)
@@ -1550,6 +1564,9 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
     self.FLog.Post(s.Error.ToString(), 'error')
     Over_())
   s.Start()
+
+func TFlowEditor.IsBusy(): Bool
+  return self.FScript != nil
 
 func TFlowEditor.DoStop()
   if self.FScript = nil then return
@@ -1588,7 +1605,11 @@ func TFlowEditor.Told(what, text: String)
       if self.FBarText != nil then self.FBarText.Text := self.FDid + self.FReads
     case 'left':
       self.win.Toast(rest + (if(rest = '1') ' thing was' else ' things were') + ' done in one round only, and left out of the loop', 'info', 8000)
+    case 'lost':
+      self.win.Toast('The window "' + rest + '" is not open, so all of the screen is recorded', 'warning', 8000)
     case 'outside':
+      self.FOutside += 1
+      self.FOutsideOf := rest
       if self.FBarText != nil then self.FBarText.Text := 'Not in ' + self.FAimer.Caption + ', so it is not recorded'
     case 'thinking':
       // the recording is over

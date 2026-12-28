@@ -1,0 +1,9 @@
+// A window over all of the screen that lets clicks pass and shows next to nothing, as graphics
+// drivers and chat programs have one. For test_flowdesk.xpr
+{$hints off}
+import 'system/ui.xpr' as *
+
+var cover := Overlay(1280, 900)
+cover.Content(Column([Text('.')]))
+cover.PlaceAt(0, 0)
+cover.Run()

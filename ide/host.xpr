@@ -81,6 +81,11 @@ func LoadShot(path: String): TShot
 func ShotFromText(s: String): TShot
 @native('!host::PictureToString')
 func TextOfShot(ref p: TShot): String
+// F8 in any program, also in one that keeps the keys to itself. Pressed since it was asked last?
+@native('!host::WatchStopKey')
+func WatchStopKey(yes: Bool)
+@native('!host::StopKeyPressed')
+func StopKeyPressed(): Bool
 @native('!host::KeyIsDown')
 func KeyIsDown(code: Int32): Bool
 @native('!host::BestColor')

@@ -734,7 +734,7 @@ func TFlowRecorder.KeyUp_(code: Int; time: Double)
 
 func TFlowRecorder.IsOutside(w: TWindowHandle): Bool
   if self.FFlow.IsMine(w) then return False
-  __Tell('flow', 'outside')
+  __Tell('flow', 'outside ' + __WindowTitle(__RootWindow(w)))
   return True
 
 func TFlowRecorder.Took(e: array of Int32; now: Double)
@@ -1438,6 +1438,10 @@ func TFlowRecorder.Make(d: TDeed)
 func TFlowRecorder.Run()
   // the letters are made ready now, as there is no time for it later
   self.FFlow.Reader.Read(new TImage(60, 20))
+  if self.FFlow.IsAimed() and (self.FFlow.Only = 0) then
+    // a chart that was made for a window that is closed now, or has another name
+    __Tell('flow', 'lost ' + self.FFlow.OnlyTitle)
+    self.FFlow.OnlyTitle := ''
   self.FFlow.Focus()
   if self.FFlow.IsAimed() then self.FTitle := __WindowTitle(__RootWindow(self.FFlow.Only))
   __WatchInput(True)
