@@ -1,0 +1,137 @@
+// A menu that comes late and slides in: the recorder sees how long that takes and makes a
+// step of it, and what is clicked is not missed while it still moves
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/flowrecord.xpr' as *
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-slow-' + GetProcessID().ToStr() + '.log'])
+const CHART := LOG + '.flow'
+var desk := new TTarget()
+
+func Slow(late: Int): TRunningProcess
+  FileWrite(LOG, '')
+  Result := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/slow.xpr', LOG, late.ToStr()])
+  var w: TWindowHandle
+  Check(WaitUntil(lambda(): Bool => FindWindow('Slow menu', w), 50, 60000), 'the window opens')
+  w.Activate()
+  Sleep(600)
+
+func In_(x, y: Int32): TPoint
+  var w: TWindowHandle
+  FindWindow('Slow menu', w)
+  var b := w.GetBounds()
+  var frame := Int32(Max(0, Int(b.Width) - 420) div 2)
+  return [b.X1 + frame + x, b.Y2 - frame - 419 + y]
+
+func Told(): String
+  return FileRead(LOG).Trim().Replace(#10, ' | ')
+
+// -- what the pauses of several rounds have to say ----------------------------------------
+
+Check(UsualPause([]) = '', 'nothing is known')
+Check(UsualPause([0.52]) = '0.5', 'one round: ' + UsualPause([0.52]))
+Check(UsualPause([42.0]) = '1.5', 'a long pause that was made once may be a break: ' + UsualPause([42.0]))
+Check(UsualPause([0.4, 0.6, 31.0, 0.5, 0.9]) = '0.4 - 0.6 - 0.9', 'a break in one round does not count: ' + UsualPause([0.4, 0.6, 31.0, 0.5, 0.9]))
+Check(UsualPause([28.0, 31.0, 30.0]) = '28 - 30 - 31', 'but a long one in all of them does: ' + UsualPause([28.0, 31.0, 30.0]))
+var sum := 0.0
+var inside := True
+for(var i := 0; i < 500; i += 1) do
+  var p := PauseFrom('0.3 - 0.5 - 2')
+  inside := inside and (p >= 0.3) and (p <= 2)
+  sum += p
+Check(inside and (sum / 500 > 0.45) and (sum / 500 < 1.2), 'most are near to the usual one: ' + (sum / 500).ToStr())
+
+// -- recorded ------------------------------------------------------------------------------
+
+var slow := Slow(900)
+desk.MouseTeleport([1000, 700])
+var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record'])
+var said := ''
+func Started(): Bool
+  ref said
+  said += recorder.ReadString()
+  return said.Contains('flow recording')
+Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
+Sleep(500)
+desk.Options.MouseSpeed := 20
+desk.MouseMove(In_(50, 35))
+Sleep(200)
+desk.MouseClick()
+Sleep(2800)
+// a hand holds a key for so long
+desk.Options.KeyPressMin := 60
+desk.KeySend('abc')
+Sleep(400)
+desk.MouseMove(In_(54, 170))
+Sleep(200)
+desk.MouseClick()
+Sleep(500)
+__Key(119, True)
+Sleep(60)
+__Key(119, False)
+Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 30000), 'the recording ends')
+Check(Told() = 'start | found abc', 'what was recorded: ' + Told())
+slow.Terminate()
+var c := new TFlowChart()
+c.Load(FileRead(CHART))
+var kinds := ''
+var at_ := c.Step(c.Start().Yes)
+var wait: TFlowStep
+while at_ != nil do
+  kinds += at_.Kind.Name + ' '
+  if at_.Kind.Name = 'change' then wait := at_
+  at_ := c.Step(at_.Yes)
+Check(kinds = 'click change type click ', 'it waits for the menu before it types: ' + kinds)
+var speed := FlowNumber(c.Start()['mouse'], 10)
+Check((speed > 12) and (speed < 32), 'the mouse is as fast as it was: ' + c.Start()['mouse'])
+
+func Play(chart: TFlowChart): Bool
+  var flow := new TFlow(chart)
+  flow.Log := False
+  try
+    Result := flow.Run()
+  except on e: Exception do Check(False, 'it runs: ' + e.Message)
+  Sleep(400)
+
+// it is later than it was
+slow := Slow(1700)
+desk.MouseTeleport([1000, 700])
+Play(c)
+Check(Told() = 'start | found abc', 'what was done: ' + Told())
+slow.Terminate()
+
+// -- nothing says that it has to wait, and it does not click where the button was --------------
+
+for var s in c.Steps do
+  if s.Kind.Name != 'click' then continue
+  s['pause'] := ''
+  if s.Yes = 0 then c.Step(c.Start().Yes).Yes := s.Id
+slow := Slow(50)
+desk.MouseTeleport([1000, 700])
+Play(c)
+Check(Told() = 'start | found', 'it is clicked when it stands still: ' + Told())
+slow.Terminate()
+
+// -- as long as something is going on in the middle ----------------------------------------
+
+var first := c.Step(c.Start().Yes)
+var busy := c.Add('busy', 0, 0)
+busy['size'] := '300'
+busy['quiet'] := '0.5'
+first.Yes := busy.Id
+slow := Slow(700)
+desk.MouseTeleport([1000, 700])
+var watch := MarkTime()
+Check(Play(c), 'it is done some time')
+var took := MarkTime() - watch
+Check((took > 1500) and (took < 7000), 'it waited until the menu was there, ms: ' + Round(took).ToStr())
+var still := new TFlow(c)
+var a := still.See([0, 0, -1, -1])
+Sleep(300)
+Check(Bustle(a.Image, still.See([0, 0, -1, -1]).Image) < 1, 'and nothing moves any more')
+slow.Terminate()
+FileDelete(LOG)
+FileDelete(CHART)
+Done()

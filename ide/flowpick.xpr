@@ -261,6 +261,8 @@ func TitleOf(kind: String): String
 func IconOfKind(kind: String): String
 // The screen without this window, after so many seconds
 func ShotWithout(win: TWindow; seconds: Double; ready: TShotProc)
+// The screen with nothing on it but the window, and what its program has opened in front of it
+func OnlyWindow(shot: TShot; w: TWindowId): TShot
 
 implementation
 {$hints off}
@@ -280,6 +282,22 @@ func IconOfKind(kind: String): String
     case 'text':    return 'text'
     case 'place':   return 'pin'
   return 'rect'
+
+func OnlyWindow(shot: TShot; w: TWindowId): TShot
+  Result.Width := shot.Width
+  Result.Height := shot.Height
+  Result.Pixels.SetLen(shot.Pixels.Len())
+  for(var i := 0; i < shot.Pixels.Len(); i += 1) do Result.Pixels[i] := $FF000000
+  var places: array of TArea := [WindowArea(w)]
+  var pid := WindowPID(w)
+  var above := False
+  for var o in TopWindows() do
+    if o = RootWindow(w) then above := True
+    elif above and (pid != 0) and (WindowPID(o) = pid) and WindowIs(o, 1) then places.Append(WindowArea(o))
+  for var a in places do
+    for(var y: Int := Max(a.Y1, 0); y <= Min(a.Y2, shot.Height - 1); y += 1) do
+      for(var x: Int := Max(a.X1, 0); x <= Min(a.X2, shot.Width - 1); x += 1) do
+        Result.Pixels[y * shot.Width + x] := shot.Pixels[y * shot.Width + x]
 
 func ShotWithout(win: TWindow; seconds: Double; ready: TShotProc)
   win.Hide()

@@ -69,6 +69,41 @@ Check(not FoldLoops(r, Same), 'and only once')
 Arrange(r)
 Check(r.Step(1).X < r.Step(2).X, 'beside each other')
 
+// rounds that differ: a message in one of them, two or three clicks on the same thing, and
+// something that was done once. A round is written as its clicks
+func Rounds(all: array of String): TFlowChart
+  Result := new TFlowChart()
+  Say(Result, 'start')
+  for var name in all do
+    if (name.Len() > 1) and name.StartsWith('=') then Say(Result, 'type')['text'] := name[1..name.Len()]
+    else Say(Result, 'click')['look.picture'] := name
+// the steps along the green wires, and what the red ones go to
+func Way(c: TFlowChart): String
+  var done: array of Int
+  var s := c.Step(c.Start().Yes)
+  Result := ''
+  while (s != nil) and not (s.Id in done) do
+    done.Append(s.Id)
+    Result += s.Kind.Name + ':' + s['look.picture'] + s['count'] + (if(s.No = 0) '' else '(' + c.Step(s.No).Kind.Name + ')') + ' '
+    s := c.Step(s.Yes)
+var q := Rounds(['a', 'b', 'c', 'a', 'b', 'c', 'x', 'a', 'b', 'c', 'a', 'b', 'c', 'z'])
+Check(FoldLoops(q, Same), 'a message in one round')
+Check(q.LeftOut = 1, 'is no part of the loop')
+Check(Way(q) = 'times:4(click) click:a click:b click:c ', 'the others are: ' + Way(q))
+Check(q.Step(q.Step(q.Start().Yes).No)['look.picture'] = 'z', 'and it goes on after them')
+Check(q.Step(q.Step(q.Start().Yes).Yes).Also.Len() = 3, 'each step knows its rounds')
+q := Rounds(['a', 'b', 'c', 'a', 'c', 'a', 'b', 'c', 'a', 'b', 'c'])
+Check(FoldLoops(q, Same), 'a step that was not always needed')
+Check(Way(q) = 'times:4 click:a there:b(click) click:b click:c ', 'is asked for: ' + Way(q))
+q := Rounds(['a', 'b', 'b', 'c', 'a', 'b', 'c', 'a', 'b', 'b', 'b', 'c'])
+Check(FoldLoops(q, Same), 'another number of clicks each time')
+Check(Way(q) = 'times:3 click:a there:b(click) click:b ', 'as long as it is there: ' + Way(q))
+q := Rounds(['a', '=ann', 'b', '=1', 'c', 'a', '=bob', 'b', '=2', 'c', 'x', 'a', '=eve', 'b', '=3', 'c', 'a', '=joe', 'b', '=4'])
+Check(FoldLoops(q, Same), 'a form, and the last round was not finished')
+Check(Way(q) = 'each: each: click:a type: click:b type: click:c ', 'has two lists: ' + Way(q))
+q := Rounds(['a', 'b', 'c', 'd', 'b', 'a', 'e', 'c'])
+Check(not FoldLoops(q, Same), 'what is no loop is none: ' + Way(q))
+
 // a snippet goes into another chart, with its wires and pictures
 var part := r.Part([3, 4])
 var n := new TFlowChart()

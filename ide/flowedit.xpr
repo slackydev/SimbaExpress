@@ -46,6 +46,7 @@ type
     private var FFailed: Bool
     private var FRecord, FRun, FStop, FUndo, FRedo, FStay: TCommand
     private var FShown: Int                  // the step at the right
+    private var FAimer: TTargetButton
 
     constructor Create(path: String; settings: TSettings; home: String)
       self.FSettings := settings
@@ -53,7 +54,16 @@ type
       self.Build()
       self.Load(path)
 
+// The target of Simba: charts that name no window of their own are about this one
+var _aim: TWindowId
+var _editors: array of TFlowEditor
+func AimFlows(w: TWindowId)
+
 func TFlowEditor.Build()
+// Which window the chart is about, on the button
+func TFlowEditor.ShowAim()
+func TFlowEditor.AimAt(w: TWindowId)
+func TFlowEditor.ListWindows()
 func TFlowEditor.Load(path: String)
 // The boxes are as the chart is
 func TFlowEditor.Rebuild(all: Bool = False)
@@ -132,6 +142,8 @@ func OpenFlow(path: String; settings: TSettings; home: String): TFlowEditor
 // -- the window ---------------------------------------------------------------------------
 
 func TFlowEditor.Build()
+  ref _editors
+  _editors.Append(self)
   UseIcons()
   AddTheme('flow', 'button.step { align: start; pad: 4 8; min-height: 28; } button.step:focus { outline: 0 accent; }')
   AddIcon('crop', 'M7 2 V17 H22 M2 7 H17 V22')
@@ -158,6 +170,11 @@ func TFlowEditor.Build()
     Done_()
     var p := self.FView.FromWorld(x, y)
     PopupMenu(self.FView, menu, p.x, p.y))
+  self.FAimer := new TTargetButton()
+  self.FAimer.Tip('Drag to the window that the chart is about and let go, or click for a list. It looks and clicks only there')
+  self.FAimer.OnPicked := lambda(w: TWindowId)
+    if w = 0 then self.ListWindows()
+    else self.AimAt(w)
   self.FView.MenuFrom(lambda(): array of TCommand
     var wires := self.FView.WireCommands()
     if wires.Len() > 0 then wires.Append(Separator())
@@ -241,7 +258,7 @@ func TFlowEditor.Build()
   self.win.Content(Column([
     Row([
       Button(self.FRecord), Button(self.FRun).Style('primary'), Button(self.FStop),
-      Divider(),
+      Divider(), self.FAimer, Divider(),
       Button(self.FUndo).IconOnly(), Button(self.FRedo).IconOnly(),
       IconButton('layers', 'Tidy up (Ctrl+T)').OnClick(addr(self.TidyUp)),
       IconButton('zoom-out', 'Show all of it').OnClick(addr(self.FView.ShowAll)),
@@ -269,12 +286,54 @@ func TFlowEditor.Load(path: String)
   if self.Path != '' then self.Chart.Folder := FolderOf(self.Path)
   if self.Chart.Start() = nil then self.Chart.Add('start', 40, 40)
   self.FSaved := self.Chart.Save()
+  self.ShowAim()
   self.FPast := [self.FSaved]
   self.FAt := 0
   self.Rebuild(True)
   self.Titled()
   self.win.After(1, addr(self.FView.ShowAll))
   self.FStatus.Text := if(self.Chart.Steps.Len() = 1) 'Press Record and show it what to do, or take steps from the left' else ''
+
+// -- the target -----------------------------------------------------------------------------------
+
+func AimFlows(w: TWindowId)
+  ref _aim, _editors
+  _aim := if(w = DesktopWindow()) TWindowId(0) else w
+  for var e in _editors do e.ShowAim()
+
+func Aimed(): TWindowId
+  ref _aim
+  if (_aim != 0) and not WindowIs(_aim, 0) then _aim := 0
+  return _aim
+
+func TFlowEditor.ShowAim()
+  var start := self.Chart.Start()
+  var title := if(start = nil) '' else start['window']
+  if title = '' then title := if(Aimed() = 0) 'All of the screen' else WindowName(Aimed())
+  if title.Len() > 28 then title := title[0..26] + ' ..'
+  self.FAimer.Caption := title
+
+func TFlowEditor.AimAt(w: TWindowId)
+  ref _aim
+  _aim := if(w = DesktopWindow()) TWindowId(0) else w
+  // the chart finds it again the next time
+  var start := self.Chart.Start()
+  if start != nil then
+    self.Change_(start, 'window', if(_aim = 0) '' else WindowTitle(RootWindow(_aim)))
+    self.FShown := 0
+    self.ShowStep()
+  self.ShowAim()
+
+func TFlowEditor.ListWindows()
+  var ids: array of TWindowId := [DesktopWindow()]
+  var names := ['All of the screen']
+  for var w in TopWindows() do
+    var a := WindowArea(w)
+    if (not WindowIs(w, 1)) or (WindowPID(w) = ProcessId()) or (WindowTitle(w) = '') or (a.X2 - a.X1 < 20) then continue
+    ids.Append(w)
+    names.Append(WindowName(w))
+  Palette('What is the chart about?', names, lambda(i: Int)
+    self.AimAt(ids[i])).Open(self.win)
 
 // -- chart and boxes ------------------------------------------------------------------------------
 
@@ -432,6 +491,7 @@ func TFlowEditor.Change_(s: TFlowStep; name, value: String)
   s[name] := value
   var n := self.FView.NodeOf(s.Id.ToStr())
   if n != nil then self.Dress(n, s)
+  if name = 'window' then self.ShowAim()
   self.Keep(s.Id.ToStr() + name)
 
 func TFlowEditor.Line_(s: TFlowStep; name, hint: String): TInput
@@ -659,6 +719,7 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     parts.Append(Titled_('Of the window', self.Line_(s, 'look.window', 'Empty is the whole screen')))
     parts.Append(Text('It goes there without looking. It is better to say how the thing looks.').Style('hint'))
   else
+    parts.Append(Titled_('Click so far around the spot, in pixels', self.Line_(s, 'look.spread', 'As much as fits on it')))
     var picks := ['the best one', 'the largest', 'nearest to the mouse', 'nearest to the middle', 'the topmost', 'the leftmost', 'any of them']
     parts.Append(Titled_('If there are more of them, take', self.Choice(s, 'look.pick', picks, picks)))
     var around := self.Chart.Picture(s['look.around'])
@@ -743,7 +804,14 @@ func TFlowEditor.ClueForm(s: TFlowStep): TWidget
 // -- from the screen --------------------------------------------------------------------------------------
 
 func TFlowEditor.Point_(s: TFlowStep; name: String; kinds: array of String; add: Bool; seconds: Double)
+  var start := self.Chart.Start()
+  var title := if(start = nil) '' else start['window']
+  var only := Aimed()
+  if title != '' then
+    for var w in TopWindows() do
+      if WindowIs(w, 1) and (WindowTitle(w) = title) and (WindowPID(w) != ProcessId()) and ((only = 0) or (WindowTitle(RootWindow(only)) != title)) then only := w
   ShotWithout(self.win, seconds, lambda(shot: TShot)
+    if only != 0 then shot := OnlyWindow(shot, only)
     var title := if(name = 'teach') 'A text in these letters' else 'Point at it'
     new TPicker(shot, kinds, title, lambda(p: TPicked)
       if p != nil then self.Take_(s, name, add, p)).Open())
@@ -883,6 +951,7 @@ func TFlowEditor.DoOpen()
   else OpenFlow(path, self.FSettings, self.FHome)
 
 func TFlowEditor.MayClose(): Bool
+  ref _editors
   if self.Chart.Save() != self.FSaved then
     switch Choose('The flowchart was not saved.', ['Save', 'Throw away', 'Cancel']) of
       case 'Save':
@@ -890,6 +959,8 @@ func TFlowEditor.MayClose(): Bool
       case 'Throw away': pass
       else return False
   if self.FScript != nil then self.FScript.Cancel()
+  for(var i := _editors.High(); i >= 0; i -= 1) do
+    if _editors[i] = self then _editors.Delete(i)
   self.FSettings.Save()
   return True
 
@@ -984,6 +1055,8 @@ func TempFlow(settings: TSettings; name: String): String
 func TFlowEditor.Record_(game: Bool)
   var path := TempFlow(self.FSettings, 'recorded')
   var args := ['--record']
+  var start := self.Chart.Start()
+  if (start != nil) and (start['window'] != '') then args.Append('--window=' + start['window'])
   if game then args.Append('--game')
   self.Begin_(args, 'Recording. F8 ends it', lambda()
     if not FileExists(path) then return
@@ -996,6 +1069,7 @@ func TFlowEditor.Record_(game: Bool)
       return
     if self.Chart.Steps.Len() <= 1 then
       self.Chart.Load(text)
+      self.ShowAim()
       self.Rebuild(True)
       self.Keep()
     else
@@ -1012,7 +1086,9 @@ func TFlowEditor.Record_(game: Bool)
       var ordered := new TFlowChart()
       for var id in ids do ordered.Steps.Append(c.Step(id))
       ordered.Pictures := c.Pictures
+      if (self.Chart.Start() != nil) and (self.Chart.Start()['window'] = '') then self.Chart.Start()['window'] := c.Start()['window']
       self.PasteSteps(ordered.Save())
+      self.ShowAim()
     self.FStatus.Text := 'Press Run to see it do the same')
 
 func TFlowEditor.DoRun()
@@ -1055,6 +1131,7 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
   self.FReads := ''
   self.FView.Rest()
   var all := ['--run', path, '--editor', '--without=' + ProcessId().ToStr(), '--folder=' + folder]
+  if Aimed() != 0 then all.Append('--target=' + Int(Aimed()).ToStr())
   for var a in args do all.Append(a)
   if aside then
     all.Append('--without-area=' + FlowText(barX * scale) + ',' + FlowText(barY * scale) + ',' + FlowText((barX + barW) * scale) + ',' + FlowText((barY + 40) * scale))
@@ -1137,6 +1214,10 @@ func TFlowEditor.Told(what, text: String)
     case 'deed':
       self.FDid := rest + (if(rest = '1') ' thing' else ' things') + ' so far. F8 ends it'
       if self.FBarText != nil then self.FBarText.Text := self.FDid + self.FReads
+    case 'left':
+      self.win.Toast(rest + (if(rest = '1') ' thing was' else ' things were') + ' done in one round only, and left out of the loop', 'info', 8000)
+    case 'outside':
+      if self.FBarText != nil then self.FBarText.Text := 'Not in ' + self.FAimer.Caption + ', so it is not recorded'
     case 'thinking':
       // the recording is over
       self.ShowFocus_('')

@@ -781,6 +781,7 @@ type
 
     func SetTarget(w: TWindowId)
       self.target := w
+      AimFlows(w)
       self.aimer.Caption := ShortName(w)
 
     func ListWindows()

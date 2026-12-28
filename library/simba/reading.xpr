@@ -59,6 +59,7 @@ type
     var Lines: array of TReadLine   // that Read has found
     var Limit: Single               // what differs more is not known
     private var FDrawn: Bool
+    private var FUntil: Int64
 
     constructor Create()
       self.Limit := 0.075
@@ -243,6 +244,11 @@ type
       self.FDrawn := True
       self.Letters += __Drawn()
 
+    // Letters that touch are not cut apart any more after so many milliseconds. 0: it takes the
+    // time it needs, which can be seconds for a picture that is no text
+    func Hurry(ms: Int)
+      self.FUntil := if(ms = 0) Int64(0) else system::GetTickCount() + ms
+
     // The nearest letter. size is 0 as long as it is not known
     func Nearest(l: TSeenLetter; size, base: Double; b: __TInkBox; ref distance: Single): TSeenLetter
       distance := 9
@@ -355,6 +361,7 @@ type
       value.SetLen(wide + 1)
       var most := Int(Round(size * 1.1))
       for(var x := 1; x <= wide; x += 1) do
+        if (self.FUntil > 0) and (system::GetTickCount() > self.FUntil) then return whole
         best[x] := 1000
         for(var w := 1; w <= Min(most, x); w += 1) do
           if best[x - w] >= best[x] then continue
