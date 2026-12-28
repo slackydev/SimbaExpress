@@ -89,6 +89,9 @@ func TFlowEditor.ShowStep()
 func TFlowEditor.FieldFor(s: TFlowStep; f: TFlowField): TWidget
 func TFlowEditor.LookForm(s: TFlowStep): TWidget
 func TFlowEditor.ExpectForm(s: TFlowStep): TWidget
+func TFlowEditor.FormOf(o: TFlowStep; form: Int): TWidget
+func TFlowEditor.FormsWindow(): TWindow     // about what was not the same in all rounds. nil if there is nothing
+func TFlowEditor.AskForms()
 func TFlowEditor.LogicForm(s: TFlowStep; f: TFlowField): TWidget
 func TFlowEditor.SignForm(s: TFlowStep): TWidget
 func TFlowEditor.ClueForm(s: TFlowStep): TWidget
@@ -767,6 +770,61 @@ func TFlowEditor.LooksOf(s: TFlowStep): array of TWidget
       self.Change_(s, 'look.area', '')
       again())]))
 
+// The other looks of it, as they were in some rounds of a loop
+func TFlowEditor.FormOf(o: TFlowStep; form: Int): TWidget
+  var data := self.Chart.Picture(FlowParts(o['look.forms'], '|')[form])
+  if data != '' then return new TSpotPicture(ShotFromText(data).ToImage())
+  var also := FlowParts(o['look.also'], '|')
+  var color := if(form = 0) o['look.color'] else if(form <= also.Len()) FlowParts(also[form - 1], ',')[0] else ''
+  var img := new TImage(52, 52)
+  img.Canvas.RoundRect(0, 0, 52, 52, 4, TColor(SwapRed(StrToInt(color, 0))))
+  return new TSpotPicture(img)
+
+func TFlowEditor.FormsWindow(): TWindow
+  var about: array of TFlowStep
+  for var s in self.Chart.Steps do
+    if s.Own('look.ask') != '' then about.Append(s)
+  for var o in self.Chart.Objects do
+    if o.Own('look.ask') != '' then about.Append(o)
+  if about.Len() = 0 then return nil
+  var w := Window('Is it the same thing?', 620, 480)
+  var parts: array of TWidget
+  var boxes: array of TCheck
+  var owner: array of TFlowStep
+  var which: array of Int
+  parts.Append(Text('Is it the same thing?').Style('title'))
+  parts.Append(Text('The rounds you did are one loop now, but this did not look the same in all of them. What you leave ticked is used too when it looks like that.').Style('muted'))
+  for var o in about do
+    var name := if(o.Kind.Name = 'object') o['name'] else o.Caption()
+    var seen := FlowParts(o['look.seen'], '|')
+    var row: array of TWidget
+    row.Append(Column([self.FormOf(o, 0), Text('Mostly'), Text(seen[0] + ' rounds').Style('hint')]).Css('gap: 4'))
+    for(var i := 1; i < FlowParts(o['look.forms'], '|').Len(); i += 1) do
+      var box := Check('This too', True)
+      boxes.Append(box)
+      owner.Append(o)
+      which.Append(i)
+      row.Append(Column([self.FormOf(o, i), box, Text(seen[i] + ' rounds').Style('hint')]).Css('gap: 4'))
+    parts.Append(Column([Text(name).Style('heading'), Wrap(row).Css('gap: 16')]).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line'))
+  w.Content(Column([
+    Scroll(Column(parts).Css('gap: 10; align: stretch')).Grow(),
+    Row([Spacer(), Button('Done').Style('primary').OnClick(lambda()
+      // the last ones first, as the others move up
+      for(var i := boxes.High(); i >= 0; i -= 1) do
+        if not boxes[i].Checked then DropForm(owner[i], which[i])
+      for var o in about do o.Forget('look.ask')
+      w.Hide()
+      w.Close()
+      self.Rebuild()
+      self.Keep()
+      self.FShown := 0
+      self.ShowStep())])]).Css('gap: 10; align: stretch'))
+  return w
+
+func TFlowEditor.AskForms()
+  var w := self.FormsWindow()
+  if w != nil then w.Open()
+
 func TFlowEditor.LookForm(s: TFlowStep): TWidget
   var title := 'On what'
   for var f in s.Kind.Fields do
@@ -824,6 +882,16 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     parts.Append(Titled_('So much lighter or darker is fine', Row([Slider(0, 40, FlowNumber(s['look.tolerance'], 5)).Step(0.5).Grow().OnChange(lambda(x: Double)
       tolerance.Text := FlowText(x)
       self.Change_(s, 'look.tolerance', FlowText(x))), tolerance])))
+    if has then
+      for(var i := 1; i < FlowParts(s['look.forms'], '|').Len(); i += 1) do
+        var form := i
+        parts.Append(Row([self.FormOf(s, form), Text('It can look like this too').Style('muted').Grow(), IconButton('close', 'It does not look like this').OnClick(lambda()
+          DropForm(s, form)
+          self.Change_(s, 'title', s['title'])
+          self.FShown := 0
+          self.win.After(1, addr(self.ShowStep)))]).Css('gap: 8; align: center'))
+      parts.Append(Button('It can have this colour too ..').Style('plain').Icon('plus').OnClick(lambda()
+        self.Point_(s, 'look', ['colour'], True, 0)))
     parts.Append(Titled_('At least so many pixels together', self.Line_(s, 'look.least', '20')))
     parts.Append(Row([
       Titled_('Short side', self.Line_(s, 'look.short', 'Any')).Grow(),
@@ -961,6 +1029,15 @@ func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
           s['look.dy'] := (p.Spot.Y - (p.Area.Y1 + p.Area.Y2 + 1) div 2).ToStr()
       case 'colour':
         var color: Int := p.Color.Color
+        if add and (s['look.color'] != '') then
+          AddForm(s, color.ToStr() + ',' + FlowText(p.Color.Tolerance) + ',' + FlowText(p.Color.Mods[0]) + ',' + FlowText(p.Color.Mods[1]) + ',' + FlowText(p.Color.Mods[2]), '', '')
+          // any shape, as that was the shape in the first colour alone
+          for var known in ['look.short', 'look.long', 'look.dense'] do s[known] := ''
+          self.Change_(s, 'title', s['title'])
+          self.FShown := 0
+          self.ShowStep()
+          return
+        for var known in ['look.also', 'look.forms', 'look.seen', 'look.ask'] do s.Forget(known)
         s['look.color'] := color.ToStr()
         s['look.tolerance'] := FlowText(p.Color.Tolerance)
         s['look.mods'] := FlowText(p.Color.Mods[0]) + ',' + FlowText(p.Color.Mods[1]) + ',' + FlowText(p.Color.Mods[2])
@@ -1472,7 +1549,8 @@ func TFlowEditor.Record_(game: Bool)
       if (self.Chart.Start() != nil) and (self.Chart.Start()['window'] = '') then self.Chart.Start()['window'] := c.Start()['window']
       self.PasteSteps(ordered.Save())
       self.ShowAim()
-    self.FStatus.Text := 'Press Run to see it do the same')
+    self.FStatus.Text := 'Press Run to see it do the same'
+    self.AskForms())
 
 func TFlowEditor.DoRun()
   if self.FScript != nil then return
@@ -1607,6 +1685,8 @@ func TFlowEditor.Told(what, text: String)
       self.win.Toast(rest + (if(rest = '1') ' thing was' else ' things were') + ' done in one round only, and left out of the loop', 'info', 8000)
     case 'lost':
       self.win.Toast('The window "' + rest + '" is not open, so all of the screen is recorded', 'warning', 8000)
+    case 'varied':
+      self.win.Toast('The rounds were not all alike, so ' + rest + (if(rest = '1') ' step looks' else ' steps look') + ' now as in most of them. Look at the loop to see if that is right', 'info', 10000)
     case 'outside':
       self.FOutside += 1
       self.FOutsideOf := rest

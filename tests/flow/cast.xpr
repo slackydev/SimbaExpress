@@ -1,0 +1,94 @@
+// A little world for test_flowvary.xpr: a small sign in the corner, and a figure somewhere. The sign
+// is clicked, and then the figure. That looks another way in some rounds: a spark or a shield is in
+// front of it, it stands in the dark, or it has a blue coat on. What the mouse is on is written at the top, but only in
+// the next turn of the game, which can be more than half a second later.
+//   cast.xpr <log> <x> <y>
+{$hints off}
+import 'system/ui.xpr' as *
+import 'simba/gamefont.xpr' as Font_
+import 'simba/ocr.xpr' as OCR
+import 'simba/types.xpr' as Types
+{$jit max}
+
+var path := __Arg(__ArgCount() - 2)
+var win := Window('Cast', 640, 480)
+win.PlaceAt(StrToInt(__Arg(__ArgCount() - 1), 0), StrToInt(__Arg(__ArgCount()), 0))
+var log := ''
+var ground := new TImage(320, 240)
+for(var y := 0; y < 240; y += 1) do
+  for(var x := 0; x < 320; x += 1) do
+    var n := Random(0, 26)
+    ground.Pixels[x, y] := ((50 + n) shl 16) or ((92 + n) shl 8) or (38 + n div 2)
+
+
+const PLACES: array of TPoint := [[180, 140], [420, 130], [250, 330], [470, 300], [120, 250], [330, 210]]
+var round_ := 0
+var chosen := False
+var at_: TPoint := [-100, -100]
+var does := 'Walk here'
+var what_ := ''
+var turn := 0.0
+
+// A letter with its shadow, to the pixel
+func Write_(c: TCanvas; does, what: String)
+  var x := 8
+  func Part(s: String; color: Int)
+    var shadow: Types::TPointArray
+    var width: Int32
+    var points := Font_::GameFont().Place(s, shadow, width)
+    for var p in shadow do c.Rect(x + p.X, 6 + p.Y, 1, 1, 0)
+    for var p in points do c.Rect(x + p.X, 6 + p.Y, 1, 1, color)
+    x += width
+  Part(does, $FFFFFF)
+  if what != '' then Part(what, $00FFFF)
+
+type
+  TGround = class(TWidget)
+    @override
+    func Paint(c: TCanvas)
+      ref ground, round_, chosen, at_, does, what_, turn
+      var now := MarkTime()
+      c.Draw(ground, Sin(now / 1500) * 14 - 20, -20, 700, 525)
+      var p := PLACES[round_ % 6]
+      c.Circle(p.x, p.y, 21, if(round_ % 10 = 7) $280A05 else if(round_ % 5 = 4) $1830C8 else $5A1408)
+      c.Rect(p.x - 12, p.y + 18, 8, 14, $481006)
+      c.Rect(p.x + 4, p.y + 18, 8, 14, $481006)
+      if round_ % 10 = 3 then c.Circle(p.x, p.y, 8, $1020A0)
+      if round_ % 10 = 5 then c.Circle(p.x, p.y, 8, $6A6058)
+      c.Rect(588, 430, 26, 22, $4A4030)
+      c.Circle(598, 441, 6, $E8E0D0)
+      c.Circle(605, 441, 3, $B8B0A0)
+      // a turn of the game
+      if now - turn > 600 then
+        turn := now
+        what_ := ''
+        does := if(chosen) 'Cast Wind Strike' else 'Walk here'
+        if Hypot(at_.x - p.x, at_.y - p.y) < 22 then
+          does := if(chosen) 'Cast Wind Strike' else 'Attack'
+          what_ := if(chosen) ' -> Lesser demon (level-82)' else ' Lesser demon (level-82)'
+        elif Hypot(at_.x - 601, at_.y - 441) < 14 then does := 'Cast Wind Strike'
+        elif at_.y > 380 then does := 'Cast Water Bolt'
+      Write_(c, does, what_)
+    @override
+    func Input(e: TInputEvent)
+      ref at_, log, path, chosen, round_
+      if e.Kind = EEvent.MouseMove then at_ := e.Pos
+      if e.Kind != EEvent.MouseDown then return
+      at_ := e.Pos
+      var p := PLACES[round_ % 6]
+      var what := 'beside'
+      if Hypot(at_.x - 601, at_.y - 441) < 14 then
+        chosen := True
+        what := 'sign'
+      elif Hypot(at_.x - p.x, at_.y - p.y) < 22 then
+        what := if(chosen) 'cast' else 'not chosen'
+        chosen := False
+        round_ += 1
+      log += what + Chr(10)
+      WriteFile(path, log)
+
+var view := new TGround()
+win.Content(Column([view.Grow()]).Style('full').Css('align: stretch'))
+win.Every(33, lambda()
+  view.Repaint())
+win.Run()

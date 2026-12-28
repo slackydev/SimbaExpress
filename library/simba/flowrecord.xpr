@@ -75,13 +75,19 @@ type
     var Next: TDeed
     var Spot: TPoint                // where it was clicked, from the middle of the thing or the corner of its window
     var Waited: Double              // seconds of the gap before it that a step of its own waits for
+    var Land: TFrame                // from when the mouse came to its place
+    var Landed: Double              // so many milliseconds it was there before the click
     var Side: String                // if it was the topmost or the leftmost of them
 
   // The pictures from before and with the mouse on it, of a step that looks for a colour
   TGlance = class
     var Step: TFlowStep
     var Rest, Seen: TFrame
+    var Land: TFrame                // from when the mouse came to its place
+    var Landed: Double
     var Own: TColorArray            // the colours of the thing
+    var Heard: String               // what was written where the program tells what the mouse is on
+    var Sure: Bool                  // and it was not from the place where the mouse was before
 
   // A place where a text shows up as the mouse moves
   TFocus = class
@@ -198,6 +204,13 @@ func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
 func TFlowRecorder.TipsOfGame(alike: TSameStep)
 func TFlowRecorder.TipLike(g: TGlance; others: array of TGlance): Bool
 func TFlowRecorder.SeenTwice(alike: TSameStep)
+func TFlowRecorder.AgreeOnText(same: array of TGlance): String
+func TFlowRecorder.Agree(steps: array of TFlowStep; kinds: array of Int): Int
+func TFlowRecorder.LooksLike(a, b: TFlowStep): Bool
+func TFlowRecorder.KeepForms(steps: array of TFlowStep; kinds: array of Int; all: array of TGlance; best: TFlowStep): Int
+// True if the text is about where the mouse is now, and not from before it came there
+func TFlowRecorder.IsFresh(text: String; land, seen: TFrame; ms: Double): Bool
+func VoteSaying(texts: array of String; sure: array of Bool): String
 // How far from the middle of the thing it was clicked, in all of the rounds
 func TFlowRecorder.LearnSpread(same: array of TGlance; color: TColorTolerance)
 func TFlowRecorder.LearnSpot(s: TFlowStep; deeds: array of TDeed)
@@ -217,6 +230,7 @@ implementation
 {$jit max}
 
 const F8 := 119
+const LAG := 700.0                      // so long a text can be from before: a game draws it in its next turn
 const SHOTS := 110.0             // a picture so often, in milliseconds
 const NO_BOX: TBox := [0, 0, -1, -1]
 
@@ -760,6 +774,8 @@ func TFlowRecorder.Took(e: array of Int32; now: Double)
       d.Seen := seen
       if seen != nil then d.Prior := self.FrameBefore(seen.Time)
       d.Rest := self.FrameOfRest(seen, place, d.Since)
+      d.Landed := if(self.FMouseAt.DistanceTo(place) < 8) time - self.FMoveEnd else 0
+      d.Land := self.FrameBefore(self.FMoveEnd)
       if (seen != nil) and seen.Window.Contains(place) then
         d.Title := seen.Title
         d.Window := seen.Window
@@ -885,6 +901,22 @@ func SameSaying(a, b: String): String
   b := Base(b)
   return if(a.Equals(b, False)) a else ''
 
+// What most of the rounds say: the longest text that six of ten begin with. Only those count
+// that are sure. '' if they do not agree
+func VoteSaying(texts: array of String; sure: array of Bool): String
+  Result := ''
+  var votes: array of String
+  for(var i := 0; i < texts.Len(); i += 1) do
+    if not sure[i] or (texts[i] = '') then continue
+    var k := texts[i].IndexOf(' (')
+    votes += if(k > 0) texts[i][0..k] else texts[i]
+  for var t in votes do
+    if t.Len() <= Result.Len() then continue
+    var many := 0
+    for var o in votes do
+      if (o.Len() >= t.Len()) and o[0..t.Len()].Equals(t, False) then many += 1
+    if many * 10 >= votes.Len() * 6 then Result := t
+
 type
   TShape = record
     Size: Int
@@ -892,7 +924,12 @@ type
 
 // The shape of what has this colour at that place
 func ShapeAt(img: TImage; color: TColorTolerance; place: TPoint; gap: Single): TShape
-  var near := img.Finder.FindColor(color, Box(place, 160, 160).Clip(img.Bounds()))
+  var look := new TLook()
+  look.Color := color
+  return ShapeAt(img, look, place, gap)
+
+func ShapeAt(img: TImage; look: TLook; place: TPoint; gap: Single): TShape
+  var near := look.Points(img, Box(place, 160, 160).Clip(img.Bounds()))
   if (near.Len() < 12) or (near.Len() > 40000) then return Result
   for var g in near.Cluster(gap) do
     if (g.Len() <= Result.Size) or (g.NearestPoint(place).DistanceTo(place) > 7) then continue
@@ -1102,16 +1139,34 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
 
 // A text that came when the mouse went there. It moves with the mouse, or it is at a
 // fixed place of the window
+func TFlowRecorder.IsFresh(text: String; land, seen: TFrame; ms: Double): Bool
+  if (ms > LAG) or (land = nil) or (land = seen) then return True
+  var area: TBox
+  return self.FocusText(land, area) != text
+
 func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
-  if (s['look.kind'] = 'colour') and (d.Seen != nil) then self.SayOf(s, d.Seen)
+  var heard := ''
+  var sure := True
+  if (s['look.kind'] = 'colour') and (d.Seen != nil) and self.SayOf(s, d.Seen) then
+    // many programs need a while to see where the mouse is now, and until then say what it was on
+    // before. The user can be faster than that
+    heard := s['look.says']
+    sure := self.IsFresh(heard, d.Land, d.Seen, d.Landed)
+    if not sure then
+      s['look.says'] := ''
+      s['look.saysin'] := ''
   if (d.Rest = nil) or (d.Seen = nil) or (d.Rest.Image.Width != d.Seen.Image.Width) then return
   if (s['look.kind'] = 'colour') and (self.FGlances.Len() < 150) then
     var g := new TGlance()
     g.Step := s
     g.Own := self.FOwn
+    g.Heard := heard
+    g.Sure := sure
     if self.FGlances.Len() < 9 then
       g.Rest := d.Rest
       g.Seen := d.Seen
+      g.Land := d.Land
+      g.Landed := d.Landed
     else
       // of many rounds only the thing itself is kept
       var part := Box(d.From, 160, 160).Clip(d.Seen.Image.Bounds())
@@ -1193,6 +1248,159 @@ func WasThere(g: TGlance; others: array of TGlance; fixed: Bool; x, y: Int): Boo
       if (o.Rest.Image.P.Pixels[i] and $FFFFFF) = p then return True
   return False
 
+// The same words for all of them
+func TFlowRecorder.AgreeOnText(same: array of TGlance): String
+  var texts: array of String
+  var sure: array of Bool
+  var area := ''
+  for var o in same do
+    texts += if(o.Step['look.says'] != '') o.Step['look.says'] else o.Heard
+    sure += o.Sure and (o.Step['look.says'] != '')
+    if o.Step['look.saysin'] != '' then area := o.Step['look.saysin']
+  Result := VoteSaying(texts, sure)
+  if Result = '' then return ''
+  for var o in same do
+    o.Step['look.says'] := Result
+    o.Step['look.saysin'] := area
+    for var name in ['look.sign', 'clue.picture', 'clue.text', 'clue.area'] do o.Step[name] := ''
+
+// Another look in some of the rounds is kept as one more that the thing can have, and is marked
+// to be asked about. Tells how many could not be kept
+func TFlowRecorder.KeepForms(steps: array of TFlowStep; kinds: array of Int; all: array of TGlance; best: TFlowStep): Int
+  const MOST := 6
+  func GlanceOf(s: TFlowStep): TGlance
+    for var g in all do
+      if g.Step = s then return g
+  // how it looked around the mouse, for the user to see
+  func Crop(s: TFlowStep): String
+    if s['look.kind'] = 'picture' then return FlowParts(s['look.picture'], '|')[0]
+    var g := GlanceOf(s)
+    if g = nil then return ''
+    return self.Chart.AddPicture('form', g.Seen.Image.Copy(Box(g.Seen.Mouse, 26, 26).Clip(g.Seen.Image.Bounds())).SaveToString())
+  var usual := LookFrom(self.Chart, best, 'look', nil)
+  // the usual look is there as well, behind something that was before it
+  func Covered(s: TFlowStep): Bool
+    if s['look.kind'] != best['look.kind'] then return False
+    if s['look.kind'] = 'picture' then return self.LooksLike(best, s)
+    if s['look.kind'] != 'colour' then return True
+    var g := GlanceOf(s)
+    if g = nil then return AlikeColor(s['look.color'].ToInt(0), best['look.color'].ToInt(0))
+    return usual.Points(g.Seen.Image, Box(g.Seen.Mouse, 12, 12).Clip(g.Seen.Image.Bounds())).Len() >= 12
+  Result := 0
+  var fits := 0
+  var groups: array of Int
+  var firsts: array of TFlowStep
+  var many: array of Int
+  for(var i := 0; i < steps.Len(); i += 1) do
+    var s := steps[i]
+    if (s = best) or Covered(s) then
+      fits += 1
+      continue
+    var k := 0
+    while (k < groups.Len()) and (groups[k] != kinds[i]) do k += 1
+    if k = groups.Len() then
+      groups += kinds[i]
+      firsts += s
+      many += 0
+    many[k] += 1
+  var of_ := ' of ' + steps.Len().ToStr()
+  var shades: array of String
+  for(var k := 0; k < groups.Len(); k += 1) do
+    var s := firsts[k]
+    var colour := s['look.kind'] = 'colour'
+    var fine := (s['look.kind'] = best['look.kind']) and (k < MOST)
+    if fine and colour then
+      // it is not the ground
+      var g := GlanceOf(s)
+      var look := LookFrom(self.Chart, s, 'look', nil)
+      fine := (g = nil) or (g.Seen.Image.Finder.FindColor(look.Color).Len() * 10 < g.Seen.Image.Width * g.Seen.Image.Height)
+    if not fine then
+      Result += many[k]
+      continue
+    var own := if(colour) s['look.color'] + ',' + s['look.tolerance'] + ',' + s['look.mods'] else ''
+    if colour then best['look.least'] := Number(Min(FlowNumber(best['look.least'], 20), FlowNumber(s['look.least'], 20)))
+    if colour and AlikeColor(s['look.color'].ToInt(0), best['look.color'].ToInt(0)) then
+      // a shade of it is the same thing without a question
+      fits += many[k]
+      shades += own
+      continue
+    if best['look.forms'] = '' then best['look.forms'] := Crop(best)
+    var picture := Crop(s)
+    if not colour then best['look.picture'] := best['look.picture'] + '|' + picture
+    AddForm(best, own, picture, many[k].ToStr() + of_)
+    best['look.ask'] := 'yes'
+  for var one in shades do best['look.also'] := (if(best['look.also'] = '') '' else best['look.also'] + '|') + one
+  if best['look.ask'] != '' then
+    var seen := FlowParts(best['look.seen'], '|')
+    seen[0] := fits.ToStr() + of_
+    best['look.seen'] := seen.Join('|')
+
+// These are the same step in rounds that vary. Each look is tried on the pictures of all rounds:
+// the one that is at the mouse in the most of them is it, and what one round alone has seen, such
+// as something that flew by, is not
+func TFlowRecorder.Agree(steps: array of TFlowStep; kinds: array of Int): Int
+  var all: array of TGlance
+  for var g in self.FGlances do
+    if g.Step in steps then all += g
+  var best := steps[0]
+  var most := -1.0
+  var tried: array of String
+  for var s in steps do
+    if (s['look.kind'] != 'colour') or (all.Len() = 0) then
+      // the look that others have too
+      var votes := 0.0
+      for var o in steps do
+        if (o['look.kind'] = s['look.kind']) and ((s['look.kind'] != 'picture') or self.LooksLike(s, o)) then votes += 1
+      if votes > most then
+        most := votes
+        best := s
+      continue
+    var name := s['look.color'] + ' ' + s['look.tolerance']
+    if name in tried then continue
+    tried += name
+    var look := LookFrom(self.Chart, s, 'look', nil)
+    var votes := 0.0
+    var elsewhere := 0.0
+    for var g in all do
+      var img := g.Seen.Image
+      if img.Finder.FindColor(look.Color, Box(g.Seen.Mouse, 12, 12).Clip(img.Bounds())).Len() < 12 then continue
+      votes += 1
+      elsewhere += Double(img.Finder.FindColor(look.Color).Len()) / (img.Width * img.Height)
+    // the ground is at the mouse in all of them as well
+    if (votes > 0) and (elsewhere / votes > 0.1) then votes := 0
+    if votes > most then
+      most := votes
+      best := s
+  Result := self.KeepForms(steps, kinds, all, best)
+  var shapes: array of TShape
+  if best['look.kind'] = 'colour' then
+    var look := LookFrom(self.Chart, best, 'look', nil)
+    for var g in all do
+      var shape := ShapeAt(g.Seen.Image, look, g.Seen.Mouse, 4)
+      if shape.Size > 0 then shapes += shape
+  self.AgreeOnText(all)
+  var says := best['look.says']
+  if (all.Len() > 0) and (VoteSaying([for var g in all do (if(g.Step['look.says'] = '') g.Heard else g.Step['look.says'])], [for var g in all do g.Sure]) = '') then says := ''
+  if shapes.Len() > 1 then SetShape(best, shapes)
+  for var s in steps do
+    if s != best then
+      for(var i := s.Names.High(); i >= 0; i -= 1) do
+        if s.Names[i].StartsWith('look.') or s.Names[i].StartsWith('clue.') then s.Forget(s.Names[i])
+      for(var i := 0; i < best.Names.Len(); i += 1) do
+        if best.Names[i].StartsWith('look.') or best.Names[i].StartsWith('clue.') then s[best.Names[i]] := best.Values[i]
+    s['look.says'] := says
+
+func TFlowRecorder.LooksLike(a, b: TFlowStep): Bool
+  for var p in LookFrom(self.Chart, a, 'look', nil).Pictures do
+    // without its edge, as another round can have taken a little more or less of it
+    var look := new TLook()
+    look.Kind := 'picture'
+    look.Match := 0.8
+    look.Pictures := [p.Copy(p.Bounds().Expand(if(Min(p.Width, p.Height) > 24) -5 else -2))]
+    for var q in LookFrom(self.Chart, b, 'look', nil).Pictures do
+      if look.Matches(new TSight(q, [0, 0]), False).Len() > 0 then return True
+  return False
+
 // The colour of a thing that was clicked more than once is made of all the times, as the
 // light was another each time
 func TFlowRecorder.SeenTwice(alike: TSameStep)
@@ -1214,18 +1422,7 @@ func TFlowRecorder.SeenTwice(alike: TSameStep)
       most := Max(most, FlowNumber(o.Step['look.tolerance'], 0))
     if same.Len() = 1 then continue
     // the same words for all of them
-    var says := ''
-    for var o in same do
-      if o.Step['look.says'] = '' then continue
-      if says = '' then
-        says := o.Step['look.says']
-        g.Step['look.saysin'] := o.Step['look.saysin']
-      else says := SameSaying(says, o.Step['look.says'])
-    if says != '' then
-      for var o in same do
-        o.Step['look.says'] := says
-        o.Step['look.saysin'] := g.Step['look.saysin']
-        for var name in ['look.sign', 'clue.picture', 'clue.text', 'clue.area'] do o.Step[name] := ''
+    var says := self.AgreeOnText(same)
     for var o in same do
       if says != '' then break
       if (g.Step['look.sign'] != '') or (o.Step['look.sign'] = '') then continue
@@ -1268,7 +1465,12 @@ func Solid(points: TPointArray; w, h: Int): TPointArray
 func TFlowRecorder.TipsOfGame(alike: TSameStep)
   // where it says so was not known yet when the first ones were done
   for var g in self.FGlances do
-    if (g.Rest != nil) and (g.Step['look.says'] = '') then self.SayOf(g.Step, g.Seen)
+    if (g.Rest = nil) or (g.Step['look.says'] != '') or (g.Heard != '') or not self.SayOf(g.Step, g.Seen) then continue
+    g.Heard := g.Step['look.says']
+    g.Sure := self.IsFresh(g.Heard, g.Land, g.Seen, g.Landed)
+    if g.Sure then continue
+    g.Step['look.says'] := ''
+    g.Step['look.saysin'] := ''
   for var g in self.FGlances do
     if (g.Rest = nil) or (g.Step['look.says'] != '') then continue
     var all: array of TGlance
@@ -1429,6 +1631,7 @@ func TFlowRecorder.Make(d: TDeed)
       s['dx'] := (d.Into.X - d.From.X).ToStr()
       s['dy'] := (d.Into.Y - d.From.Y).ToStr()
   d.Rest := nil
+  d.Land := nil
   d.Seen := nil
   d.Prior := nil
   d.After_ := nil
@@ -1537,7 +1740,6 @@ func TFlowRecorder.Finish()
     return Alike(a, b))
   self.SeenTwice(lambda(a, b: TFlowStep): Bool
     return Alike(a, b))
-  self.FGlances := []
   // the first line of a list, again and again: each time something else is around it
   for(var i := 0; i < self.FSteps.Len(); i += 1) do
     var a := self.FSteps[i]
@@ -1547,8 +1749,35 @@ func TFlowRecorder.Finish()
       if (k = i) or (b['look.kind'] != a['look.kind']) or not Alike(a, b) then continue
       if SameAround(LookFrom(self.Chart, a, 'look', nil), LookFrom(self.Chart, b, 'look', nil)) then continue
       a['look.pick'] := self.FOf[i].Side
-  FoldLoops(self.Chart, lambda(a, b: TFlowStep): Bool
-    return Alike(a, b))
+  // where and in which window it was done says more than how it looked that time. What is clicked
+  // at the same place again and again is not the same as what is somewhere else each time
+  func Near(a, b: TFlowStep): Bool
+    var p := s_[a.Id]
+    var q := s_[b.Id]
+    if (p.Kind != q.Kind) or (AlikeTitle(p.Title, q.Title) = 0) then return False
+    var x := (p.From - p.Window.TopLeft) - (q.From - q.Window.TopLeft)
+    return Hypot(Double(x.X), Double(x.Y)) < 14
+  var near_: array of Int
+  near_.SetLen(s_.Len())
+  var most := 0
+  for var a in self.FSteps do
+    for var b in self.FSteps do
+      if Near(a, b) then near_[a.Id] += 1
+    most := Max(most, near_[a.Id])
+  func Kin(a, b: TFlowStep): Bool
+    var p := s_[a.Id]
+    var q := s_[b.Id]
+    if (p.Kind != q.Kind) or (AlikeTitle(p.Title, q.Title) = 0) then return False
+    if Near(a, b) then return True
+    return (a['look.kind'] = 'colour') and (b['look.kind'] = 'colour') and (Max(near_[a.Id], near_[b.Id]) < Max(3.0, most * 0.6))
+  var same: TSameStep := lambda(a, b: TFlowStep): Bool
+    return Alike(a, b)
+  var akin: TSameStep := lambda(a, b: TFlowStep): Bool
+    return Kin(a, b)
+  var agree: TAgree := lambda(steps: array of TFlowStep; kinds: array of Int): Int
+    return self.Agree(steps, kinds)
+  FoldLoops(self.Chart, same, akin, agree)
+  self.FGlances := []
   self.FAll := s_
   self.LearnTimes()
   Arrange(self.Chart)
@@ -1748,5 +1977,6 @@ func RecordFlow(path: String)
   r.Run()
   FileWrite(path, r.Chart.Save())
   if r.Chart.LeftOut > 0 then __Tell('flow', 'left ' + r.Chart.LeftOut.ToStr())
+  if r.Chart.Varied > 0 then __Tell('flow', 'varied ' + r.Chart.Varied.ToStr())
   __Tell('flow', 'recorded ' + path)
   if not __InEditor() then print r.Deeds.Len(), 'things were done, in', path

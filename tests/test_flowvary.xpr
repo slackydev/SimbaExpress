@@ -1,0 +1,104 @@
+// Ten rounds of the same two clicks, that look another way in some of them: they are one loop, with
+// the look that most of them have. Something else is clicked before the first and after the last
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/flowrecord.xpr' as *
+
+// -- what the rounds say -----------------------------------------------------------------------
+
+const YES := True
+Check(VoteSaying(['Cast Wind Strike -> Demon (level-82)', 'Cast Wind Strike -> Demon', 'Cast Water Bolt', 'Cast Wind Strike -> Demon'], [YES, YES, False, YES]) = 'Cast Wind Strike -> Demon', 'the most of them')
+Check(VoteSaying(['Cast Wind Strike -> Demon', 'Cast Wind Strike', 'Cast Wind Strike', 'Attack Demon'], [YES, YES, YES, YES]) = 'Cast Wind Strike', 'what they have in common')
+Check(VoteSaying(['Mine Rocks', 'Attack Goblin'], [YES, YES]) = '', 'they do not agree')
+
+// -- recorded -------------------------------------------------------------------------------------
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-cast-' + GetProcessID().ToStr() + '.log'])
+const CHART := LOG + '.flow'
+const PLACES: array of TPoint := [[180, 140], [420, 130], [250, 330], [470, 300], [120, 250], [330, 210]]
+FileWrite(LOG, '')
+var game := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/cast.xpr', LOG, '200', '150'])
+var w: TWindowHandle
+Check(WaitUntil(lambda(): Bool => FindWindow('Cast', w), 50, 60000), 'the world is there')
+w.Activate()
+Sleep(600)
+var b := w.GetBounds()
+var frame := Int32(Max(0, Int(b.Width) - 640) div 2)
+var corner: TPoint := [b.X1 + frame, b.Y2 - frame - 479]
+func Told(): array of String
+  return FlowParts(FileRead(LOG).Trim(), #10 + '')
+func CountOf(what: String): Int
+  for var l in Told() do
+    if l = what then Result += 1
+
+var desk := new TTarget()
+desk.Options.MouseSpeed := 20
+desk.MouseMove(corner + Point(300, 440))
+var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record', '--game', '--target=' + w.ToStr()])
+var said := ''
+func Started(): Bool
+  ref said
+  said += recorder.ReadString()
+  return said.Contains('flow recording')
+Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
+Sleep(700)
+func ClickAt(p: TPoint; rest: Int = 200)
+  ref desk, corner
+  desk.MouseMove(corner + p)
+  Sleep(rest)
+  desk.MouseClick()
+  Sleep(450)
+ClickAt([60, 60])
+for(var i := 0; i < 10; i += 1) do
+  // now and then the user is faster than the world, and clicks before it says what the mouse is on
+  var rest := if(i % 3 = 0) 200 else 750
+  ClickAt([Int32(601 + i % 3), Int32(441 - i % 2)], rest)
+  ClickAt(PLACES[i % 6] + Point(Int32(i % 4 - 2), Int32(i % 3 - 1)), rest)
+ClickAt([560, 60])
+__Key(119, True)
+Sleep(60)
+__Key(119, False)
+Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 60000), 'the recording ends')
+Check(CountOf('cast') = 10, 'ten rounds were done: ' + Told().Join(' | '))
+
+said += recorder.ReadString()
+if not FileExists(CHART) then print said
+var c := new TFlowChart()
+c.Load(FileRead(CHART))
+var kinds := ''
+var times, sign, figure: TFlowStep
+for var s in c.Steps do
+  kinds += s.Kind.Name + ':' + s['look.kind'] + s['look.x'] + ':' + s['look.color'] + ':' + s['look.says'] + ' '
+  if s.Kind.Name = 'times' then times := s
+Check(times != nil, 'there is a loop')
+if times != nil then
+  sign := c.Step(times.Yes)
+  figure := c.Step(sign.Yes)
+  if figure.Kind.Name != 'click' then figure := c.Step(figure.Yes)
+  Check((times['count'] = '10') or (times['count'] = '9'), 'all the rounds are in it: ' + times['count'])
+  Check((figure['look.kind'] = 'colour') and (figure['look.says'].StartsWith('Cast Wind Strike')), 'the figure is known by its colour, and by what is written about it: ' + figure['look.says'])
+  var forms := FlowParts(figure['look.seen'], '|')
+  Check((forms.Len() >= 2) and (forms.Len() = FlowParts(figure['look.forms'], '|').Len()), 'it has another look in some rounds, to be asked about: ' + figure['look.seen'])
+  var blue := False
+  for var one in FlowParts(figure['look.also'], '|') do
+    var color := FlowParts(one, ',')[0].ToInt(0)
+    blue := blue or (((color shr 16) and 255) > (color and 255) + 60)
+  Check(blue, 'the blue coat is one of them: ' + figure['look.also'])
+  Check(sign['look.ask'] = '', 'the sign was the same each time: ' + sign['look.ask'])
+  // only the loop, five times
+  times['count'] := '5'
+  c.Start().Yes := times.Id
+  times.No := 0
+  FileWrite(CHART, c.Save())
+  FileWrite(LOG, '')
+  var player := new TRunningProcess(__Arg(0), ['--run', CHART])
+  Check(WaitUntil(lambda(): Bool => not player.IsRunning, 50, 90000), 'it ends')
+  said := player.ReadString()
+  Check(FileRead(LOG).Contains('cast') and (Told().Len() >= 5), 'it casts: ' + Told().Join(' | ') + ' ' + said)
+  Check(CountOf('beside') = 2, 'and clicks nothing else: ' + Told().Join(' | '))
+game.Terminate()
+FileDelete(LOG)
+FileDelete(CHART)
+Done()

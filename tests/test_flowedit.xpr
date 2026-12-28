@@ -221,6 +221,43 @@ one.Change_(one.Chart.Object_('Tree'), 'look.least', '55')
 var three := new TFlowEditor(folder + '/two.flow', settings, folder)
 Expect(three.Chart.Object_('Tree')['look.least'] = '55', 'a chart that is opened later has it as it is in the library')
 
+// it did not look the same in all rounds: the user says what is the same thing
+var asker: TFlowEditor
+func NewForms(): TFlowStep
+  ref asker
+  var o := new TFlowEditor('', settings, folder)
+  o.win.Render(1)
+  o.AddNext('click')
+  Result := o.Chart.Step(o.Chart.Start().Yes)
+  Result['look.kind'] := 'colour'
+  Result['look.color'] := '529498'
+  Result['look.tolerance'] := '3'
+  Model::AddForm(Result, '13119512,2,1,1,1', '', '2 of 10')
+  Model::AddForm(Result, '330280,2,1,1,1', '', '1 of 10')
+  Result['look.also'] := Result['look.also'] + '|529499,1,1,1,1'
+  Result['look.seen'] := '7 of 10|2 of 10|1 of 10'
+  Result['look.ask'] := 'yes'
+  asker := o
+func Boxes(w: TWidget): array of TCheck
+  if w is TCheck then Result.Append(TCheck(w))
+  for var k in w.Kids do
+    for var b in Boxes(k) do Result.Append(b)
+Expect(ed.FormsWindow() = nil, 'there is nothing to ask')
+var formed := NewForms()
+var question := asker.FormsWindow()
+question.Render(1)
+var ticks := Boxes(TStage(question.Inside).Root)
+Expect(ticks.Len() = 2, 'two other looks')
+question.Click(ticks[0])
+question.Advance(20)
+question.Click(ButtonNamed(TStage(question.Inside).Root, 'Done'))
+question.Advance(20)
+Expect((formed['look.also'] = '330280,2,1,1,1|529499,1,1,1,1') and (formed['look.seen'] = '7 of 10|1 of 10'), 'the first one is no part of it, and the shade is still there: ' + formed['look.also'] + ' ' + formed['look.seen'])
+Expect((formed['look.ask'] = '') and (asker.FormsWindow() = nil), 'it was answered')
+asker.win.Render(1)
+Model::DropForm(formed, 1)
+Expect((formed['look.also'] = '529499,1,1,1,1') and (formed['look.forms'] = ''), 'none is left')
+
 for var theme in ['dark', 'light'] do
   UseTheme(theme)
   for var e in [one, two, three] do

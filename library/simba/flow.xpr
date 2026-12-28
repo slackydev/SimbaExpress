@@ -57,6 +57,7 @@ type
     var Pictures: array of TImage   // it can look like any of these
     var Match: Double
     var Color: TColorTolerance
+    var Also: array of TColorTolerance   // it can have any of these colours too
     var Least: Int32                // so many pixels are one
     var Gap: Int32                  // and so far apart they still belong together
     var Dense: TReach               // so much of its hull is filled, 0..1
@@ -94,6 +95,7 @@ type
     private var FWordsOf: TImage          // in this one
     var Places: TPointArray         // where all the things are that look like it
     var Restless: Bool              // it never stands still
+    var Came: Bool                  // it was not there when it was first looked for
 
     constructor Create()
       self.Size := 1
@@ -416,8 +418,15 @@ func RoomOn(tpa: TPointArray; at_: TPoint): Double
     if sum < 0.8 * 3.14 * r * r then break
     Result := r
 
+func TLook.Points(img: TImage; area: TBox): TPointArray
+  Result := img.Finder.FindColor(self.Color, area)
+  if self.Also.Len() = 0 then return Result
+  for var c in self.Also do Result += img.Finder.FindColor(c, area)
+  // two shades that are near to each other find the same pixels
+  return Result.Unique()
+
 func FindBlobs(img: TImage; look: TLook): array of TFound
-  var tpa := img.Finder.FindColor(look.Color)
+  var tpa := look.Points(img, img.Bounds())
   // a colour that is everywhere is not one to look for
   if tpa.Len() > 400000 then return Result
   for var g in tpa.Cluster(Max(look.Gap, 1)) do
@@ -675,6 +684,13 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   if Result.Kind = 'colour' then
     var mods := FlowParts(s[name + '.mods'] + ',1,1', ',')
     var space := EColorSpace.HSL
+    // other looks of the same thing, that were seen in other rounds or shown by the user
+    if s[name + '.also'] != '' then
+      for var one in FlowParts(s[name + '.also'], '|') do
+        var p := FlowParts(one + ',1,1,1', ',')
+        if one = '' then continue
+        Result.Also += ColorTolerance(TColor(Int(Round(FlowNumber(p[0], 0)))), Single(FlowNumber(p[1], 0)), EColorSpace.HSL,
+          [Single(FlowNumber(p[2], 1)), Single(FlowNumber(p[3], 1)), Single(FlowNumber(p[4], 1))])
     for(var i := 0; i <= 6; i += 1) do
       if ['RGB', 'HSV', 'HSL', 'XYZ', 'LAB', 'LCH', 'DELTAE'][i] = s[name + '.space'] then space := EColorSpace(i)
     Result.Color := ColorTolerance(TColor(Int(Round(FlowNumber(s[name + '.color'], 0)))), Single(FlowNumber(s[name + '.tolerance'], 0)), space,
@@ -1037,12 +1053,14 @@ func TFlow.Find(look: TLook; seconds: Double): Bool
   self.FReason := ''
   var stop := MarkTime() + seconds * 1000
   var next := 0.0
+  look.Came := False
   while True do
     self.FReason := ''
     if self.FindOnce(look) then
       var b := look.Last.Box
       self.Tell_('found ' + b.X1.ToStr() + ',' + b.Y1.ToStr() + ',' + b.X2.ToStr() + ',' + b.Y2.ToStr())
       return True
+    look.Came := True
     if MarkTime() >= stop then break
     // something may be in the way
     if MarkTime() > next then
@@ -1328,11 +1346,15 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
   for(var n := 0; n < 14; n += 1) do
     if not self.Find(look, seconds) then return False
     for(var again := 0; again < 4; again += 1) do
-      self.Settle(look, again > 0)
+      // what has just come may slide in, and does not always begin with that at once
+      self.Settle(look, (again > 0) or (look.Came and (look.Kind in ['picture', 'text'])))
       look.Stray := StrayFrom(look)
       var sight := self.See(look.Last.Box)
+      var was := look.Last.Spot
       self.GoTo(look)
-      if not self.HasMoved(look, sight) then break
+      // it was on its way still, and can be elsewhere again before the button is down
+      var slides := not look.Restless and (look.Kind in ['picture', 'text']) and (look.Last.Spot.DistanceTo(was) > 1.5)
+      if not slides and not self.HasMoved(look, sight) then break
     if (look.Says = '') and (look.Sign = nil) then return True
     var tip := new TLook()
     tip.Kind := 'text'
