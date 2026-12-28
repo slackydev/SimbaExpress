@@ -485,7 +485,10 @@ func TFlowRecorder.ReadNew(last, f: TFrame; window: TBox)
     var b := g.Bounds()
     if (b.Height < 7) or (b.Height > 44) or (b.Width < 24) or (b.Width > 560) or (b.Width < b.Height) or b.Expand(4).Contains(f.Mouse) then continue
     var place := b.Expand(4).Clip(f.Image.Bounds())
+    // nothing is seen of the screen in the meantime
+    self.FFlow.Reader.Hurry(100)
     self.FFlow.Reader.Read(f.Image.Copy(place))
+    self.FFlow.Reader.Hurry(0)
     for var l in self.FFlow.Reader.Lines do
       if l.Exact or (l.Doubt > 0.7) or not __IsWords(l.Text) then continue
       l.Bounds := l.Bounds.Offset(place.TopLeft)
@@ -1461,7 +1464,9 @@ func TFlowRecorder.Run()
       elif (self.FMade < self.Deeds.Len() - 2) and ((now - self.FLast > 700) or (self.Deeds.Len() - self.FMade > 7)) then
         // time to think
         self.FMade += 1
+        self.FFlow.Reader.Hurry(300)
         self.Make(self.Deeds[self.FMade - 1])
+        self.FFlow.Reader.Hurry(0)
       else Sleep(6)
   finally
     __WatchInput(False)
@@ -1475,7 +1480,9 @@ func TFlowRecorder.Finish()
   if self.Last() != nil then self.Settled(self.Last(), MarkTime())
   while self.FMade < self.Deeds.Len() do
     self.FMade += 1
+    self.FFlow.Reader.Hurry(1500)
     self.Make(self.Deeds[self.FMade - 1])
+  self.FFlow.Reader.Hurry(0)
   self.FFrames := []
   // up and down again is nothing
   for(var i := self.FSteps.High(); i >= 0; i -= 1) do

@@ -117,4 +117,16 @@ game.Find(ground, 'Mine Iron', match)
 Check(match > 0.9, 'a part of it is found')
 game.Find(ground, 'Mine Tin rocks', match)
 Check(match < 0.6, 'but not another rock')
+// the frame of a field is no letter, and nobody waits for it to be cut into some
+var field := new TImage(388, 39)
+for(var x := 4; x < 384; x += 1) do
+  for var y in [4, 5, 33, 34] do field.P.Pixels[y * 388 + x] := $4C8DFF
+for(var y := 4; y < 35; y += 1) do
+  for var x in [4, 5, 382, 383] do field.P.Pixels[y * 388 + x] := $4C8DFF
+var quick := new TTextReader()
+quick.Read(new TImage(60, 20))
+quick.Hurry(100)
+var watch := MarkTime()
+quick.Read(field)
+Check(MarkTime() - watch < 1000, 'it stops when it has to, ms: ' + Round(MarkTime() - watch).ToStr())
 Done()
