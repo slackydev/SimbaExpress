@@ -273,9 +273,17 @@ type
       var count := 0
       for(var i := 0; i < parts.Len(); i += 1) do
         var b := parts[i]
-        if (i > 0) and (b.X1 - parts[i - 1].X2 - 1 > space) then line.Text += ' '
         var cost: Single
         var text := self.ReadBlob(ink, b, size, base, cost)
+        if (i > 0) and (text != '') and (line.Text != '') then
+          // digits are all as wide, and a 1 has much around it: that is no space yet
+          var least := space
+          var last := line.Text[line.Text.High()]
+          const ONES := ['1', 'l', 'I', '|']
+          if ((last in ['0'..'9']) or (last in ONES)) and ((text[0] in ['0'..'9']) or (text[0] in ONES)) and ((last in ['0'..'9']) or (text[0] in ['0'..'9'])) then
+            if last in ONES then least += size * 0.07
+            if text[0] in ONES then least += size * 0.07
+          if b.X1 - parts[i - 1].X2 - 1 > least then line.Text += ' '
         line.Text += text
         count += text.Len()
         doubt += cost
