@@ -57,6 +57,7 @@ type
     var X, Y: Double
     var Yes, No: Int                 // the steps that come after it, 0 for none
     var Names, Values: array of String
+    var Also: array of Int           // the same step in other rounds, which this one stands for now
     // what was filled in, or what it is without that
     property __index__(name: String): String
       for(var i := 0; i < self.Names.Len(); i += 1) do
@@ -105,6 +106,7 @@ type
         case 'scroll':  return (if((s['steps'] != '') and (Ord(s['steps'][0]) = 45)) 'up ' + s['steps'][1..s['steps'].Len()] else 'down ' + s['steps'])
         case 'open':    return s['what']
         case 'wait':    return s['seconds'] + ' s'
+        case 'change', 'still', 'busy': return s['where']
         case 'compare': return s['a'] + ' ' + s['how'] + ' ' + s['b']
         case 'each':    return FlowParts(s['list'], NL).Len().ToStr() + ' lines, as %' + s['name'] + '%'
         case 'times':   return s['count']
@@ -418,29 +420,48 @@ func FlowKinds(): array of TFlowKind
   const FAILED := 'failed'
   var look   := Field('look', 'On what', 'look')
   var expect := Field('expect', 'It worked when', 'expect')
+  var pause  := Field('pause', 'Pause before it, in seconds', 'line', '', 'Such as 0.5, or 0.3 - 0.5 - 1.2: least, usual, most')
+  const PLACES := 'everywhere|around the mouse|in one place'
+  var place  := Field('place', 'The place, counted from the mouse', 'line', '', 'left, top, right, bottom')
   var wait   := Field('wait', 'Look for it up to, in seconds', 'number', '10')
 
   Kind('Begin', 'start', 'Start', 'play', 'Here it begins', 'go', '',
-    [Field('window', 'Only in the window with this title', 'line', '', 'Empty is the target of the editor, or all of the screen')])
+    [Field('window', 'Only in the window with this title', 'line', '', 'Empty is the target of the editor, or all of the screen'),
+     Field('mouse', 'Speed of the mouse', 'number', '10', '10 is usual, and 20 is twice as fast'),
+     Field('pace', 'Pauses between the steps', 'as the steps say|none, as fast as it can', 'as the steps say')])
   Kind('Begin', 'seen', 'Whenever this shows up', 'bell',
     'For what can come at any time, such as a message in the way. If a step cannot go on and this is there, the steps after this one are done first', 'then', '',
     [Field('look', 'What shows up', 'look')])
 
   Kind('Do', 'click', 'Click', 'select', 'Finds something on the screen and clicks on it', DONE, FAILED,
-    [look, Field('button', 'How', 'left|double|right|middle|only point at it', 'left'), expect, wait])
+    [look, Field('button', 'How', 'left|double|right|middle|only point at it', 'left'), expect, wait, pause])
   Kind('Do', 'type', 'Type a text', 'text', 'Types a text where the cursor is. %name% is what was kept under that name', DONE, '',
-    [Field('text', 'Text', 'text')])
+    [Field('text', 'Text', 'text'), pause])
   Kind('Do', 'press', 'Press keys', 'hash', 'Such as Enter, Ctrl+S or Alt+F4', DONE, '',
-    [Field('keys', 'Keys', 'line', 'Enter', 'Enter, Ctrl+S, F5 ..'), Field('hold', 'Hold them down, in seconds', 'number', '0')])
+    [Field('keys', 'Keys', 'line', 'Enter', 'Enter, Ctrl+S, F5 ..'), Field('hold', 'Hold them down, in seconds', 'number', '0'), pause])
   Kind('Do', 'drag', 'Drag', 'move', 'Takes hold of something, moves it and lets go', DONE, FAILED,
-    [look, Field('dx', 'To the right, in pixels', 'number', '100'), Field('dy', 'Down, in pixels', 'number', '0'), expect, wait])
+    [look, Field('dx', 'To the right, in pixels', 'number', '100'), Field('dy', 'Down, in pixels', 'number', '0'), expect, wait, pause])
   Kind('Do', 'scroll', 'Scroll', 'down', 'Turns the mouse wheel', DONE, '',
     [Field('look', 'With the mouse on', 'look'), Field('steps', 'So many clicks of the wheel, up is less than 0', 'number', '3'),
-     Field('until', 'If the next step does not see its thing then', 'go on scrolling|leave it at that', 'leave it at that')])
+     Field('until', 'If the next step does not see its thing then', 'go on scrolling|leave it at that', 'leave it at that'), pause])
   Kind('Do', 'open', 'Open', 'link', 'Opens a website, a file or a program', DONE, FAILED,
     [Field('what', 'Website, file or program', 'line', '', 'https://example.org')])
+  Kind('Do', 'change', 'Wait for a change', 'refresh', 'Waits until something happens on the screen because of the step before it, such as a menu that opens', DONE, FAILED,
+    [Field('where', 'Where', PLACES, 'everywhere'), place, wait,
+     Field('then', 'And then', 'wait until it stands still|go on at once', 'wait until it stands still')])
+  Kind('Do', 'still', 'Wait until it stands still', 'pause', 'Waits as long as something moves, such as a menu that slides in. Without a red wire it goes on when the time is over', DONE, 'it still moves',
+    [Field('where', 'Where', PLACES, 'everywhere'), place, Field('quiet', 'Nothing moves for, in seconds', 'number', '0.3'),
+     Field('wait', 'Wait up to, in seconds', 'number', '5')])
+  Kind('Do', 'busy', 'Wait until it is done', 'refresh', 'For a game: waits as long as something is going on in a part of the window, such as what your character does in the middle of it', DONE, 'it goes on and on',
+    [Field('where', 'Where', 'in the middle|around the mouse|in one place', 'in the middle'),
+     Field('size', 'So wide and high, in pixels', 'number', '120'),
+     Field('place', 'The place, counted from the middle of the window', 'line', '', 'left, top, right, bottom'),
+     Field('level', 'It is busy when so much of it changes, in %', 'number', '', 'Empty: less than half of what it was'),
+     Field('quiet', 'It is done after so many calm seconds', 'number', '1.2', 'Longer than the break between two swings'),
+     Field('begin', 'It begins within, in seconds', 'number', '3'),
+     Field('wait', 'Wait up to, in seconds', 'number', '60')])
   Kind('Do', 'wait', 'Wait a while', 'clock', 'It is better to wait for something: "Is it there?" does', DONE, '',
-    [Field('seconds', 'Seconds', 'number', '1')])
+    [Field('seconds', 'Seconds', 'line', '1', 'Such as 0.5, or 0.3 - 0.5 - 1.2: least, usual, most')])
 
   Kind('Ask', 'there', 'Is it there?', 'eye', 'Looks for something on the screen, and waits for it if you like', 'yes', 'no',
     [Field('look', 'What', 'look'), Field('wait', 'Wait for it up to, in seconds', 'number', '0')]).Asks := True
@@ -622,6 +643,7 @@ func FoldLoops(chart: TFlowChart; same: TSameStep): Bool
   for(var i := 0; i < loops.Len(); i += 1) do
     loops[i].Yes := if(i + 1 < loops.Len()) loops[i + 1].Id else first.Id
     loops[i].No := after
+  for(var i := bestSize; i < bestSize * bestTimes; i += 1) do line[bestFrom + i % bestSize].Also += line[bestFrom + i].Id
   for(var i := bestSize; i < bestSize * bestTimes; i += 1) do chart.Remove(line[bestFrom + i])
   last.Yes := loops[0].Id
   // Remove has cut the wires to what is gone, and not this one
