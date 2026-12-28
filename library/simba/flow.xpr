@@ -37,6 +37,10 @@ type
     Spot: TPoint                    // to click on
     Match: Double                   // 0..1
 
+  // At least and at most. 0 and 0 is anything
+  TReach = record
+    Least, Most: Double
+
   // What is seen at one moment. Smaller copies are made when they are asked for
   TSight = class
     var Image: TImage
@@ -54,6 +58,8 @@ type
     var Color: TColorTolerance
     var Least: Int32                // so many pixels are one
     var Gap: Int32                  // and so far apart they still belong together
+    var Dense: TReach               // so much of its hull is filled, 0..1
+    var Short, Long: TReach         // the sides of the smallest box around it, turned as it is
     var Text: String
     var Part: String                // if the text is 'a part of it', 'all of it', 'its begin' or 'its end'
     var Near: String
@@ -146,6 +152,13 @@ type
           Result += '%' + parts[i]
 
 func TSight.Shrunk(by: Int32): TImage
+// 12-40 is from 12 to 40, and 12 is 12 or more
+func ReachFrom(text: String): TReach
+func ReachText(least, most: Double): String
+func TReach.Has(x: Double): Bool
+func TReach.IsAny(): Bool
+// The sides of the smallest box around the points, turned as they are
+func SidesOf(tpa: TPointArray; ref short, long: Double)
 // So much of what is around a thing looks as it did, 0..1. around has the thing at hole,
 // and its corner would be at that place of the image
 func Likeness(img: TImage; at_: TPoint; around: TImage; hole: TBox): Double
@@ -304,12 +317,47 @@ func FindPicture(sight: TSight; templ: TImage; least: Double): array of TFound
       if f.Box.Contains([place.X + w div 2, place.Y + h div 2]) then known := True
     if not known then Result += FoundAt(place.X, place.Y, w, h, Min(m, 0.999))
 
+func ReachFrom(text: String): TReach
+  text := text.Replace(' ', '')
+  if text = '' then return Result
+  var i := text.IndexOf('-')
+  if i < 0 then
+    Result.Least := FlowNumber(text, 0)
+    Result.Most := 1e9
+  else
+    Result.Least := FlowNumber(text[0..i], 0)
+    Result.Most := FlowNumber(text[i + 1..text.Len()], 1e9)
+
+func ReachText(least, most: Double): String
+  return FlowText(Max(0.0, Floor(least))) + '-' + FlowText(Ceil(most))
+
+func TReach.IsAny(): Bool
+  return (self.Least <= 0) and (self.Most <= 0)
+func TReach.Has(x: Double): Bool
+  return self.IsAny() or ((x >= self.Least) and (x <= self.Most))
+
+func SidesOf(tpa: TPointArray; ref short, long: Double)
+  var q := tpa.MinAreaRect()
+  // from the middle of a pixel to that of another it is one less than there are
+  var a := q.Top.DistanceTo(q.Right) + 1
+  var b := q.Right.DistanceTo(q.Bottom) + 1
+  short := Min(a, b)
+  long := Max(a, b)
+
+// What has the colour, but not the shape, is something else: a path, a fence, leaves
+func HasShape(tpa: TPointArray; look: TLook): Bool
+  if not (look.Short.IsAny() and look.Long.IsAny()) then
+    var short, long: Double
+    SidesOf(tpa, short, long)
+    if not look.Short.Has(short) or not look.Long.Has(long) then return False
+  return look.Dense.IsAny() or look.Dense.Has(tpa.Density())
+
 func FindBlobs(img: TImage; look: TLook): array of TFound
   var tpa := img.Finder.FindColor(look.Color)
   // a colour that is everywhere is not one to look for
   if tpa.Len() > 400000 then return Result
   for var g in tpa.Cluster(Max(look.Gap, 1)) do
-    if g.Len() < look.Least then continue
+    if (g.Len() < look.Least) or not HasShape(g, look) then continue
     var f: TFound
     f.Box := g.Bounds()
     // on it, even if there is a hole in the middle
@@ -332,6 +380,15 @@ func FindText(img: TImage; look: TLook): array of TFound
     Result += f
   if img.Height <= 40 then
     Try_(img.Bounds())
+    return Result
+  // what a game writes over its 3D view has no edges of its own
+  var match: Single
+  var game: TFound
+  game.Box := look.Reader.FindIn(look.Reader.ReadGame(img), look.Text, match, look.Part)
+  if match >= least then
+    game.Match := match
+    game.Spot := game.Box.Center
+    Result += game
     return Result
   if look.Reader.Font != nil then
     Try_(img.Bounds())
@@ -558,6 +615,11 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
     Result.Color := ColorTolerance(TColor(Int(Round(FlowNumber(s[name + '.color'], 0)))), Single(FlowNumber(s[name + '.tolerance'], 0)), space,
       [Single(FlowNumber(mods[0], 1)), Single(FlowNumber(mods[1], 1)), Single(FlowNumber(mods[2], 1))])
   Result.Least := Int32(Round(FlowNumber(s[name + '.least'], 20)))
+  Result.Short := ReachFrom(s[name + '.short'])
+  Result.Long := ReachFrom(s[name + '.long'])
+  Result.Dense := ReachFrom(s[name + '.dense'])
+  Result.Dense.Least /= 100
+  Result.Dense.Most /= 100
   Result.Gap := Int32(Round(FlowNumber(s[name + '.gap'], 3)))
   Result.Text := s[name + '.text']
   Result.Part := s[name + '.part']
@@ -905,11 +967,27 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
     tip.Match := 0.8
     tip.Reader := self.Reader
     var stop := MarkTime() + 900
+    var wide := MarkTime() + 450
     while MarkTime() < stop do
       if look.Sign != nil then
         var sight := self.See(if(look.SaysIn.X2 > 0) tip.Area else Box(self.Screen.MouseXY, 1, 1).Expand(300, 140))
         if (sight != nil) and (FindSign(sight.Image, look.Sign).X >= 0) then return True
       if (look.Says != '') and self.FindOnce(tip) then return True
+      // it can be written elsewhere now, if the window has another size. Then it is known from now
+      // on. Not if something is written here: then the mouse is on another thing
+      if (look.Says != '') and (look.SaysIn.X2 > 0) and (MarkTime() > wide) then
+        wide := stop
+        var here := self.See(tip.Area)
+        if (here != nil) and (self.Reader.ReadGame(here.Image).Len() > 0) then continue
+        var window := __WindowBounds(__RootWindow(__WindowAt(look.Last.Spot, 0)))
+        var sight := self.See(window)
+        if sight = nil then continue
+        var match: Single
+        var place := self.Reader.FindIn(self.Reader.ReadGame(sight.Image), look.Says, match)
+        if match < 0.93 then continue
+        look.SaysIn := place.Expand(6).Offset(sight.Offset.X - window.X1, sight.Offset.Y - window.Y1)
+        look.SaysIn.X2 := Max(look.SaysIn.X2, look.SaysIn.X1 + 430)
+        return True
       Sleep(50)
     look.Failed += look.Last.Spot
   self.FReason := if(look.Says = '') 'What shows up at the mouse is not what it was' else 'I do not see the text "' + look.Says + '" when the mouse is on it'

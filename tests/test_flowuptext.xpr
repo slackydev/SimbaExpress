@@ -1,0 +1,122 @@
+// Records three clicks on rocks in a little world where everything moves. What the mouse is on
+// is written in the top left, in the letters of a game: the recorder has to learn where that
+// is, and what a rock looks like, without being told. Fences and gravel have the colour of a
+// rock and another shape. Goblins have its shape too, and only the text tells them apart
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-cave-' + GetProcessID().ToStr() + '.log'])
+const CHART := LOG + '.flow'
+FileWrite(LOG, '')
+
+var game := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/cave.xpr', LOG, '200', '150'])
+var w: TWindowHandle
+Check(WaitUntil(lambda(): Bool => FindWindow('Cave', w), 50, 60000), 'the world is there')
+Sleep(600)
+
+var desk := new TTarget()
+desk.Options.MouseSpeed := 20
+// what a user would go to: brown, and no green ears above it
+func Rock(ref at_: TPoint; near: Bool = False): Bool
+  ref desk, w
+  var b := w.GetBounds()
+  var all := desk.FindColor(ColorTolerance(TColor($4060A8), 9), b.Expand(-30))
+  for var g in all.Cluster(3) do
+    if (g.Len() < 150) or (g.Density() < 0.6) or (g.Bounds().Width > 60) then continue
+    var c := g.Mean()
+    var m := desk.MouseXY
+    if near and (Hypot(Double(c.X - m.X), Double(c.Y - m.Y)) > 25) then continue
+    if desk.FindColor(ColorTolerance(TColor($5AA03F), 9), [c.X - 9, c.Y - 27, c.X + 9, c.Y - 14]).Len() > 0 then continue
+    at_ := c
+    return True
+  return False
+
+func CountOf(what: String): Int
+  for var l in FlowParts(FileRead(LOG), Chr(10)) do
+    if l = what then Result += 1
+
+var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record', '--game'])
+var told := ''
+func Started(): Bool
+  ref told, recorder
+  told += recorder.ReadString()
+  return told.Contains('flow recording')
+Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
+Sleep(300)
+for(var i := 0; i < 3; i += 1) do
+  while True do
+    // away from it first, as one looks around
+    desk.MouseTeleport([Int32(900 + i * 20), 750])
+    Sleep(450)
+    var p: TPoint
+    if not Rock(p) then continue
+    desk.MouseTeleport(p)
+    Sleep(320)
+    // it moved a little
+    if not Rock(p, True) then continue
+    desk.MouseTeleport(p)
+    break
+  Sleep(60)
+  __MouseButton(0, True)
+  Sleep(70)
+  __MouseButton(0, False)
+  Sleep(700)
+__Key(119, True)
+Sleep(60)
+__Key(119, False)
+Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 30000), 'the recording ends')
+told += recorder.ReadString()
+
+if not FileExists(CHART) then
+  print told
+  game.Terminate()
+var c := new TFlowChart()
+c.Load(FileRead(CHART))
+var click, times: TFlowStep
+for var s in c.Steps do
+  if s.Kind.Name = 'click' then click := s
+  if s.Kind.Name = 'times' then times := s
+Check(CountOf('rock') = 3, 'three rocks were clicked while recording')
+Check((c.Steps.Len() = 3) and (click != nil) and (times != nil), 'three clicks are one step that is done three times')
+if (c.Steps.Len() != 3) or (click['look.says'] = '') then
+  for var s in c.Steps do print s.Kind.Name, s['look.kind'], s['look.color'], s['look.says'], s['look.saysin'], s['look.short'], s['look.long'], s['look.dense']
+  print told
+Check(click['look.kind'] = 'colour', 'it is known by its colour')
+Check(click['look.says'] = 'Mine Rocks', 'what the game says about it was read: ' + click['look.says'])
+
+// it told the editor where that is, while it recorded
+var focus := ''
+for var l in FlowParts(told, Chr(10)) do
+  if l.Contains('flow focus ') and not l.Contains('focus |') then focus := l.After('focus ')
+var place := FlowParts(FlowParts(focus.Replace(' ', '|') + '|', '|')[0] + ',0,0,0', ',')
+var corner := w.GetBounds()
+Check((Abs(place[0].ToInt(0) - corner.X1 - 9) <= 3) and (Abs(place[1].ToInt(0) - corner.Y1 - 8) <= 6), 'the focus area is the top left of the window: ' + focus)
+
+// what has another shape is no candidate
+var look := LookFrom(c, click, 'look', nil)
+var sight := new TSight(desk.GetImage(corner), corner.TopLeft)
+var all := LookFrom(c, click, 'look', nil)
+all.Short := ReachFrom('')
+all.Long := ReachFrom('')
+all.Dense := ReachFrom('')
+var fit := look.Matches(sight, False)
+print fit.Len(), 'of', all.Matches(sight, False).Len(), 'candidates have the shape:', click['look.short'], click['look.long'], click['look.dense']
+Check((fit.Len() > 0) and (fit.Len() < all.Matches(sight, False).Len()), 'the shape leaves some out')
+for var f in fit do Check(f.Box.Width < 90, 'no fence is a rock')
+
+times['count'] := '6'
+FileWrite(CHART, c.Save())
+var before := CountOf('rock')
+
+var player := new TRunningProcess(__Arg(0), ['--run', CHART])
+Check(WaitUntil(lambda(): Bool => not player.IsRunning, 50, 60000), 'it ends')
+print player.ReadString()
+game.Terminate()
+print CountOf('rock') - before, 'rocks,', CountOf('goblin'), 'goblins'
+for var other in ['goblin', 'fence', 'gravel'] do Check(CountOf(other) = 0, 'clicked by mistake: ' + other)
+Check(CountOf('rock') - before >= 5, 'the rocks were clicked')
+FileDelete(LOG)
+FileDelete(CHART)
+Done()

@@ -132,6 +132,16 @@ s['look.text'] := 'Hello'
 s['button'] := 'right'
 Expect(s.Caption() = 'Right click "Hello"', 'the name follows what is changed: ' + s.Caption())
 
+// another colour is another thing, with a shape of its own
+s['look.short'] := '10-20'
+s['look.dense'] := '50-100'
+var taken := new TPicked()
+taken.Kind := 'colour'
+taken.Shot := all
+ed.Take_(s, 'look', False, taken)
+Expect((s['look.kind'] = 'colour') and (s['look.short'] = '') and (s['look.dense'] = ''), 'the old shape is gone')
+ed.win.Render(1)
+
 // pulling at a side of the box
 picker := new TPicker(all, ['picture'], 'Reframe it', nil)
 picker.Reframe([20, 20, 109, 49])

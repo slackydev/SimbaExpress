@@ -7,6 +7,9 @@
   the letters were seen: Learn(image, text) takes them from an example, whatever is
   behind the letters.
 
+  The bold letters with a shadow that old-school games write over their 3D view are known
+  already, and found anywhere in a window: ReadGame(image).
+
   Smooth text differs a little each time. There the letters are told apart by their
   nearest neighbours (kNN), after Jarl's article "A step into machine learning". The
   examples are letters that are drawn here, in the fonts of this system, and what
@@ -20,6 +23,7 @@ unit SimbaReading
 interface
 {$hints off}
 import 'simba/ocr.xpr' as *
+import 'simba/gamefont.xpr' as *
 {$jit max}
 
 const __GRID := 8
@@ -47,6 +51,7 @@ type
     Text: String
     Bounds: TBox
     Doubt: Single                   // 0 is sure, 1 and more are guesses
+    Exact: Bool                     // each letter is known to the pixel: what is nearly the same is another text
 
   TTextReader = class
     var Letters: array of TSeenLetter
@@ -65,11 +70,40 @@ type
       if self.LearnSharp(image, text, plain) then return True
       return self.LearnSmooth(image, plain)
 
+    // The lines in the letters of a game, over anything. before: only those that are new
+    // since that picture
+    func ReadGame(image: TImage; bounds: TBox = __ALL; before: TImage = nil; tolerance: Single = 6): array of TReadLine
+      if image.Width * image.Height = 0 then return Result
+      var font := GameFont()
+      var ocr := GameOCR()
+      ocr.Tolerance := tolerance
+      ocr.RecognizeLines(image, font, bounds, before)
+      for var m in ocr.Matches do
+        // what is far from each other are two texts, or a text and a speck
+        var start := 0
+        for(var i := 1; i <= m.Text.Len(); i += 1) do
+          if i < m.Text.Len() then
+            if (m.Text[i] != #32) or (m.Lefts[i + 1] - m.Lefts[i] < 14) then continue
+          var a := start
+          var b := i - 1
+          start := i + 1
+          while (a <= b) and (m.Text[a] in __SPECKS) do a += 1
+          while (a <= b) and (m.Text[b] in __SPECKS) do b -= 1
+          if (a > b) or not __IsWords(m.Text[a..b + 1]) then continue
+          var l: TReadLine
+          l.Text := m.Text[a..b + 1]
+          l.Exact := True
+          l.Bounds := [m.Lefts[a], m.Bounds.Y1, m.Lefts[b] + font.Find(m.Text[b]).Bounds.X2, m.Bounds.Y2]
+          Result += l
+
     // The lines of it, with #10 between them
     func Read(image: TImage): String
       self.Lines := nil
       if image.Width * image.Height = 0 then return ''
-      if self.Font != nil then
+      self.Lines := self.ReadGame(image)
+      // a small place is worth a closer look, as the picture can have been packed
+      if (self.Lines.Len() = 0) and (image.Height <= 60) then self.Lines := self.ReadGame(image, __ALL, nil, 15)
+      if (self.Lines.Len() = 0) and (self.Font != nil) then
         var ocr: TPixelOCR
         ocr.Tolerance := 6
         ocr.ShadowTolerance := 40
@@ -351,9 +385,12 @@ type
 // Where in the image it says that: text that is there in part will do, and one letter
 // in six can be wrong. (0, 0, -1, -1) if it is nowhere
 func TTextReader.Find(image: TImage; text: String; ref match: Single; part: String = ''): TBox
+// The same in lines that were read already
+func TTextReader.FindIn(lines: array of TReadLine; text: String; ref match: Single; part: String = ''): TBox
 
 // (inside)
 func __NoSpaces(s: String): String
+func __IsWords(s: String): Bool
 func __Middle(list: array of Double): Double
 func __Darkness(image: TImage; x, y: Int32): Bool
 func __Between(a, b, c: UInt32): Bool
@@ -661,6 +698,25 @@ func __Drawn(): array of TSeenLetter
           _drawn += l
   return _drawn
 
+const __SPECKS: set of Char := [#32, '.', ',', #39, #34, ':', ';', '-', '_', '^', '|', '~', '*', '/', '\']
+
+// Between the letters of a text there are not as many dots and lines as in a picture, where
+// anything can look like one of them
+func __IsWords(s: String): Bool
+  var letters := 0
+  var other := 0
+  var word := 0
+  var longest := 0
+  for var c in s do
+    if c in ['a'..'z', 'A'..'Z'] then
+      letters += 1
+      if not (c in ['l', 'I', 'i', 'j']) then word += 1
+      longest := Max(longest, word)
+    else
+      word := 0
+      if not (c in ['0'..'9', #32]) then other += 1
+  return (longest >= 3) and (other * 3 <= letters)
+
 // Letters that look alike are the same one here
 func Alike(a, b: Char): Bool
   func Class_(c: Char): Char
@@ -712,10 +768,13 @@ func __TextIn(text, what: String; ref first, last: Int): Single
   return Single(Max(0.0, 1 - best / m))
 
 func TTextReader.Find(image: TImage; text: String; ref match: Single; part: String = ''): TBox
+  self.Read(image)
+  return self.FindIn(self.Lines, text, match, part)
+
+func TTextReader.FindIn(lines: array of TReadLine; text: String; ref match: Single; part: String = ''): TBox
   match := 0
   Result := [0, 0, -1, -1]
-  self.Read(image)
-  for var l in self.Lines do
+  for var l in lines do
     var first, last: Int
     var s := __TextIn(l.Text, text, first, last)
     // what stands before or after it in the line, if it has to be the begin, the end or all
@@ -723,6 +782,8 @@ func TTextReader.Find(image: TImage; text: String; ref match: Single; part: Stri
     if part in ['all of it', 'its begin'] then over += __NoSpaces(l.Text[0..first]).Len()
     if part in ['all of it', 'its end'] then over += __NoSpaces(l.Text[last + 1..l.Text.Len()]).Len()
     if over > 0 then s := Single(s * Max(text.Len(), 1) / (Max(text.Len(), 1) + over * 2))
+    // 'Mine Tin rocks' is not 'Mine Iron rocks' with a mistake in it
+    if l.Exact and (s < 0.93) then s := s / 2
     if s > match then
       match := s
       // letters are taken to be equally wide: near enough to click on
