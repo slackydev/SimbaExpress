@@ -48,6 +48,11 @@ procedure MouseButton(Button: EMouseButton; Down: Boolean);
 function MouseIsDown(Button: EMouseButton): Boolean;
 procedure Key(Code: Int32; Down: Boolean);
 function KeyIsDown(Code: Int32): Boolean;
+type
+  TDownKeys = array[0..511] of Boolean;
+{ All keys that are down now, by their codes, as KeyOfChar has them. Shift, control and
+  alt are those of the left (160, 162, 164) and the right (161, 163, 165). }
+procedure DownKeys(out Down: TDownKeys);
 { The key that types a character, and whether shift (1), control (2) or alt (4)
   are held for it. False if the layout has none. }
 function KeyOfChar(C: Char; out Code, Shift: Int32): Boolean;

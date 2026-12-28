@@ -1,0 +1,1121 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Makes and runs flowcharts, for who does not write scripts: the steps are recorded, or
+  taken from the list at the left, and what a step does is filled in at the right. The
+  chart is a TFlowChart of library/simba, and a process of its own walks it.
+*)
+unit IDEFlowEdit
+
+interface
+{$hints off}
+import 'system/ui.xpr' as *
+import 'ide/host.xpr' as *
+import 'ide/look.xpr' as *
+import 'ide/run.xpr' as *
+import 'ide/settings.xpr' as *
+import 'ide/target.xpr' as *
+import 'ide/flowpick.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/flowlogic.xpr' as *
+{$jit max}
+
+type
+  TFlowEditor = class
+    var win: TWindow
+    var Chart: TFlowChart
+    var Path: String
+    private var FView: TFlowView
+    private var FHome: String
+    private var FSettings: TSettings
+    private var FForm, FSnippets: TColumn
+    private var FLog: TLog
+    private var FKept: array of String       // 'name=value', of the run
+    private var FKeptText, FStatus: TText
+    private var FDock: TDock
+    private var FPast: array of String       // the chart as it was, for Undo
+    private var FAt: Int                     // where we are in it
+    private var FSaved, FKeptField: String
+    private var FScript: TScript
+    private var FBar: TWindow                // is there while something runs
+    private var FBarText: TText
+    private var FFrame: TScreenFrame
+    private var FFailed: Bool
+    private var FRecord, FRun, FStop, FUndo, FRedo, FStay: TCommand
+    private var FShown: Int                  // the step at the right
+
+    constructor Create(path: String; settings: TSettings; home: String)
+      self.FSettings := settings
+      self.FHome := home
+      self.Build()
+      self.Load(path)
+
+func TFlowEditor.Build()
+func TFlowEditor.Load(path: String)
+// The boxes are as the chart is
+func TFlowEditor.Rebuild(all: Bool = False)
+func TFlowEditor.Dress(n: TFlowNode; s: TFlowStep)
+func TFlowEditor.Keep(field: String = '')
+func TFlowEditor.GoBack(steps: Int)
+func TFlowEditor.Edited()
+func TFlowEditor.Titled()
+func TFlowEditor.Step(): TFlowStep
+func TFlowEditor.AddStep(kind: String; x, y: Double; from: TFlowStep; output: String): TFlowStep
+func TFlowEditor.AddNext(kind: String)
+func TFlowEditor.Free_(ref x, y: Double)
+func TFlowEditor.TidyUp()
+// The fields of the step at the right
+func TFlowEditor.ShowStep()
+func TFlowEditor.FieldFor(s: TFlowStep; f: TFlowField): TWidget
+func TFlowEditor.LookForm(s: TFlowStep): TWidget
+func TFlowEditor.ExpectForm(s: TFlowStep): TWidget
+func TFlowEditor.LogicForm(s: TFlowStep; f: TFlowField): TWidget
+func TFlowEditor.SignForm(s: TFlowStep): TWidget
+func TFlowEditor.ClueForm(s: TFlowStep): TWidget
+func TFlowEditor.PictureRow(s: TFlowStep; name, picture: String): TWidget
+func TFlowEditor.Line_(s: TFlowStep; name, hint: String): TInput
+func TFlowEditor.Choice(s: TFlowStep; name: String; items, says: array of String; again: Bool = False): TSelect
+func TFlowEditor.Change_(s: TFlowStep; name, value: String)
+func TFlowEditor.Point_(s: TFlowStep; name: String; kinds: array of String; add: Bool; seconds: Double)
+func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
+func TFlowEditor.Try_()
+func TFlowEditor.SaveTo(path: String): Bool
+func TFlowEditor.DoSave(): Bool
+func TFlowEditor.SaveAs(): Bool
+func TFlowEditor.DoOpen()
+func TFlowEditor.MayClose(): Bool
+func TFlowEditor.CopySteps()
+func TFlowEditor.PasteSteps(text: String)
+func TFlowEditor.SaveSnippet()
+func TFlowEditor.ShowSnippets()
+func TFlowEditor.DoRecord()
+func TFlowEditor.Record_(game: Bool)
+func TFlowEditor.DoRun()
+func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
+func TFlowEditor.DoStop()
+func TFlowEditor.Told(what, text: String)
+func TFlowEditor.AskWhat(id: Int; reason, file: String)
+
+func OpenFlow(path: String; settings: TSettings; home: String): TFlowEditor
+
+implementation
+{$hints off}
+{$jit max}
+
+const NLN := Chr(10) + ''
+
+func ColorOfGroup(group: String): TColor
+  switch group of
+    case 'Begin':  return $3D8B5F
+    case 'Do':     return $3F6FB5
+    case 'Ask':    return $A9752F
+    case 'Repeat': return $7A5BB0
+    case 'Keep':   return $2F8C86
+    case 'End':    return $A04848
+  return $5F6B80
+
+func Has_(list: array of Int; id: Int): Bool
+  return id in list
+
+func OpenFlow(path: String; settings: TSettings; home: String): TFlowEditor
+  Result := new TFlowEditor(path, settings, home)
+  Result.win.Open()
+
+// -- the window ---------------------------------------------------------------------------
+
+func TFlowEditor.Build()
+  UseIcons()
+  AddTheme('flow', 'button.step { align: start; pad: 4 8; min-height: 28; } button.step:focus { outline: 0 accent; }')
+  AddIcon('record', 'M12 5 A7 7 0 1 0 12 19 A7 7 0 1 0 12 5 Z', True)
+  ColorIcon('record', RED)
+  self.FView := Flowchart().OnEdit(addr(self.Edited)).OnSelect(addr(self.ShowStep))
+  self.FView.OnLooseWire(lambda(n: TFlowNode; output: String; x, y: Double)
+    // what could be there
+    var from := self.Chart.Step(StrToInt(n.Key, 0))
+    var menu: array of TCommand
+    var group := ''
+    var items: array of TCommand
+    func Done_()
+      if items.Len() > 0 then menu.Append(SubMenu(group, items))
+      items := []
+    func ItemFor(k: TFlowKind): TCommand
+      return Command(k.Title, '', lambda()
+        self.AddStep(k.Name, x, y - 14, from, output)).Icon(k.Icon)
+    for var k in FlowKinds() do
+      if k.Group = 'Begin' then continue
+      if k.Group != group then Done_()
+      group := k.Group
+      items.Append(ItemFor(k))
+    Done_()
+    var p := self.FView.FromWorld(x, y)
+    PopupMenu(self.FView, menu, p.x, p.y))
+  self.FView.MenuFrom(lambda(): array of TCommand
+    return [
+      Command('Copy', 'Ctrl+C', addr(self.CopySteps)).Icon('copy'),
+      Command('Paste', 'Ctrl+V', lambda()
+        self.PasteSteps(Clipboard())).Icon('paste'),
+      Command('Keep as a snippet ..', '', addr(self.SaveSnippet)).Icon('star'),
+      Separator(),
+      Command('Run from here', '', lambda()
+        var s := self.Step()
+        if s = nil then return
+        self.Begin_(['--from=' + s.Id.ToStr()], 'Running', nil)).Icon('play'),
+      Command('Delete', '', addr(self.FView.DeleteSelected)).Icon('trash')])
+
+  self.FRecord := Command('Record', 'Ctrl+R', addr(self.DoRecord)).Icon('record')
+  self.FRun  := Command('Run',  'F9', addr(self.DoRun)).Icon('play')
+  self.FStop := Command('Stop', 'Ctrl+F2', addr(self.DoStop)).Icon('stop').Disabled()
+  self.FUndo := Command('Undo', 'Ctrl+Z', lambda()
+    self.GoBack(-1)).Icon('undo').Disabled()
+  self.FRedo := Command('Redo', 'Ctrl+Y', lambda()
+    self.GoBack(1)).Icon('redo').Disabled()
+  self.FStay := Command('Step aside while it runs', '', lambda()
+    self.FSettings.Turn('flow.aside', not self.FSettings.IsOn('flow.aside'))
+    self.FStay.Checked := self.FSettings.IsOn('flow.aside')).Checkable(self.FSettings.IsOn('flow.aside'))
+
+  // the steps there are, in their groups
+  var list: array of TWidget
+  func ButtonFor(k: TFlowKind): TWidget
+    return Button(k.Title).Icon(k.Icon).Style('plain step').Tip(k.Hint).OnClick(lambda()
+      self.AddNext(k.Name))
+  var group := ''
+  for var k in FlowKinds() do
+    if k.Name = 'start' then continue
+    if k.Group != group then
+      group := k.Group
+      list.Append(Text(group).Style('hint').Css('pad: 8 0 2 6'))
+    list.Append(ButtonFor(k))
+  self.FSnippets := Column([]).Css('gap: 0; align: stretch')
+  list.Append(Text('My snippets').Style('hint').Css('pad: 8 0 2 6'))
+  list.Append(self.FSnippets)
+
+  self.FForm := Column([]).Css('pad: 12; gap: 10')
+  self.FLog  := Log().MaxLines(20000)
+  self.FKeptText := Text('Nothing yet. "Copy a text", "Read a text" and "Keep a value" put things here').Style('muted').Css('pad: 10')
+  self.FStatus := Text('').Style('muted')
+  self.FDock := (Dock()
+    .Left('Steps', Scroll(Column(list).Css('gap: 0; pad: 4 6; align: stretch')), 210, 'layers')
+    .Center(self.FView)
+    .Right('Step', Scroll(self.FForm), 330, 'settings')
+    .Bottom('Output', self.FLog, 130, 'terminal')
+    .Behind('Output', 'Kept', Scroll(self.FKeptText), 'edit'))
+  self.FDock.Show('Output')
+
+  self.win := Window('Flowchart', 1280, 800)
+  new TPlaceKeeper(self.win, self.FSettings, 'flow.window')
+  self.win.Menu([
+    SubMenu('File', [
+      Command('New', 'Ctrl+N', lambda()
+        OpenFlow('', self.FSettings, self.FHome)).Icon('new'),
+      Command('Open ..', 'Ctrl+O', addr(self.DoOpen)).Icon('open'),
+      Separator(),
+      Command('Save', 'Ctrl+S', lambda()
+        self.DoSave()).Icon('save'),
+      Command('Save as ..', 'Ctrl+Shift+S', lambda()
+        self.SaveAs()),
+      Separator(),
+      Command('Close', 'Ctrl+W', addr(self.win.AskToClose))]),
+    SubMenu('Edit', [
+      self.FUndo, self.FRedo, Separator(),
+      Command('Copy the steps', '', addr(self.CopySteps)).Icon('copy'),
+      Command('Paste', '', lambda()
+        self.PasteSteps(Clipboard())).Icon('paste'),
+      Command('Keep as a snippet ..', 'Ctrl+K', addr(self.SaveSnippet)).Icon('star'),
+      Separator(),
+      Command('Tidy up', 'Ctrl+T', addr(self.TidyUp)).Icon('layers'),
+      Command('Show all of it', '', addr(self.FView.ShowAll)).Icon('zoom-out')]),
+    SubMenu('Chart', [self.FRecord, self.FRun, self.FStop, Separator(), self.FStay])])
+  self.win.Content(Column([
+    Row([
+      Button(self.FRecord), Button(self.FRun).Style('primary'), Button(self.FStop),
+      Divider(),
+      Button(self.FUndo).IconOnly(), Button(self.FRedo).IconOnly(),
+      IconButton('layers', 'Tidy up (Ctrl+T)').OnClick(addr(self.TidyUp)),
+      IconButton('zoom-out', 'Show all of it').OnClick(addr(self.FView.ShowAll)),
+      IconButton('star', 'Keep the selected steps as a snippet (Ctrl+K)').OnClick(addr(self.SaveSnippet)),
+      Spacer(), self.FStatus
+    ]).Style('toolbar'),
+    self.FDock.Grow()
+  ]).Style('full'))
+  self.win.OnClose(addr(self.MayClose))
+  self.ShowSnippets()
+
+func TFlowEditor.Titled()
+  var name := if(self.Path = '') 'New flowchart' else NameOfFile(self.Path)
+  self.win.Title := name + (if(self.Chart.Save() = self.FSaved) '' else ' *')
+
+func TFlowEditor.Load(path: String)
+  self.Chart := new TFlowChart()
+  self.Path := path
+  if (path != '') and FileExists(path) then
+    try
+      self.Chart.Load(ReadFile(path))
+    except on e: Exception do
+      Alert(e.Message, 'It cannot be opened')
+      self.Path := ''
+  if self.Path != '' then self.Chart.Folder := FolderOf(self.Path)
+  if self.Chart.Start() = nil then self.Chart.Add('start', 40, 40)
+  self.FSaved := self.Chart.Save()
+  self.FPast := [self.FSaved]
+  self.FAt := 0
+  self.Rebuild(True)
+  self.Titled()
+  self.win.After(1, addr(self.FView.ShowAll))
+  self.FStatus.Text := if(self.Chart.Steps.Len() = 1) 'Press Record and show it what to do, or take steps from the left' else ''
+
+// -- chart and boxes ------------------------------------------------------------------------------
+
+func ThumbOf(chart: TFlowChart; s: TFlowStep): TImage
+  if not s.Kind.Has('look') then return nil
+  switch s['look.kind'] of
+    case 'picture':
+      var data := chart.Picture(FlowParts(s['look.picture'], '|')[0])
+      if data != '' then return ShotFromText(data).ToImage()
+    case 'colour':
+      if s['look.color'] != '' then
+        var img := new TImage(60, 18)
+        img.Canvas.RoundRect(0, 0, 60, 18, 4, TColor(SwapRed(StrToInt(s['look.color'], 0))))
+        return img
+  return nil
+
+func TFlowEditor.Dress(n: TFlowNode; s: TFlowStep)
+  n.Key := s.Id.ToStr()
+  n.IconName := s.Kind.Icon
+  n.Color := ColorOfGroup(s.Kind.Group)
+  n.Thumb := ThumbOf(self.Chart, s)
+  n.Problem := ''
+  n.Says(s.Caption(), s.Detail())
+
+func TFlowEditor.Rebuild(all: Bool = False)
+  var picked: array of String
+  for var n in self.FView.Selected do picked.Append(n.Key)
+  self.FView.Empty()
+  for var s in self.Chart.Steps do
+    var n := self.FView.Node('')
+    if s.Kind.Group = 'Begin' then n.NoInput()
+    if s.Kind.Yes != '' then n.Out('yes', if(s.Kind.Asks) GreenWire() else 0, if(s.Kind.No = '') '' else s.Kind.Yes)
+    if s.Kind.No != '' then n.Out('no', RedWire(), s.Kind.No)
+    self.Dress(n, s)
+    n.MoveTo(s.X, s.Y)
+  for var s in self.Chart.Steps do
+    var n := self.FView.NodeOf(s.Id.ToStr())
+    if s.Yes != 0 then self.FView.Wire(n, 'yes', self.FView.NodeOf(s.Yes.ToStr()))
+    if s.No != 0 then self.FView.Wire(n, 'no', self.FView.NodeOf(s.No.ToStr()))
+  var again: array of TFlowNode
+  for var key in picked do
+    if self.FView.NodeOf(key) != nil then again.Append(self.FView.NodeOf(key))
+  self.FView.Select(again)
+  if all then self.FView.ShowAll()
+
+// The user moved, wired or deleted boxes
+func TFlowEditor.Edited()
+  var left: array of Int
+  for var n in self.FView.Nodes() do
+    var s := self.Chart.Step(StrToInt(n.Key, 0))
+    s.X := n.Box.x
+    s.Y := n.Box.y
+    var yes := self.FView.Next(n, 'yes')
+    var no := self.FView.Next(n, 'no')
+    s.Yes := if(yes = nil) 0 else StrToInt(yes.Key, 0)
+    s.No := if(no = nil) 0 else StrToInt(no.Key, 0)
+    left.Append(s.Id)
+  var gone: array of TFlowStep
+  for var s in self.Chart.Steps do
+    if not (s.Id in left) then gone.Append(s)
+  for var s in gone do self.Chart.Remove(s)
+  self.Keep()
+
+// So that it can be undone. What is typed into one field is one thing to undo
+func TFlowEditor.Keep(field: String = '')
+  var now := self.Chart.Save()
+  if now = self.FPast[self.FAt] then return
+  if (field != '') and (field = self.FKeptField) and (self.FAt = self.FPast.High()) then
+    self.FPast[self.FAt] := now
+  else
+    self.FPast.SetLen(self.FAt + 1)
+    self.FPast.Append(now)
+    if self.FPast.Len() > 80 then self.FPast.Delete(0)
+    self.FAt := self.FPast.High()
+  self.FKeptField := field
+  self.FUndo.Enabled := self.FAt > 0
+  self.FRedo.Enabled := False
+  self.Titled()
+
+func TFlowEditor.GoBack(steps: Int)
+  var to_ := self.FAt + steps
+  if (to_ < 0) or (to_ > self.FPast.High()) then return
+  self.FAt := to_
+  self.FKeptField := ''
+  self.Chart.Load(self.FPast[to_])
+  self.Rebuild()
+  self.FShown := 0
+  self.ShowStep()
+  self.FUndo.Enabled := self.FAt > 0
+  self.FRedo.Enabled := self.FAt < self.FPast.High()
+  self.Titled()
+
+func TFlowEditor.Step(): TFlowStep
+  if self.FView.Selected.Len() != 1 then return nil
+  return self.Chart.Step(StrToInt(self.FView.Selected[0].Key, 0))
+
+// Rows that are read as a text is
+func TFlowEditor.TidyUp()
+  Arrange(self.Chart)
+  self.Rebuild(True)
+  self.Keep()
+
+// A place where no other box is
+func TFlowEditor.Free_(ref x, y: Double)
+  var again := True
+  while again do
+    again := False
+    for var n in self.FView.Nodes() do
+      if (Abs(n.Box.x - x) < 200) and (y < n.Box.y + n.Box.h + 16) and (y + 90 > n.Box.y) then
+        y := n.Box.y + n.Box.h + 24
+        again := True
+
+func TFlowEditor.AddStep(kind: String; x, y: Double; from: TFlowStep; output: String): TFlowStep
+  Result := self.Chart.Add(kind, x, y)
+  if (from != nil) and (Result.Kind.Group != 'Begin') then
+    // in between two, if there is a next one
+    if output = 'yes' then
+      if (from.Yes != 0) and (Result.Kind.Yes != '') then Result.Yes := from.Yes
+      from.Yes := Result.Id
+    else
+      from.No := Result.Id
+  self.Rebuild()
+  self.FView.Select([self.FView.NodeOf(Result.Id.ToStr())])
+  self.FView.Focus()
+  self.Keep()
+
+// After the one that is selected
+func TFlowEditor.AddNext(kind: String)
+  var from := self.Step()
+  if (from = nil) and (self.Chart.Steps.Len() > 0) and (FlowKind(kind).Group != 'Begin') then
+    // at the end of the way from the start
+    from := self.Chart.Start()
+    var seen: array of Int
+    while (from != nil) and (from.Yes != 0) and not Has_(seen, from.Yes) do
+      seen.Append(from.Yes)
+      from := self.Chart.Step(from.Yes)
+  if FlowKind(kind).Group = 'Begin' then from := nil
+  var output := 'yes'
+  if (from != nil) and (from.Kind.Yes = '') then from := nil
+  if (from != nil) and (from.Yes != 0) and (from.No = 0) and from.Kind.Asks then output := 'no'
+  var x := 40.0
+  var y := 40.0
+  if from != nil then
+    x := from.X + 260
+    y := from.Y
+  else
+    for var s in self.Chart.Steps do y := Max(y, s.Y + 160)
+  self.Free_(x, y)
+  var s := self.AddStep(kind, x, y, from, output)
+  self.FView.Follow(self.FView.NodeOf(s.Id.ToStr()))
+
+// -- the form ------------------------------------------------------------------------------------------
+
+func TFlowEditor.Change_(s: TFlowStep; name, value: String)
+  s[name] := value
+  var n := self.FView.NodeOf(s.Id.ToStr())
+  if n != nil then self.Dress(n, s)
+  self.Keep(s.Id.ToStr() + name)
+
+func TFlowEditor.Line_(s: TFlowStep; name, hint: String): TInput
+  Result := Input(s[name])
+  Result.Hint(hint).OnChange(lambda(text: String)
+    self.Change_(s, name, text))
+
+func TFlowEditor.Choice(s: TFlowStep; name: String; items, says: array of String; again: Bool = False): TSelect
+  var now := 0
+  for(var i := 0; i < items.Len(); i += 1) do
+    if items[i] = s[name] then now := i
+  return Select(says, now).OnChange(lambda(i: Int)
+    self.Change_(s, name, items[i])
+    if again then
+      self.FShown := 0
+      self.win.After(1, addr(self.ShowStep)))
+
+func Titled_(title: String; w: TWidget): TWidget
+  return Column([Text(title).Style('muted'), w]).Css('gap: 4; align: stretch')
+
+func TFlowEditor.ShowStep()
+  var s := self.Step()
+  var id := if(s = nil) 0 else s.Id
+  if (id = self.FShown) and (id != 0) then return
+  self.FShown := id
+  self.FForm.Clear()
+  if s = nil then
+    var many := self.FView.Selected.Len()
+    if many > 1 then
+      self.FForm.Add(Text(many.ToStr() + ' steps').Style('heading'))
+      self.FForm.Add(Text('Keep them as a snippet, to use them again in this chart or in another one.').Style('muted'))
+      self.FForm.Add(Button('Keep as a snippet ..').Icon('star').OnClick(addr(self.SaveSnippet)))
+    else
+      self.FForm.Add(Text('Click a step to see what it does.').Style('muted'))
+      self.FForm.Add(Text('Drag from the dot at the right of a box to the next box. A wire that is dropped at an empty place asks what comes there.').Style('muted'))
+    return
+  self.FForm.Add(Row([Icon(s.Kind.Icon), Text(s.Kind.Title).Style('title').Grow()]))
+  self.FForm.Add(Text(s.Kind.Hint).Style('hint'))
+  if s.Kind.Fields.Len() > 0 then self.FForm.Add(Titled_('Name', self.Line_(s, 'title', s.Kind.Title)))
+  for var f in s.Kind.Fields do self.FForm.Add(self.FieldFor(s, f))
+  if s['clue.picture'] != '' then self.FForm.Add(self.ClueForm(s))
+  elif s['look.sign'] != '' then self.FForm.Add(self.SignForm(s))
+
+func TFlowEditor.FieldFor(s: TFlowStep; f: TFlowField): TWidget
+  switch f.Kind of
+    case 'look':   return self.LookForm(s)
+    case 'expect': return self.ExpectForm(s)
+    case 'logic':  return self.LogicForm(s, f)
+    case 'text':
+      var memo := Memo(s[f.Name])
+      memo.OnChange(lambda()
+        self.Change_(s, f.Name, memo.Text))
+      return Titled_(f.Title, memo.Css('height: 110'))
+    case 'line', 'number', 'keys':
+      return Titled_(f.Title, self.Line_(s, f.Name, f.Hint))
+  var items := FlowParts(f.Kind, '|')
+  return Titled_(f.Title, self.Choice(s, f.Name, items, items))
+
+func TFlowEditor.LogicForm(s: TFlowStep; f: TFlowField): TWidget
+  var wrong := Text('').Style('hint')
+  var words := new TLanguage()
+  words.Name := 'words'
+  words.Keywords := new TWordSet('set to add say type press wait seconds click if is more less than the same as contains not otherwise repeat times until while forever for each in answer yes no stop leave loop there and or')
+  words.Types := new TWordSet('')
+  words.LineComment := '#'
+  words.Quotes := '"'
+  var ed := Editor(s[f.Name]).Language(words)
+  func Check_()
+    var l := new TLogic(ed.Text)
+    wrong.Text := if(l.Error = '') 'It can be run' else 'Line ' + (l.ErrorRow + 1).ToStr() + ': ' + l.Error
+  ed.OnChange(lambda()
+    self.Change_(s, f.Name, ed.Text)
+    Check_())
+  Check_()
+  var parts: array of TWidget
+  func PartButton(name, text: String): TWidget
+    return Button(name).Css('pad: 2 8; min-height: 24').OnClick(lambda()
+      // on a line of its own, as far in as the one where the caret is
+      var line := ed.Document.Lines[ed.Caret.Line]
+      var deep := 0
+      while (deep < line.Len()) and (Ord(line[deep]) = 32) do deep += 1
+      var into := ''
+      for(var i := 0; i < deep; i += 1) do into += ' '
+      var out_ := ''
+      for var l in FlowParts(text, NLN) do out_ += (if(out_ = '') '' else NLN + into) + l
+      if deep < line.Len() then out_ := NLN + into + out_
+      ed.GoTo_(ed.Caret.Line, line.Len())
+      ed.Insert(out_)
+      ed.Focus())
+  parts := [
+    PartButton('set', 'set count to 0'), PartButton('add', 'add 1 to count'),
+    PartButton('if', 'if count is more than 3' + NLN + '  say "enough"' + NLN + 'otherwise' + NLN + '  say "go on"'),
+    PartButton('repeat', 'repeat 3 times' + NLN + '  press Tab'), PartButton('while', 'while count is less than 10' + NLN + '  add 1 to count'),
+    PartButton('for each', 'for each line in list' + NLN + '  say line'),
+    PartButton('say', 'say "hello"'), PartButton('type', 'type "hello"'), PartButton('press', 'press Enter'),
+    PartButton('click', 'click "OK"'), PartButton('wait', 'wait 1 seconds'), PartButton('answer', 'answer yes')]
+  return Column([Text(f.Title).Style('muted'), Wrap(parts).Css('gap: 4'), ed.Css('height: 230; radius: 6; border: 1 line'), wrong]).Css('gap: 6; align: stretch')
+
+// A small picture, with a dot where it is clicked. A click there moves the dot
+type
+  TSpotPicture = class(TWidget)
+    var Image: TImage
+    var DX, DY: Double
+    var HasDot: Bool
+    var OnSpot: lambda(Int, Int)
+    constructor Create(img: TImage)
+      inherited('spot-picture')
+      self.Image := img
+    func Fit_(): Double
+      return Min(2.0, Min(260.0 / self.Image.Width, 120.0 / self.Image.Height))
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [self.Image.Width * self.Fit_(), self.Image.Height * self.Fit_()]
+    @override
+    func Paint(c: TCanvas)
+      var z := self.Fit_()
+      c.Draw(self.Image, 0, 0, self.Image.Width * z, self.Image.Height * z, z < 1)
+      if self.HasDot then
+        c.Circle((self.Image.Width / 2 + self.DX) * z, (self.Image.Height / 2 + self.DY) * z, 4, $FF4030, $FFFFFF, 1.5)
+    @override
+    func Input(e: TInputEvent)
+      if (e.Kind = EEvent.MouseDown) and (e.Button = EButton.Left) and self.HasDot then
+        e.Handled := True
+        self.DX := Floor(e.Pos.x / self.Fit_()) - self.Image.Width div 2
+        self.DY := Floor(e.Pos.y / self.Fit_()) - self.Image.Height div 2
+        self.Repaint()
+        if self.OnSpot != nil then self.OnSpot(Int(Round(self.DX)), Int(Round(self.DY)))
+
+func TFlowEditor.PictureRow(s: TFlowStep; name, picture: String): TWidget
+  var data := self.Chart.Picture(picture)
+  if data = '' then return Text('')
+  var p := new TSpotPicture(ShotFromText(data).ToImage())
+  p.HasDot := name = 'look'
+  p.DX := FlowNumber(s['look.dx'], 0)
+  p.DY := FlowNumber(s['look.dy'], 0)
+  p.OnSpot := lambda(x, y: Int)
+    self.Change_(s, 'look.dx', x.ToStr())
+    self.Change_(s, 'look.dy', y.ToStr())
+  return Row([p.Tip(if(p.HasDot) 'The dot is the place that is clicked. Click to move it' else ''), Spacer(),
+    IconButton('close', 'It does not look like this').OnClick(lambda()
+      var left := ''
+      for var o in FlowParts(s[name + '.picture'], '|') do
+        if o != picture then left += (if(left = '') '' else '|') + o
+      self.Change_(s, name + '.picture', left)
+      self.FShown := 0
+      self.win.After(1, addr(self.ShowStep)))])
+
+func TFlowEditor.LookForm(s: TFlowStep): TWidget
+  var title := 'On what'
+  for var f in s.Kind.Fields do
+    if f.Kind = 'look' then title := f.Title
+  var parts: array of TWidget
+  var kind := s['look.kind']
+  var kinds := ['picture', 'colour', 'text', 'place']
+  var has := False
+  switch kind of
+    case 'picture': has := s['look.picture'] != ''
+    case 'colour':  has := s['look.color'] != ''
+    case 'text':    has := s['look.text'] != ''
+    case 'place':   has := s['look.x'] != '0'
+  parts.Append(Text(title).Style('heading'))
+  parts.Append(Row([
+    Button(if(has) 'Take another' else 'Take it from the screen').Icon('pipette').Style(if(has) '' else 'primary').Tip('Shows the screen, and you click the thing').OnClick(lambda()
+      var order := [kind]
+      for var k in kinds do
+        if k != kind then order.Append(k)
+      self.Point_(s, 'look', order, False, 0)).Grow(),
+    IconButton('clock', 'Take it in 3 seconds: for a menu, or what shows up under the mouse').OnClick(lambda()
+      var order := [kind]
+      for var k in kinds do
+        if k != kind then order.Append(k)
+      self.Point_(s, 'look', order, False, 3)),
+    Button('Find it').Icon('search').Tip('Shows where it is on the screen now').OnClick(addr(self.Try_))]).Css('gap: 4'))
+  parts.Append(Titled_('Known by', self.Choice(s, 'look.kind', kinds, ['How it looks', 'Its colour', 'What it says', 'Only its place'], True)))
+  if kind = 'picture' then
+    if has then
+      for var p in FlowParts(s['look.picture'], '|') do parts.Append(self.PictureRow(s, 'look', p))
+      parts.Append(Button('It can look like this too ..').Style('plain').Icon('plus').OnClick(lambda()
+        self.Point_(s, 'look', ['picture'], True, 0)))
+    var says := Text(s['look.match'] + '%').Css('min-width: 36; align: end')
+    parts.Append(Titled_('How much alike it has to be', Row([Slider(60, 99, FlowNumber(s['look.match'], 85)).Step(1).Grow().OnChange(lambda(x: Double)
+      says.Text := FlowText(x) + '%'
+      self.Change_(s, 'look.match', FlowText(x))), says])))
+  if kind = 'colour' then
+    var tolerance := Text(s['look.tolerance']).Css('min-width: 36; align: end')
+    parts.Append(Titled_('So much lighter or darker is fine', Row([Slider(0, 40, FlowNumber(s['look.tolerance'], 5)).Step(0.5).Grow().OnChange(lambda(x: Double)
+      tolerance.Text := FlowText(x)
+      self.Change_(s, 'look.tolerance', FlowText(x))), tolerance])))
+    parts.Append(Titled_('At least so many pixels together', self.Line_(s, 'look.least', '20')))
+  if kind = 'text' then
+    parts.Append(Titled_('Text', self.Line_(s, 'look.text', 'As it is written there')))
+    parts.Append(Titled_('Where', self.Choice(s, 'look.near', ['', 'at the mouse'], ['Anywhere', 'At the mouse, as a tooltip'])))
+    parts.Append(Button('Teach it the letters ..').Style('plain').Icon('zoom-in').Tip('If it is not found: show it a text in these letters and say what it reads. Pixel fonts of games are read without a mistake then').OnClick(lambda()
+      self.Point_(s, 'teach', ['text'], True, 0)))
+  if kind = 'place' then
+    parts.Append(Row([Titled_('From the left', self.Line_(s, 'look.x', '0')).Grow(), Titled_('From the top', self.Line_(s, 'look.y', '0')).Grow()]))
+    parts.Append(Titled_('Of the window', self.Line_(s, 'look.window', 'Empty is the whole screen')))
+    parts.Append(Text('It goes there without looking. It is better to say how the thing looks.').Style('hint'))
+  else
+    var picks := ['the best one', 'the largest', 'nearest to the mouse', 'nearest to the middle', 'the topmost', 'the leftmost', 'any of them']
+    parts.Append(Titled_('If there are more of them, take', self.Choice(s, 'look.pick', picks, picks)))
+    parts.Append(Titled_('Only when this text shows up at the mouse', self.Line_(s, 'look.says', 'Empty if there is none')))
+    parts.Append(Row([
+      Text(if(s['look.area'] = '') 'Anywhere on the screen' else 'Only in a part of the screen').Style('muted').Grow(),
+      if(s['look.area'] = '') Button('Only in a part ..').Style('plain').OnClick(lambda()
+        self.Point_(s, 'look', ['area'], False, 0)) else Button('Anywhere').Style('plain').OnClick(lambda()
+        self.Change_(s, 'look.area', '')
+        self.FShown := 0
+        self.win.After(1, addr(self.ShowStep)))]))
+  return Column(parts).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line')
+
+func TFlowEditor.ExpectForm(s: TFlowStep): TWidget
+  var kinds := ['I do not check', 'it goes away', 'the screen changes', 'a picture shows up', 'a picture goes away']
+  var says := ['I do not check', 'It goes away', 'Something on the screen changes', 'Something shows up ..', 'Something goes away ..']
+  var parts: array of TWidget := [Text('It worked when').Style('heading'), self.Choice(s, 'expect.kind', kinds, says, True)]
+  if s['expect.kind'] in ['a picture shows up', 'a picture goes away'] then
+    parts.Append(Button('Take it from the screen').Icon('pipette').OnClick(lambda()
+      self.Point_(s, 'expect', ['picture'], False, 0)))
+    if s['expect.picture'] != '' then
+      for var p in FlowParts(s['expect.picture'], '|') do parts.Append(self.PictureRow(s, 'expect', p))
+  if s['expect.kind'] != 'I do not check' then
+    parts.Append(Row([Titled_('Within, in seconds', self.Line_(s, 'expect.wait', '5')).Grow(), Titled_('Try so many times', self.Line_(s, 'tries', '3')).Grow()]))
+  return Column(parts).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line')
+
+// The tooltip that it looks for before it clicks
+func TFlowEditor.SignForm(s: TFlowStep): TWidget
+  var data := self.Chart.Picture(s['look.sign'])
+  if data = '' then return Text('')
+  return Column([
+    Text('It only goes on when this shows up at the mouse').Style('heading'),
+    new TSpotPicture(ShotFromText(data).ToImage()),
+    Button('Do not look for it').Style('plain').OnClick(lambda()
+      s['look.sign'] := ''
+      self.Keep()
+      self.FShown := 0
+      self.win.After(1, addr(self.ShowStep)))
+  ]).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line')
+
+// What the recorder saw at the mouse
+func TFlowEditor.ClueForm(s: TFlowStep): TWidget
+  var data := self.Chart.Picture(s['clue.picture'])
+  if data = '' then return Text('')
+  var says := Input(if(FindIn(s['clue.text'], '?', 0) >= 0) '' else s['clue.text']).Hint('What does it say?')
+  return Column([
+    Text('This showed up when the mouse went there').Style('heading'),
+    new TSpotPicture(ShotFromText(data).ToImage()),
+    says,
+    Text('If it is a text, write what it says: the letters are learned, and the step makes sure that it is on the right thing before it clicks.').Style('hint'),
+    Row([Button('Use it').Icon('check').OnClick(lambda()
+      if says.Text = '' then return
+      self.Chart.PictureOf(s['clue.picture']).Says := says.Text
+      if s['look.sign'] != '' then self.Chart.PictureOf(s['look.sign']).Says := says.Text
+      s['look.says'] := says.Text
+      s['look.saysin'] := s['clue.area']
+      s['clue.picture'] := ''
+      s['clue.text'] := ''
+      s['clue.area'] := ''
+      self.Keep()
+      self.FShown := 0
+      self.win.After(1, addr(self.ShowStep))),
+      Button('It means nothing').Style('plain').OnClick(lambda()
+        s['clue.picture'] := ''
+        s['clue.text'] := ''
+        s['clue.area'] := ''
+        s['look.sign'] := ''
+        self.Keep()
+        self.FShown := 0
+        self.win.After(1, addr(self.ShowStep)))])
+  ]).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 accent')
+
+// -- from the screen --------------------------------------------------------------------------------------
+
+func TFlowEditor.Point_(s: TFlowStep; name: String; kinds: array of String; add: Bool; seconds: Double)
+  ShotWithout(self.win, seconds, lambda(shot: TShot)
+    var title := if(name = 'teach') 'A text in these letters' else 'Point at it'
+    new TPicker(shot, kinds, title, lambda(p: TPicked)
+      if p != nil then self.Take_(s, name, add, p)).Open())
+
+func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
+  if p.Kind = 'area' then
+    s['look.area'] := p.Area.X1.ToStr() + ',' + p.Area.Y1.ToStr() + ',' + p.Area.X2.ToStr() + ',' + p.Area.Y2.ToStr()
+  else
+    if name = 'look' then s['look.kind'] := p.Kind
+    switch p.Kind of
+      case 'picture':
+        var part := p.Shot.Part(p.Area)
+        var known := self.Chart.AddPicture('picture', TextOfShot(part))
+        s[name + '.picture'] := if(add and (s[name + '.picture'] != '')) s[name + '.picture'] + '|' + known else known
+        if (name = 'look') and not add then
+          s['look.dx'] := (p.Spot.X - (p.Area.X1 + p.Area.X2 + 1) div 2).ToStr()
+          s['look.dy'] := (p.Spot.Y - (p.Area.Y1 + p.Area.Y2 + 1) div 2).ToStr()
+      case 'colour':
+        var color: Int := p.Color.Color
+        s['look.color'] := color.ToStr()
+        s['look.tolerance'] := FlowText(p.Color.Tolerance)
+        s['look.mods'] := FlowText(p.Color.Mods[0]) + ',' + FlowText(p.Color.Mods[1]) + ',' + FlowText(p.Color.Mods[2])
+        s['look.dx'] := '0'
+        s['look.dy'] := '0'
+      case 'text':
+        // a text that was shown teaches the letters as well
+        var part := p.Shot.Part(p.Area)
+        var known := self.Chart.AddPicture('letters', TextOfShot(part))
+        self.Chart.PictureOf(known).Says := p.Says
+        if name = 'look' then
+          s['look.text'] := p.Says
+          s['look.dx'] := '0'
+          s['look.dy'] := '0'
+      case 'place':
+        var w := RootWindow(WindowAt(p.Spot, ProcessId()))
+        var a := WindowArea(w)
+        var title := if(w = DesktopWindow()) '' else WindowTitle(w)
+        s['look.window'] := title
+        s['look.x'] := (p.Spot.X - (if(title = '') 0 else a.X1)).ToStr()
+        s['look.y'] := (p.Spot.Y - (if(title = '') 0 else a.Y1)).ToStr()
+  self.Change_(s, 'title', s['title'])
+  self.FShown := 0
+  self.ShowStep()
+
+// Where is it on the screen now?
+func TFlowEditor.Try_()
+  var s := self.Step()
+  if (s = nil) or (self.FScript != nil) then return
+  self.FFailed := True
+  self.Begin_(['--try=' + s.Id.ToStr()], 'Looking for it', lambda()
+    if self.FFailed then self.win.Toast('It is not on the screen now', 'warning'))
+
+// -- files ---------------------------------------------------------------------------------------------------
+
+func TFlowEditor.SaveTo(path: String): Bool
+  try
+    WriteFile(path, self.Chart.Save())
+    return True
+  except on e: Exception do
+    Alert(e.Message, 'It was not saved')
+  return False
+
+func TFlowEditor.DoSave(): Bool
+  if self.Path = '' then return self.SaveAs()
+  if not self.SaveTo(self.Path) then return False
+  self.FSaved := self.Chart.Save()
+  self.Titled()
+  return True
+
+func TFlowEditor.SaveAs(): Bool
+  var folder := if(self.Path != '') FolderOf(self.Path) else JoinPath(self.FHome, 'scripts')
+  if not FolderExists(folder) then folder := HomeFolder()
+  var path := SaveFile('Save the flowchart', 'Flowcharts|*.flow', JoinPath(folder, if(self.Path = '') 'chart.flow' else NameOfFile(self.Path)))
+  if path = '' then return False
+  if ExtensionOf(path) = '' then path += '.flow'
+  self.Path := path
+  self.Chart.Folder := FolderOf(path)
+  return self.DoSave()
+
+func TFlowEditor.DoOpen()
+  var path := OpenFile('Open a flowchart', 'Flowcharts|*.flow', if(self.Path = '') JoinPath(self.FHome, 'scripts') else FolderOf(self.Path))
+  if path = '' then return
+  if (self.Path = '') and (self.Chart.Steps.Len() = 1) then self.Load(path)
+  else OpenFlow(path, self.FSettings, self.FHome)
+
+func TFlowEditor.MayClose(): Bool
+  if self.Chart.Save() != self.FSaved then
+    switch Choose('The flowchart was not saved.', ['Save', 'Throw away', 'Cancel']) of
+      case 'Save':
+        if not self.DoSave() then return False
+      case 'Throw away': pass
+      else return False
+  if self.FScript != nil then self.FScript.Cancel()
+  self.FSettings.Save()
+  return True
+
+// -- snippets ----------------------------------------------------------------------------------------------------
+
+func TFlowEditor.CopySteps()
+  var ids: array of Int
+  for var n in self.FView.Selected do ids.Append(StrToInt(n.Key, 0))
+  if ids.Len() > 0 then Clipboard(self.Chart.Part(ids))
+
+func TFlowEditor.PasteSteps(text: String)
+  var x := 40.0
+  var y := 40.0
+  var from := self.Step()
+  if from != nil then
+    x := from.X + 260
+    y := from.Y
+  else
+    for var s in self.Chart.Steps do y := Max(y, s.Y + 160)
+  self.Free_(x, y)
+  var ids: array of Int
+  try
+    ids := self.Chart.Insert(text, x, y)
+  except on e: Exception do
+    self.win.Toast('There are no steps to paste', 'warning')
+    return
+  if ids.Len() = 0 then return
+  // the first of them comes after the one that was selected
+  if (from != nil) and (from.Yes = 0) and (from.Kind.Yes != '') then from.Yes := ids[0]
+  self.Rebuild()
+  var list: array of TFlowNode
+  for var id in ids do list.Append(self.FView.NodeOf(id.ToStr()))
+  self.FView.Select(list)
+  self.Keep()
+
+func SnippetFolder(settings: TSettings): String
+  return JoinPath(settings.Folder, 'snippets')
+
+func TFlowEditor.SaveSnippet()
+  var ids: array of Int
+  for var n in self.FView.Selected do ids.Append(StrToInt(n.Key, 0))
+  if ids.Len() = 0 then
+    self.win.Toast('Select the steps first: drag a frame around them, or Shift and click', 'info')
+    return
+  var name := ''
+  if not Prompt('What do these steps do?', name) or (name = '') then return
+  var fine := ''
+  for var c in name do
+    if not (c in ['/', '\', ':', '*', '?', '"', '<', '>', '|']) then fine += c
+  if not FolderExists(self.FSettings.Folder) then MakeFolder(self.FSettings.Folder)
+  if not FolderExists(SnippetFolder(self.FSettings)) then MakeFolder(SnippetFolder(self.FSettings))
+  WriteFile(JoinPath(SnippetFolder(self.FSettings), fine + '.flow'), self.Chart.Part(ids))
+  self.ShowSnippets()
+  self.win.Toast('"' + name + '" is in the list at the left now', 'done')
+
+func TFlowEditor.ShowSnippets()
+  self.FSnippets.Clear()
+  var folder := SnippetFolder(self.FSettings)
+  var n := 0
+  func ButtonFor(path, name: String): TWidget
+    return Button(name).Icon('star').Style('plain step').OnClick(lambda()
+      self.PasteSteps(ReadFile(path))).ContextMenu([Command('Delete', '', lambda()
+        if not Confirm('Delete the snippet "' + name + '"?', 'Delete') then return
+        EraseFile(path)
+        self.ShowSnippets()).Icon('trash')])
+  if FolderExists(folder) then
+    for var f in ListFolder(folder) do
+      if f.IsFolder or (ExtensionOf(f.Name) != '.flow') then continue
+      self.FSnippets.Add(ButtonFor(f.Path, f.Name[0..f.Name.Len() - 5]))
+      n += 1
+  if n = 0 then self.FSnippets.Add(Text('Select steps and press Ctrl+K').Style('hint').Css('pad: 2 0 0 8'))
+
+// -- recording and running ------------------------------------------------------------------------------------------
+
+func TFlowEditor.DoRecord()
+  if self.FScript != nil then return
+  var game := Check('It is a game, or things move and turn', self.FSettings['flow.game'] = 'on')
+  var d := Dialog('Show it what to do', Column([
+    Text('Do it once, slowly: click, type, drag. Do it two or three times and it becomes a loop. F8 ends the recording.').Css('width: 420'),
+    game,
+    Text('What you type is kept in the chart as text, so leave passwords out. The mouse wheel is not recorded.').Style('hint').Css('width: 420')
+  ]), ['Cancel', 'Start'])
+  d.OnDone(lambda(answer: String)
+    if answer != 'Start' then return
+    self.FSettings.Turn('flow.game', game.Checked)
+    self.Record_(game.Checked))
+  d.Open(self.win)
+
+func TempFlow(settings: TSettings; name: String): String
+  return JoinPath(settings.Folder, name + ProcessId().ToStr() + '.flow')
+
+func TFlowEditor.Record_(game: Bool)
+  var path := TempFlow(self.FSettings, 'recorded')
+  var args := ['--record']
+  if game then args.Append('--game')
+  self.Begin_(args, 'Recording. F8 ends it', lambda()
+    if not FileExists(path) then return
+    var text := ReadFile(path)
+    EraseFile(path)
+    var c := new TFlowChart()
+    c.Load(text)
+    if c.Steps.Len() < 2 then
+      self.win.Toast('Nothing was done', 'info')
+      return
+    if self.Chart.Steps.Len() <= 1 then
+      self.Chart.Load(text)
+      self.Rebuild(True)
+      self.Keep()
+    else
+      // without its own start
+      var ids: array of Int
+      for var s in c.Steps do
+        if s.Kind.Name != 'start' then ids.Append(s.Id)
+      var first := c.Step(c.Start().Yes)
+      // the first one is the first in the list
+      for(var i := 0; i < ids.Len(); i += 1) do
+        if ids[i] = first.Id then
+          ids[i] := ids[0]
+          ids[0] := first.Id
+      var ordered := new TFlowChart()
+      for var id in ids do ordered.Steps.Append(c.Step(id))
+      ordered.Pictures := c.Pictures
+      self.PasteSteps(ordered.Save())
+    self.FStatus.Text := 'Press Run to see it do the same')
+
+func TFlowEditor.DoRun()
+  if self.FScript != nil then return
+  var at_: array of Int
+  var wrong := self.Chart.Problems(at_)
+  for var n in self.FView.Nodes() do n.Problem := ''
+  for(var i := 0; i < wrong.Len(); i += 1) do
+    var n := self.FView.NodeOf(at_[i].ToStr())
+    if n != nil then n.Problem := wrong[i]
+  self.FView.Repaint()
+  if wrong.Len() > 0 then
+    var n := self.FView.NodeOf(at_[0].ToStr())
+    if n != nil then
+      self.FView.Select([n])
+      self.FView.Follow(n)
+    self.win.Toast(wrong[0], 'warning', 6000)
+    return
+  self.Begin_([], 'Running', nil)
+
+func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
+  if self.FScript != nil then return
+  if not FolderExists(self.FSettings.Folder) then MakeFolder(self.FSettings.Folder)
+  var trying := (args.Len() > 0) and Begins(args[0], '--try=')
+  var recording := (args.Len() > 0) and (args[0] = '--record')
+  // the little window at the top is not a part of the screen for it
+  var aside := self.FSettings.IsOn('flow.aside') or recording
+  var scale := Max(self.win.Scale, 0.1)
+  var barX := self.win.Desk.x + self.win.Desk.w - 350
+  var barY := self.win.Desk.y + 10
+  // it is run as it is now, saved or not, and finds its files where it belongs
+  var path := TempFlow(self.FSettings, if(recording) 'recorded' else 'run')
+  if not recording then self.SaveTo(path)
+  var folder := if(self.Path = '') self.FSettings.Folder else FolderOf(self.Path)
+  if not trying then self.FLog.Clear()
+  self.FKept := []
+  self.FView.Rest()
+  var all := ['--run', path, '--editor', '--without=' + ProcessId().ToStr(), '--folder=' + folder]
+  for var a in args do all.Append(a)
+  if aside then
+    all.Append('--without-area=' + FlowText(barX * scale) + ',' + FlowText(barY * scale) + ',' + FlowText((barX + 330) * scale) + ',' + FlowText((barY + 40) * scale))
+  var s := new TScript(all, folder)
+  self.FScript := s
+  self.FRun.Enabled := False
+  self.FRecord.Enabled := False
+  self.FStop.Enabled := True
+  self.FStatus.Text := bar
+  if aside then
+    self.FBarText := Text(bar + (if(recording) '' else '   F8 stops it')).Css('min-width: 240')
+    self.FBar := Overlay(330, 40)
+    self.FBar.Content(Row([Icon(if(recording) 'record' else 'play'), self.FBarText.Grow(), Button('Stop').OnClick(addr(self.DoStop))]).Css('pad: 4 10; gap: 10; back: panel; border: 1 line; align: center'))
+    self.FBar.PlaceAt(barX, barY)
+    self.win.Hide()
+    self.FBar.Open()
+  var watch: TTimer
+  func Over_()
+    watch.Stop()
+    self.FScript := nil
+    self.FRun.Enabled := True
+    self.FRecord.Enabled := True
+    self.FStop.Enabled := False
+    self.FStatus.Text := ''
+    if self.FBar != nil then
+      self.win.Show()
+      self.FBar.Close()
+      self.FBar := nil
+    if (not recording) and FileExists(path) then EraseFile(path)
+    if ended != nil then ended()
+  // a chart that runs has the mouse: a key has to stop it
+  watch := self.win.Every(40, lambda()
+    if (not recording) and KeyIsDown(119) then self.DoStop())
+  s.OnText := lambda(line: String)
+    self.FLog.Post(line, if(Begins(line, 'from ') or Begins(line, '  at ')) 'muted' else '')
+  s.OnTell := addr(self.Told)
+  s.OnDone(lambda()
+    for var n in self.FView.Nodes() do
+      if n.State_ = 'running' then n.State_ := if(s.ExitCode = 0) 'done' else 'failed'
+    if not trying and not recording then self.FLog.Post(if(s.ExitCode = 0) 'Done' else 'It did not get to the end', if(s.ExitCode = 0) 'done' else 'error')
+    Over_())
+  s.OnError(lambda()
+    self.FLog.Post(s.Error.ToString(), 'error')
+    Over_())
+  s.Start()
+
+func TFlowEditor.DoStop()
+  if self.FScript = nil then return
+  self.FScript.Say('stop')
+  if self.FStatus.Text != 'Recording. F8 ends it' then self.FScript.Stop()
+
+func WordsOf(s: String): array of String
+  return FlowParts(s, ' ')
+
+func TFlowEditor.Told(what, text: String)
+  if what != 'flow' then return
+  var i := FindIn(text, ' ', 0)
+  var word := if(i < 0) text else text[0..i]
+  var rest := if(i < 0) '' else text[i + 1..text.Len()]
+  switch word of
+    case 'step':
+      for var n in self.FView.Nodes() do
+        if n.State_ = 'running' then n.State_ := 'done'
+      var n := self.FView.NodeOf(rest)
+      if n = nil then return
+      n.State_ := 'running'
+      self.FView.Follow(n)
+      if self.FBarText != nil then self.FBarText.Text := n.Heading + '   F8 stops it'
+    case 'put':
+      var k := FindIn(rest, '=', 0)
+      var name := rest[0..k]
+      var known := False
+      for(var j := 0; j < self.FKept.Len(); j += 1) do
+        if Begins(self.FKept[j], name + ' = ') then
+          self.FKept[j] := name + ' = ' + Unpack(rest[k + 1..rest.Len()])
+          known := True
+      if not known then self.FKept.Append(name + ' = ' + Unpack(rest[k + 1..rest.Len()]))
+      self.FKeptText.Text := JoinLines(self.FKept, NLN)
+    case 'deed':
+      if self.FBarText != nil then self.FBarText.Text := rest + (if(rest = '1') ' thing' else ' things') + ' so far. F8 ends it'
+    case 'tried':
+      if rest = '' then return
+      self.FFailed := False
+      // frames around all of them, for two seconds
+      var frames: array of TScreenFrame
+      for var one in WordsOf(rest) do
+        if frames.Len() >= 12 then break
+        var p := FlowParts(one, ',')
+        var f := new TScreenFrame()
+        f.Around([Int32(StrToInt(p[0], 0) - 3), Int32(StrToInt(p[1], 0) - 3), Int32(StrToInt(p[2], 0) + 3), Int32(StrToInt(p[3], 0) + 3)])
+        frames.Append(f)
+      self.FStatus.Text := 'Found ' + WordsOf(rest).Len().ToStr()
+      Job(lambda(j: TJob)
+        Sleep(1800)).OnDone(lambda()
+          for var f in frames do f.Close()).Start()
+    case 'reads': self.FLog.Post('It reads: ' + rest)
+    case 'ask':
+      var parts := FlowParts(rest, '|')
+      self.AskWhat(StrToInt(parts[0], 0), parts[1], parts[2])
+
+// It cannot go on. What is shown to it now is a part of the chart from then on
+func TFlowEditor.AskWhat(id: Int; reason, file: String)
+  var s := self.Chart.Step(id)
+  var shot := LoadShot(file)
+  EraseFile(file)
+  var n := self.FView.NodeOf(id.ToStr())
+  if n != nil then n.State_ := 'failed'
+  var w := Window('It needs help', 700, 560)
+  var answered := False
+  var folder := self.FSettings.Folder
+  if self.FBar != nil then self.FBar.Hide()
+  func Answer(word: String)
+    if answered then return
+    answered := True
+    if self.FBar != nil then self.FBar.Show()
+    if self.FScript != nil then self.FScript.Say(word)
+    if n != nil then n.State_ := 'running'
+    w.Hide()
+    w.Close()
+  func Learn(word: String; p: TPicked)
+    if p = nil then return
+    var part := p.Shot.Part(p.Area)
+    var path := JoinPath(folder, 'shown' + ProcessId().ToStr() + '.png')
+    part.ToImage().Save(path)
+    var picture := self.Chart.AddPicture('picture', TextOfShot(part))
+    if word = 'seen' then
+      // from now on this is clicked away whenever it is there
+      var y := 40.0
+      for var o in self.Chart.Steps do y := Max(y, o.Y + 160)
+      var seen := self.Chart.Add('seen', 40, y)
+      seen['look.picture'] := picture
+      var click := self.Chart.Add('click', 300, y)
+      click['look.picture'] := picture
+      click['look.dx'] := (p.Spot.X - (p.Area.X1 + p.Area.X2 + 1) div 2).ToStr()
+      click['look.dy'] := (p.Spot.Y - (p.Area.Y1 + p.Area.Y2 + 1) div 2).ToStr()
+      click['expect.kind'] := 'it goes away'
+      seen.Yes := click.Id
+    else
+      s['look.kind'] := 'picture'
+      s['look.picture'] := (if(s['look.picture'] = '') '' else s['look.picture'] + '|') + picture
+    self.Rebuild()
+    self.Keep()
+    n := self.FView.NodeOf(id.ToStr())
+    Answer(word + ' ' + path)
+  var view := Picture(shot.ToImage()).Fit('contain')
+  var looks := (s != nil) and s.Kind.Has('look')
+  var pick := lambda(word, title: String)
+    new TPicker(shot, ['picture'], title, lambda(p: TPicked)
+      Learn(word, p)).Open()
+  var lookButton := Button('It looks like this now ..').Icon('image').OnClick(lambda()
+    pick('look', 'Click the thing that the step is about'))
+  lookButton.Visible := looks
+  w.Content(Column([
+    Text('"' + (if(s = nil) '' else s.Caption()) + '" cannot go on').Style('title'),
+    Text(reason + '. This is how the screen looks:').Style('muted'),
+    view.Grow(),
+    Wrap([
+      Button('Try again').Icon('refresh').Style('primary').OnClick(lambda()
+        Answer('again')),
+      Button('Something is in the way ..').Icon('close').Tip('Click what makes it go away, such as OK or No thanks. It is clicked by itself from then on').OnClick(lambda()
+        pick('seen', 'Click what makes it go away')),
+      lookButton,
+      Button('Go on with the next step').Icon('right').OnClick(lambda()
+        Answer('go ' + (if(s = nil) 0 else s.Yes).ToStr())),
+      Button('Stop').Icon('stop').OnClick(lambda()
+        Answer('stop'))]),
+    Text('What you show it is kept in the chart, so it knows it the next time.').Style('hint')
+  ]))
+  w.OnClose(lambda(): Bool
+    Answer('stop')
+    return True)
+  w.Open()

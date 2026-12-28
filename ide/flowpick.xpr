@@ -1,0 +1,243 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Shows the screen as it was a moment ago, to point at something: a click takes what is
+  there, a drag takes a box. Colours are those of the thing and not of what is around it.
+*)
+unit IDEFlowPick
+
+interface
+{$hints off}
+import 'system/ui/world.xpr' as *
+import 'system/ui/text.xpr' as *
+import 'system/ui/popup.xpr' as *
+import 'system/ui/files.xpr' as *
+import 'system/ui/job.xpr' as *
+import 'ide/host.xpr' as *
+import 'simba/boxing.xpr' as *
+{$jit max}
+
+type
+  TPicked = class
+    var Kind: String               // picture, colour, text, place or area
+    var Shot: TShot                // the screen
+    var Area: TArea                // of the picture or the text, on the screen
+    var Spot: TPlace               // that was clicked
+    var Says: String               // the text
+    var Color: TMatch
+    var Count: Int                 // so many pixels have the colour
+
+  TPickedProc = lambda(TPicked)
+  TShotProc = lambda(TShot)
+
+  TPicker = class
+    var win: TWindow
+    var Now: TPicked
+    private var FView: TImageView
+    private var FHint, FFound: TText
+    private var FKinds: array of String
+    private var FButtons: array of TButton
+    private var FTake: TButton
+    private var FSays: TInput
+    private var FFrom: TPlace
+    private var FHeld, FHas: Bool
+    private var FColors: array of Int32
+    private var FDone: TPickedProc
+    private var FTold: Bool
+
+    // kinds: what can be taken, such as 'picture|colour'. done gets nil if nothing was
+    constructor Create(shot: TShot; kinds: array of String; title: String; done: TPickedProc)
+      self.FKinds := kinds
+      self.FDone  := done
+      self.Now := new TPicked()
+      self.Now.Shot := shot
+      self.Now.Kind := kinds[0]
+      self.FView := Canvas(shot.ToImage()).OnDraw(addr(self.Pen)).OnPaintAbove(addr(self.PaintBox))
+      self.FView.Checks := False
+      self.FHint  := Text('')
+      self.FFound := Text('').Style('muted')
+      self.FSays  := Input().Hint('What does it say?').OnChange(lambda(s: String)
+        self.Now.Says := s
+        self.Update()).Css('width: 220')
+      self.FTake  := Button('Take this').Icon('check').Style('primary').OnClick(addr(self.Take))
+      var bar := Row([]).Style('toolbar')
+      if kinds.Len() > 1 then
+        for var k in kinds do
+          var b := self.KindButton(k)
+          self.FButtons.Append(b)
+          bar.Add(b)
+        bar.Add(Divider())
+      bar.Add(self.FHint)
+      bar.Add(Spacer())
+      bar.Add(self.FFound)
+      bar.Add(self.FSays)
+      bar.Add(Button('Cancel').OnClick(addr(self.Cancel_)))
+      bar.Add(self.FTake)
+      self.win := Window(title, 1000, 700)
+      self.win.Content(Column([bar, self.FView.Grow()]).Style('full'))
+      self.win.Shortcuts([Command('Take', 'Enter', addr(self.Take)), Command('Cancel', 'Escape', addr(self.Cancel_))])
+      self.win.OnClose(lambda(): Bool
+        self.Tell(nil)
+        return True)
+      self.Use(kinds[0])
+
+    func KindButton(k: String): TButton
+      return Button(TitleOf(k)).Icon(IconOfKind(k)).OnClick(lambda()
+        self.Use(k))
+
+    func Open()
+      self.win.Open()
+      self.win.State := EWindowState.Maximized
+      self.win.After(300, addr(self.FView.ShowAll))
+
+    func Use(kind: String)
+      self.Now.Kind := kind
+      for(var i := 0; i < self.FButtons.Len(); i += 1) do self.FButtons[i].Style(if(self.FKinds[i] = kind) 'primary' else '')
+      for(var i := 0; i < self.FButtons.Len(); i += 1) do self.FButtons[i].SetStyle('primary', self.FKinds[i] = kind)
+      switch kind of
+        case 'picture': self.FHint.Text := 'Click the thing, or drag a box around it. The wheel zooms'
+        case 'colour':  self.FHint.Text := 'Click the thing. More clicks on it add more of its colours'
+        case 'text':    self.FHint.Text := 'Click the text, or drag a box around it, and say what it reads'
+        case 'place':   self.FHint.Text := 'Click the place'
+        case 'area':    self.FHint.Text := 'Drag a box around the part of the screen'
+      self.FHas := False
+      self.FColors := []
+      self.Paint_([])
+      self.Update()
+
+    func Update()
+      self.FSays.Visible := self.Now.Kind = 'text'
+      self.FTake.Enabled := self.FHas and ((self.Now.Kind != 'text') or (self.Now.Says != ''))
+      self.FView.Repaint()
+
+    // The picture, with these places in red and all else darker
+    func Paint_(places: array of TPlace)
+      var shot := self.Now.Shot
+      if shot.Pixels.Len() = 0 then return
+      var img := self.FView.Image
+      var data: ^UInt32 := img.Sync().Data
+      var many := places.Len() > 0
+      for(var i := 0; i < shot.Pixels.Len(); i += 1) do
+        var c := shot.Pixels[i]
+        if many then c := ((c shr 1) and $7F7F7F) + $181818
+        (data + i * 4)^ := $FF000000 or c
+      for var p in places do (data + (p.Y * shot.Width + p.X) * 4)^ := $FFFF2020
+      img.Touched()
+      self.FView.Repaint()
+
+    func Pen(p: TPenPoint)
+      var shot := self.Now.Shot
+      var at_: TPlace := [Int32(Max(0, Min(Floor(p.X), Int(shot.Width) - 1))), Int32(Max(0, Min(Floor(p.Y), Int(shot.Height) - 1)))]
+      switch p.Kind of
+        case EPen.Down:
+          self.FHeld := True
+          self.FFrom := at_
+        case EPen.Move:
+          if (self.Now.Kind in ['picture', 'text', 'area']) and (Abs(at_.X - self.FFrom.X) + Abs(at_.Y - self.FFrom.Y) > 3) then
+            self.Now.Area := [Min(at_.X, self.FFrom.X), Min(at_.Y, self.FFrom.Y), Max(at_.X, self.FFrom.X), Max(at_.Y, self.FFrom.Y)]
+            self.Now.Spot := [(self.Now.Area.X1 + self.Now.Area.X2) div 2, (self.Now.Area.Y1 + self.Now.Area.Y2) div 2]
+            self.FHas := True
+            self.Update()
+        case EPen.Up:
+          self.FHeld := False
+          if Abs(at_.X - self.FFrom.X) + Abs(at_.Y - self.FFrom.Y) <= 3 then self.Clicked(at_)
+          if (self.Now.Kind = 'text') and self.FHas then self.FSays.Focus()
+
+    func Clicked(at_: TPlace)
+      var shot := self.Now.Shot
+      var pixels := PixelsIn(shot.Pixels, shot.Width, shot.Height)
+      self.Now.Spot := at_
+      switch self.Now.Kind of
+        case 'picture', 'text':
+          var b: TBoxed
+          // the same thing again: a click more takes more of it
+          if self.FHas and (at_.X >= self.Now.Area.X1) and (at_.Y >= self.Now.Area.Y1) and (at_.X <= self.Now.Area.X2) and (at_.Y <= self.Now.Area.Y2) then
+            b.L := self.Now.Area.X1
+            b.T := self.Now.Area.Y1
+            b.R := self.Now.Area.X2
+            b.B := self.Now.Area.Y2
+            b.Calm := True
+            if not Wider(pixels, b) then return
+          elif not BoxAround(pixels, at_.X, at_.Y, b) then
+            self.FHint.Text := 'There is nothing to be seen there. Drag a box around what you mean'
+            return
+          self.Now.Area := [Int32(b.L), Int32(b.T), Int32(b.R), Int32(b.B)]
+        case 'colour':
+          var own := OwnColors(pixels, at_.X, at_.Y)
+          if own.Len() = 0 then
+            for(var y := -2; y <= 2; y += 1) do
+              for(var x := -2; x <= 2; x += 1) do self.FColors.Append(shot.Pixel(at_.X + x, at_.Y + y))
+          for var c in own do self.FColors.Append(Int32(SwapRed(Int(c))))
+          self.Now.Color := BestMatch(ESpace.HSL, self.FColors)
+          self.Now.Color.Tolerance := Single(self.Now.Color.Tolerance * 1.1 + 0.3)
+          var v: TSight
+          v.Pixels := shot.Pixels
+          v.Width  := shot.Width
+          v.Height := shot.Height
+          v.Area   := [0, 0, shot.Width - 1, shot.Height - 1]
+          var places := FindMatch(v, self.Now.Color)
+          self.Now.Count := places.Len()
+          self.Paint_(places)
+          self.FFound.Text := places.Len().ToStr() + ' pixels'
+      self.FHas := True
+      self.Update()
+
+    func PaintBox(c: TCanvas)
+      if not self.FHas then return
+      if self.Now.Kind = 'place' then
+        var p := self.FView.FromWorld(self.Now.Spot.X + 0.5, self.Now.Spot.Y + 0.5)
+        c.Circle(p.x, p.y, 9, $20FF4030, $FF4030, 2)
+        c.Circle(p.x, p.y, 2, $FF4030)
+      elif self.Now.Kind != 'colour' then
+        var a := self.Now.Area
+        var p := self.FView.FromWorld(a.X1, a.Y1)
+        var q := self.FView.FromWorld(a.X2 + 1, a.Y2 + 1)
+        c.Rect(p.x, p.y, q.x - p.x, q.y - p.y, $20FF4030, $FF4030, 2)
+
+    func Tell(p: TPicked)
+      if self.FTold then return
+      self.FTold := True
+      if self.FDone != nil then self.FDone(p)
+
+    func Take()
+      if not self.FTake.Enabled then return
+      self.win.Hide()
+      self.Tell(self.Now)
+      self.win.Close()
+
+    func Cancel_()
+      self.win.Hide()
+      self.Tell(nil)
+      self.win.Close()
+
+func TitleOf(kind: String): String
+func IconOfKind(kind: String): String
+// The screen without this window, after so many seconds
+func ShotWithout(win: TWindow; seconds: Double; ready: TShotProc)
+
+implementation
+{$hints off}
+
+func TitleOf(kind: String): String
+  switch kind of
+    case 'picture': return 'How it looks'
+    case 'colour':  return 'Its colour'
+    case 'text':    return 'What it says'
+    case 'place':   return 'Only the place'
+  return 'A part of the screen'
+
+func IconOfKind(kind: String): String
+  switch kind of
+    case 'picture': return 'image'
+    case 'colour':  return 'pipette'
+    case 'text':    return 'text'
+    case 'place':   return 'pin'
+  return 'rect'
+
+func ShotWithout(win: TWindow; seconds: Double; ready: TShotProc)
+  win.Hide()
+  Job(lambda(j: TJob)
+    Sleep(Round(350 + seconds * 1000))).OnDone(lambda()
+      var shot := ShotOf(DesktopWindow())
+      win.Show()
+      ready(shot)).Start()

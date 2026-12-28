@@ -1,0 +1,129 @@
+// The chart: its file, its script, and loops found in what was recorded
+import 'check.xpr' as *
+{$hints off}
+import 'simba/flowlogic.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+func Say(c: TFlowChart; kind: String): TFlowStep
+  Result := c.Add(kind, 0, 0)
+  var before: TFlowStep := if(c.Steps.Len() > 1) c.Steps[c.Steps.Len() - 2] else nil
+  if before != nil then before.Yes := Result.Id
+
+const NL := #10 + ''
+
+var c := new TFlowChart()
+Say(c, 'start')
+var t := Say(c, 'type')
+t['text'] := "it's" + NL + 'a \ and %item% = 5'
+t['title'] := 'A title'
+var click := Say(c, 'click')
+click['look.picture'] := c.AddPicture('save', 'IMG:abc')
+click['expect.kind'] := 'it goes away'
+click.No := t.Id
+Check(c.AddPicture('other', 'IMG:abc') = 'save', 'a picture is there once')
+Check(c.AddPicture('save', 'IMG:abd') = 'save2', 'another one has another name')
+
+var text := c.Save()
+var d := new TFlowChart()
+d.Load(text)
+Check(d.Save() = text, 'the file has all of it')
+Check(d.Steps[1]['text'] = t['text'], 'lines and slashes')
+Check((d.Steps[2].No = 2) and (d.Steps[2]['look.picture'] = 'save'), 'wires and pictures')
+Check(d.Pictures.Len() = 1, 'without the picture that nobody uses')
+Check(d.Steps[2]['tries'] = '3', 'what was not filled in')
+d.Remove(d.Steps[1])
+Check((d.Steps[0].Yes = 0) and (d.Steps[1].No = 0), 'its wires go with a step')
+var refused := False
+try
+  d.Load('hello')
+except
+  refused := True
+Check(refused, 'another file is no chart')
+var spots: array of Int
+Check(c.Problems(spots).Len() = 0, 'nothing is missing')
+click['look.picture'] := ''
+Check((c.Problems(spots).Len() = 1) and (spots[0] = 3), 'a picture is missing')
+
+// a form that was filled in three times
+var r := new TFlowChart()
+Say(r, 'start')
+Say(r, 'open')['what'] := 'form'
+for var name in ['ann', 'bob', 'eve'] do
+  Say(r, 'click')['look.picture'] := 'field'
+  Say(r, 'type')['text'] := name
+  Say(r, 'press')['keys'] := 'Tab'
+  Say(r, 'type')['text'] := 'x'
+  Say(r, 'click')['look.picture'] := 'ok'
+Say(r, 'press')['keys'] := 'Ctrl+S'
+func Same(a, b: TFlowStep): Bool => a['look.picture'] = b['look.picture']
+Check(FoldLoops(r, Same), 'a loop is found')
+Check(r.Steps.Len() = 9, 'its steps are there once')
+var each := r.Step(r.Step(2).Yes)
+Check((each.Kind.Name = 'each') and (each['list'] = 'ann' + NL + 'bob' + NL + 'eve'), 'with the names in a list')
+Check(r.Step(each.No)['keys'] = 'Ctrl+S', 'and goes on after it')
+Check(r.Step(r.Step(each.Yes).Yes)['text'] = '%item%', 'the text is the item')
+var s := each
+for(var i := 0; i < 6; i += 1) do s := r.Step(s.Yes)
+Check(s.Id = each.Id, 'the last step goes back')
+Check(not FoldLoops(r, Same), 'and only once')
+Arrange(r)
+Check(r.Step(1).X < r.Step(2).X, 'beside each other')
+
+// a snippet goes into another chart, with its wires and pictures
+var part := r.Part([3, 4])
+var n := new TFlowChart()
+Say(n, 'start')
+r.AddPicture('field', 'IMG:x')
+part := r.Part([3, 4])
+n.AddPicture('field', 'IMG:y')
+var ids := n.Insert(part, 500, 300)
+Check((ids.Len() = 2) and (n.Steps.Len() = 3), 'its steps are in')
+Check(n.Step(ids[0]).Yes = ids[1], 'and wired as they were')
+Check(n.Picture(n.Step(ids[0])['look.picture']) = 'IMG:x', 'the picture is its own')
+Check(Min(n.Step(ids[0]).X, n.Step(ids[1]).X) = 500, 'where it was put')
+
+// the little language
+type TLog = class(TLogicHost)
+  var Names, Values: array of String
+  var Did: String
+  @override
+  func Get(name: String): String
+    for(var i := self.Names.Len() - 1; i >= 0; i -= 1) do
+      if self.Names[i] = name then return self.Values[i]
+    return ''
+  @override
+  func Put(name, value: String)
+    self.Names.Append(name)
+    self.Values.Append(value)
+  @override
+  func Act(what, value: String)
+    self.Did += what + ' ' + value + ';'
+  @override
+  func Sees(text: String): Bool
+    return text = 'here'
+
+func Runs(code: String; ref did: String): Bool
+  var log := new TLog()
+  Result := new TLogic(code).Run(log)
+  did := log.Did
+func Complains(code: String; row: Int): Bool
+  var l := new TLogic(code)
+  return (l.Error != '') and (l.ErrorRow = row)
+
+var did: String
+Check(Runs('set count to 0' + NL + 'repeat 3 times' + NL + '  add 1 to count' + NL + '  if count is more than 2' + NL + '    say "the " + count' + NL + '  otherwise' + NL + '    type count * 10', did), 'yes without an answer')
+Check(did = 'type 10;type 20;say the 3;', 'loops and conditions: ' + did)
+Check(not Runs('if "here" is on the screen and not 3 is 4' + NL + '  answer no' + NL + 'say "after"', did) and (did = ''), 'an answer ends it')
+did := ''
+try
+  Runs('for each x in "a b"' + NL + '  say word 2 of x' + NL + 'press Ctrl+S' + NL + 'repeat until n is 2' + NL + '  add 1 to n' + NL + 'say (n + 1) * 2 - 1' , did)
+except on E: Exception do
+  Check(False, E.Message)
+Check(did = 'say b;press ctrl+s;say 5;', 'words, keys and numbers: ' + did)
+Check(Runs('if 1 is 2' + NL + '  say "a"' + NL + 'otherwise if 2 is 2' + NL + '  say "b"' + NL + 'otherwise' + NL + '  say "c"', did) and (did = 'say b;'), 'one of three: ' + did)
+Check(Complains('say 1' + NL + 'jump high', 1), 'a word it does not know')
+Check(Complains('repeat 3 times' + NL + 'say 1', 0), 'nothing to repeat')
+Check(Complains('if x', 0) and Complains('say "x', 0) and Complains('set x 5', 0), 'half a line')
+Check(Complains('say 1' + NL + '  say 2', 1), 'moved in for nothing')
+Done()
+

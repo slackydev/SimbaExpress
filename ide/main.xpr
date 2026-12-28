@@ -15,10 +15,11 @@ import 'ide/run.xpr' as *
 import 'ide/target.xpr' as *
 import 'ide/colors.xpr' as *
 import 'ide/tune.xpr' as *
+import 'ide/flowedit.xpr' as *
 {$hints off}
 {$jit max}
 
-const SCRIPTS := '*.xpr;*.simba;*.pas;*.inc;*.txt;*.md'
+const SCRIPTS := '*.flow;*.xpr;*.simba;*.pas;*.inc;*.txt;*.md'
 
 type
   // A place where something was found
@@ -140,6 +141,7 @@ type
         SubMenu('File', [
           Command('New', 'Ctrl+N', addr(self.NewScript)).Icon('new'),
           Command('New Simba script', '', addr(self.NewSimba)).Icon('new'),
+          Command('New flowchart', 'Ctrl+Shift+N', addr(self.NewFlow)).Icon('layers'),
           Command('Open ..', 'Ctrl+O', addr(self.DoOpen)).Icon('open'),
           SubMenu('Recent', []).Fill(addr(self.RecentMenu)),
           Command('Folder of scripts ..', '', addr(self.PickFolder)).Icon('folder'),
@@ -204,6 +206,7 @@ type
           IconButton('new',  'New script (Ctrl+N)').OnClick(addr(self.NewScript)),
           IconButton('open', 'Open (Ctrl+O)').OnClick(addr(self.DoOpen)),
           Button(self.save).IconOnly(),
+          IconButton('layers', 'New flowchart: automate without a script (Ctrl+Shift+N)').OnClick(addr(self.NewFlow)),
           Divider(),
           Button(self.run).IconOnly(), Button(self.pause).IconOnly(), Button(self.stop).IconOnly(),
           Divider(),
@@ -344,7 +347,15 @@ type
     func NewSimba()
       self.AddEditor('', Template(True), 'new.simba')
 
+    // Flowcharts have a window of their own
+    func NewFlow()
+      OpenFlow('', self.settings, self.home)
+
     func Open(path: String)
+      if (Lowercase(ExtensionOf(path)) = '.flow') and FileExists(path) then
+        OpenFlow(path, self.settings, self.home)
+        self.Remember_(path)
+        return
       for(var i := 0; i < self.tabs.Count; i += 1) do
         if self.tabs.Tabs[i].Content.Tag = path then
           self.tabs.Active := self.tabs.Tabs[i].Content
@@ -384,10 +395,17 @@ type
       if (path[0] in ['/', '\']) or ((path.Len() > 1) and (path[1] in [':'])) then return path
       return __GetCurrentDir() + '/' + path
 
+    // A flowchart has a window of its own, which can only open when this one is there
+    func OpenGiven(path: String)
+      if Lowercase(ExtensionOf(path)) = '.flow' then
+        self.win.After(1, lambda()
+          self.Open(path))
+      else self.Open(path)
+
     // What was open the last time
     func OpenLast()
       for(var i := 1; i <= __ArgCount(); i += 1) do
-        if FileExists(__Arg(i)) then self.Open(self.FullPath(__Arg(i)))
+        if FileExists(__Arg(i)) then self.OpenGiven(self.FullPath(__Arg(i)))
       if self.tabs.Count > 0 then return
       if self.settings.IsOn('reopen') then
         for var path in self.settings.List_('open') do
