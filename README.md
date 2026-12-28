@@ -51,6 +51,9 @@ press Record, do the work once or a few times, press F8, and there is a chart of
 - **What was done over and over is a loop.** Texts that were another each time become its list. For work that
   repeats, record it two or three times: that also shows what stays the same.
   The rounds need not be the same: a step that some of them do not have is asked for, and what was done only once is left out.
+  If something looked another way in some rounds, you are asked if it is the same thing: a step can have several looks.
+- **Make loop** does it by hand: select the steps of all rounds. It shows what one round is, and where they differ you
+  say if a step is done in each round, every second or third one, only if its thing is there, or not at all.
 - **It keeps to its target.** Choose a window at the top, or have one chosen in Simba: only that window, with its menus and
   dialogs, is looked at, clicked in and recorded.
 - **It waits for what happens, and not for a time.** The recorder sees what a click changes, how late and for how long, and

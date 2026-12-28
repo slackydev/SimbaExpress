@@ -266,6 +266,8 @@ begin
 end;
 
 procedure WatchInput_ NATIVE;     begin WatchInput(PBool(Params^[0])^); end;
+procedure WatchStopKey_ NATIVE;   begin WatchStopKey(PBool(Params^[0])^); end;
+procedure StopKeyPressed_ NATIVE; begin PBool(Result)^ := StopKeyPressed; end;
 procedure NextInput_ NATIVE;      begin PInts(Result)^ := NextInput; end;
 
 procedure AddNatives(Express: TExpress);
@@ -336,6 +338,8 @@ begin
   Add('EditorWord', @EditorWord_);
   Add('WatchInput', @WatchInput_);
   Add('NextInput', @NextInput_);
+  Add('WatchStopKey', @WatchStopKey_);
+  Add('StopKeyPressed', @StopKeyPressed_);
 end;
 
 initialization

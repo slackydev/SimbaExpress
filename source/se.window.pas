@@ -38,6 +38,10 @@ function ActivateWindow(W: TWindowId): Boolean;
   the frame that is dragged about to pick a window is one too. }
 function WindowAt(P: TPoint; NotOf: Int32): TWindowId;
 
+{ Clicks on it go to what is behind it, as with the overlays that graphics drivers and
+  chat programs lay over the whole screen. }
+function ClicksPass(W: TWindowId): Boolean;
+
 { The pixels of a box that is inside of the window, from its top left corner.
   False if the system would not say. }
 function CaptureWindow(W: TWindowId; const B: TBox; Dest: PPixel): Boolean;
@@ -74,7 +78,7 @@ function WindowAt(P: se.types.TPoint; NotOf: Int32): TWindowId;
   function Holds(W: TWindowId): Boolean;
   var B: TBox;
   begin
-    if not WindowIs(W, EWindowInfo.VISIBLE) then Exit(False);
+    if not WindowIs(W, EWindowInfo.VISIBLE) or ClicksPass(W) then Exit(False);
     B := WindowBounds(W);
     Result := (P.X >= B.X1) and (P.X <= B.X2) and (P.Y >= B.Y1) and (P.Y <= B.Y2);
   end;
@@ -83,9 +87,14 @@ var
   All: TWindowArray;
   i: Int32;
   Deeper: Boolean;
+  Hit: TWindowId;
 begin
   Result := DesktopWindow;
-  All := TopWindows;
+  All := nil;
+  // the system knows best which one a click goes to
+  Hit := HitWindow(P);
+  if (Hit <> 0) and ((NotOf = 0) or (WindowPID(Hit) <> NotOf)) then Result := Hit
+  else All := TopWindows;
   for i := High(All) downto 0 do
     if Holds(All[i]) and ((NotOf = 0) or (WindowPID(All[i]) <> NotOf)) then
     begin

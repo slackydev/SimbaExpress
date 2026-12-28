@@ -1,0 +1,479 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Makes a loop of steps that the user picks: what was done again and again, one after the
+  other. It lines the rounds up, step by step, and proposes what one round is. Where the
+  rounds differ it says how, and the user decides:
+
+    var plan := PlanLoop(chart, ids, alike)
+    if plan.Why = '' then plan.Make()
+*)
+unit FlowLoop
+
+interface
+{$hints off}
+import 'simba/flowchart.xpr' as *
+{$jit max}
+
+type
+  // True if two pictures, as the chart has them, show the same thing
+  TAlikePicture = lambda(String, String): Bool
+
+  // Another look or thing that is at the place of this step in some of the rounds
+  TLoopForm = class
+    var Steps: array of TFlowStep
+    var Rounds: array of Int
+    var CanMerge: Bool               // not if one is known by its colour, and the other by a picture
+    // same: the step looks for this as well, every: it is another thing, and is used every
+    // so many rounds instead of the usual one, out: it is left out
+    var Choice: String
+    var Every, First: Int
+
+  // One step of the round
+  TLoopPart = class
+    var Steps: array of TFlowStep    // of the rounds that have it
+    var Rounds: array of Int         // which these are, from 0
+    var Missing: Int                 // so many rounds do not have it
+    var Usual: TFlowStep             // how it is in most of them
+    var Forms: array of TLoopForm
+    // each: in every round, every: in every second or third .. one, there: if its thing is
+    // there, out: not at all
+    var Choice: String
+    var Every, First: Int
+    func IsClear(): Bool
+
+  TLoopPlan = class
+    var Chart: TFlowChart
+    var Why: String                  // it cannot be done, and why
+    var Rounds: Int
+    var Count: Int                   // how often it will be done
+    var Parts: array of TLoopPart
+    var FLine: array of TFlowStep    // as they are done now
+    var FGone: array of TFlowStep    // loops that were in there already
+    var FAfter: Int                  // the step after them
+    // Changes the chart. The step that the loop begins with
+    func Make(): TFlowStep
+
+func PlanLoop(chart: TFlowChart; ids: array of Int; alike: TAlikePicture): TLoopPlan
+// If they are every so many of all rounds: how many, and which is the first, from 1. 0 if not
+func EveryOf(rounds: array of Int; all: Int; ref first: Int): Int
+
+implementation
+{$hints off}
+
+const WAITS := ['change', 'still', 'busy', 'wait']
+
+func EveryOf(rounds: array of Int; all: Int; ref first: Int): Int
+  first := 0
+  if rounds.Len() < 2 then return 0
+  first := rounds[0] + 1
+  var every := rounds[1] - rounds[0]
+  if (every < 2) or (first > every) then return 0
+  var n := 0
+  for(var r := rounds[0]; r < all; r += every) do
+    if (n >= rounds.Len()) or (rounds[n] != r) then return 0
+    n += 1
+  return if(n = rounds.Len()) every else 0
+
+func TLoopPart.IsClear(): Bool
+  return (self.Missing = 0) and (self.Forms.Len() = 0)
+
+func Beginning(a, b: String): String
+  // what a game says about it differs in its end: the level, or what it is on
+  var n := 0
+  while (n < a.Len()) and (n < b.Len()) and (a[n] = b[n]) do n += 1
+  if (n < a.Len()) or (n < b.Len()) then
+    while (n > 0) and (a[n - 1] != 32) do n -= 1
+    while (n > 0) and (a[n - 1] = 32) do n -= 1
+  return if(n < 4) '' else a[0..n]
+
+// 3: the same, 1: could be, 0: something else
+func Likeness_(chart: TFlowChart; a, b: TFlowStep; alike: TAlikePicture): Int
+  if a.Kind.Name != b.Kind.Name then return 0
+  if a.Kind.Name in WAITS then return 3
+  switch a.Kind.Name of
+    case 'type':   return 3
+    case 'press':  return if(a['keys'] = b['keys']) 3 else 0
+    case 'scroll': return if(a['steps'] = b['steps']) 3 else 0
+    case 'open':   return if(a['what'] = b['what']) 3 else 0
+    case 'click':
+      if a['button'] != b['button'] then return 0
+  if a.Kind.Has('look') then
+    if (a['look.object'] != '') and (a['look.object'] = b['look.object']) then return 3
+    var p := chart.Seen(a)
+    var q := chart.Seen(b)
+    if p['look.kind'] != q['look.kind'] then return 1
+    switch p['look.kind'] of
+      case 'colour': return if(AlikeColor(Int(Round(FlowNumber(p['look.color'], 0))), Int(Round(FlowNumber(q['look.color'], 0))))) 3 else 1
+      case 'text':   return if(p['look.text'] = q['look.text']) 3 else 1
+      case 'place':  return if((Abs(FlowNumber(p['look.x'], 0) - FlowNumber(q['look.x'], 0)) < 14) and (Abs(FlowNumber(p['look.y'], 0) - FlowNumber(q['look.y'], 0)) < 14)) 3 else 1
+    for var x in FlowParts(p['look.picture'], '|') do
+      for var y in FlowParts(q['look.picture'], '|') do
+        if x = y then return 3
+        if alike(chart.Picture(x), chart.Picture(y)) then return 3
+    return 1
+  for(var i := 0; i < a.Names.Len(); i += 1) do
+    if not (a.Names[i] in ['title', 'pause']) and (a.Values[i] != b[a.Names[i]]) then return 0
+  return 3
+
+func PlanLoop(chart: TFlowChart; ids: array of Int; alike: TAlikePicture): TLoopPlan
+  var plan := new TLoopPlan()
+  Result := plan
+  plan.Chart := chart
+  var chosen: array of Int
+  for var id in ids do
+    var s := chart.Step(id)
+    if (s != nil) and not (s.Kind.Name in ['start', 'seen']) then chosen.Append(id)
+  if chosen.Len() = 0 then
+    plan.Why := 'Select the steps that should be a loop first'
+    return plan
+
+  // in the order they are done
+  var seen: array of Int
+  var turns := 0                             // of loops that are in there, without the first one each
+  func Walk(at_, till: Int): Int
+    while (at_ != till) and (at_ in chosen) do
+      if at_ in seen then
+        plan.Why := 'These steps go back to one another already, and not as one loop'
+        return 0
+      seen.Append(at_)
+      var s := chart.Step(at_)
+      if s.Kind.Name = 'times' then
+        plan.FGone.Append(s)
+        turns += Max(0, Int(Round(FlowNumber(s['count'], 1))) - 1)
+        if s.Yes != 0 then
+          if Walk(s.Yes, s.Id) != s.Id then
+            if plan.Why = '' then plan.Why := 'Select all steps of the loop that is in there, or none of them'
+            return 0
+        at_ := s.No
+        continue
+      if s.Kind.Asks or ((s.No != 0) and (s.No in chosen)) then
+        plan.Why := '"' + s.Caption() + '" goes two ways. A loop can be made of steps that follow each other'
+        return 0
+      plan.FLine.Append(s)
+      at_ := s.Yes
+    return at_
+  var head := 0
+  for var id in chosen do
+    var inner := False
+    for var o in chosen do inner := inner or (chart.Step(o).Yes = id) or (chart.Step(o).No = id)
+    if not inner then
+      if head != 0 then
+        plan.Why := 'These steps do not follow each other. Select steps that one wire goes through'
+        return plan
+      head := id
+  if head = 0 then
+    // all of a loop: it begins where the others come from
+    for var s in chart.Steps do
+      if (s.Id in chosen) or (head != 0) then continue
+      if s.Yes in chosen then head := s.Yes
+      elif s.No in chosen then head := s.No
+  if head = 0 then
+    plan.Why := 'These steps are a loop already'
+    return plan
+  plan.FAfter := Walk(head, 0)
+  if plan.Why != '' then return plan
+  if seen.Len() < chosen.Len() then
+    plan.Why := 'These steps do not follow each other. Select steps that one wire goes through'
+    return plan
+  if plan.FLine.Len() = 0 then
+    plan.Why := 'There is nothing to repeat'
+    return plan
+  var line := plan.FLine
+
+  // what is there most often is where a round begins
+  func Same(a, b: TFlowStep): Int
+    return Likeness_(chart, a, b, alike)
+  var class_: array of Int
+  var many: array of Int
+  for(var i := 0; i < line.Len(); i += 1) do
+    var k := 0
+    while (k < i) and ((class_[k] != k) or (Same(line[k], line[i]) < 3)) do k += 1
+    class_.Append(k)
+    many.Append(0)
+    many[k] += 1
+  var anchor := 0
+  for(var i := 0; i < line.Len(); i += 1) do
+    if (many[i] > many[anchor]) or ((many[i] = many[anchor]) and (line[anchor].Kind.Name in WAITS) and not (line[i].Kind.Name in WAITS)) then anchor := i
+  // a wait is a bad one to begin with, if something else is there nearly as often
+  if line[anchor].Kind.Name in WAITS then
+    for(var i := 0; i < line.Len(); i += 1) do
+      if not (line[i].Kind.Name in WAITS) and (many[i] >= 2) and ((line[anchor].Kind.Name in WAITS) or (many[i] > many[anchor])) then anchor := i
+  var rounds: array of array of TFlowStep
+  var now: array of TFlowStep
+  var partly := False                        // the first round began in its middle
+  for(var i := 0; i < line.Len(); i += 1) do
+    if (many[anchor] > 1) and (class_[i] = anchor) and (now.Len() > 0) then
+      if rounds.Len() = 0 then partly := class_[0] != anchor
+      rounds.Append(now)
+      now := []
+    now.Append(line[i])
+  rounds.Append(now)
+  plan.Rounds := rounds.Len()
+  plan.Count := rounds.Len() + turns
+
+  // each round is laid beside those before it, so that the most of it fits
+  var parts: array of TLoopPart
+  func Fits(p: TLoopPart; s: TFlowStep): Int
+    Result := 0
+    for(var k := p.Steps.High(); (Result < 3) and (k >= Max(0, p.Steps.Len() - 4)); k -= 1) do Result := Max(Result, Same(p.Steps[k], s))
+    if Result < 3 then Result := Max(Result, Same(p.Steps[0], s))
+  // the first one can be a part only, so it comes after the others
+  var order: array of Int
+  for(var r := (if(partly) 1 else 0); r < rounds.Len(); r += 1) do order.Append(r)
+  if partly then order.Append(0)
+  for var r in order do
+    var row := rounds[r]
+    var n := parts.Len()
+    var m := row.Len()
+    var fit: array of array of Int
+    var best: array of array of Int
+    fit.SetLen(n + 1)
+    best.SetLen(n + 1)
+    for(var i := 0; i <= n; i += 1) do
+      fit[i].SetLen(m + 1)
+      best[i].SetLen(m + 1)
+    for(var i := n - 1; i >= 0; i -= 1) do
+      for(var k := m - 1; k >= 0; k -= 1) do
+        fit[i][k] := Fits(parts[i], row[k])
+        best[i][k] := Max(best[i + 1][k], best[i][k + 1])
+        if fit[i][k] > 0 then best[i][k] := Max(best[i][k], best[i + 1][k + 1] + fit[i][k])
+    var next: array of TLoopPart
+    var i := 0
+    var k := 0
+    while (i < n) or (k < m) do
+      if (i < n) and (k < m) and (fit[i][k] > 0) and (best[i][k] = best[i + 1][k + 1] + fit[i][k]) then
+        parts[i].Steps.Append(row[k])
+        parts[i].Rounds.Append(r)
+        next.Append(parts[i])
+        i += 1
+        k += 1
+      elif (i < n) and ((k = m) or (best[i][k] = best[i + 1][k])) then
+        next.Append(parts[i])
+        i += 1
+      else
+        var fresh := new TLoopPart()
+        fresh.Steps.Append(row[k])
+        fresh.Rounds.Append(r)
+        next.Append(fresh)
+        k += 1
+    parts := next
+  plan.Parts := parts
+
+  // where they differ
+  for(var i := 0; i < parts.Len(); i += 1) do
+    var p := parts[i]
+    // the first round was put in last
+    if partly and (p.Rounds.Len() > 1) and (p.Rounds[p.Rounds.High()] = 0) then
+      var s := p.Steps[p.Steps.High()]
+      for(var k := p.Steps.High(); k > 0; k -= 1) do
+        p.Steps[k] := p.Steps[k - 1]
+        p.Rounds[k] := p.Rounds[k - 1]
+      p.Steps[0] := s
+      p.Rounds[0] := 0
+    for(var r := 0; r < rounds.Len(); r += 1) do
+      if r in p.Rounds then continue
+      // the user began in the middle of a round, or stopped there
+      var open_ := (r = 0) and partly or (r = rounds.High()) and (r > 0)
+      if (r = 0) and partly then
+        for(var k := 0; k < i; k += 1) do open_ := open_ and not (0 in parts[k].Rounds)
+      elif open_ then
+        for(var k := i + 1; k < parts.Len(); k += 1) do open_ := open_ and not (r in parts[k].Rounds)
+      if not open_ then p.Missing += 1
+    p.Choice := 'each'
+    p.Every := 2
+    p.First := 2
+    if p.Missing > 0 then
+      var first := 0
+      var every := EveryOf(p.Rounds, rounds.Len(), first)
+      var look := chart.Seen(p.Steps[0])['look.kind']
+      if every > 0 then
+        p.Choice := 'every'
+        p.Every := every
+        p.First := first
+      elif p.Steps[0].Kind.Has('look') and p.Steps[0].HasLook() and (look in ['picture', 'text']) then p.Choice := 'there'
+      elif p.Steps.Len() * 2 < rounds.Len() then p.Choice := 'out'
+
+    // the same one looks another way
+    var groups: array of TLoopForm
+    for(var k := 0; k < p.Steps.Len(); k += 1) do
+      var mine: TLoopForm
+      for var g in groups do
+        for var o in g.Steps do
+          if (mine = nil) and (Same(o, p.Steps[k]) = 3) then mine := g
+      if mine = nil then
+        mine := new TLoopForm()
+        groups.Append(mine)
+      mine.Steps.Append(p.Steps[k])
+      mine.Rounds.Append(p.Rounds[k])
+    var usual := groups[0]
+    for var g in groups do
+      if g.Steps.Len() > usual.Steps.Len() then usual := g
+    p.Usual := usual.Steps[0]
+    for var g in groups do
+      if g = usual then continue
+      var kind := chart.Seen(g.Steps[0])['look.kind']
+      g.CanMerge := (kind = chart.Seen(p.Usual)['look.kind']) and (kind in ['picture', 'colour'])
+      var first := 0
+      g.Every := EveryOf(g.Rounds, rounds.Len(), first)
+      g.First := first
+      g.Choice := if(g.CanMerge) 'same' else if(g.Every > 0) 'every' else 'out'
+      if g.Every = 0 then
+        g.Every := 2
+        g.First := 2
+      p.Forms.Append(g)
+
+// The usual look knows the other one too
+func Merge(chart: TFlowChart; into, other: TFlowStep; seen: String)
+  var o := chart.Seen(other)
+  chart.Detach(into)
+  if into['look.kind'] = 'picture' then
+    var names := FlowParts(o['look.picture'], '|')
+    if into['look.forms'] = '' then into['look.forms'] := FlowParts(into['look.picture'], '|')[0]
+    for var name in names do into['look.picture'] := into['look.picture'] + '|' + name
+    AddForm(into, '', names[0], seen)
+  else
+    var colors := o['look.color'] + ',' + o['look.tolerance'] + ',' + o['look.mods']
+    AddForm(into, colors, FlowParts(o['look.forms'], '|')[0], seen)
+    // its other shades
+    if o['look.also'] != '' then into['look.also'] := into['look.also'] + '|' + o['look.also']
+    into['look.least'] := FlowText(Min(FlowNumber(into['look.least'], 20), FlowNumber(o['look.least'], 20)))
+    for var side in ['look.short', 'look.long', 'look.dense'] do
+      var a := FlowParts(into[side], '-')
+      var b := FlowParts(o[side], '-')
+      if (a.Len() != 2) or (b.Len() != 2) then into[side] := ''
+      else into[side] := FlowText(Min(FlowNumber(a[0], 0), FlowNumber(b[0], 0))) + '-' + FlowText(Max(FlowNumber(a[1], 0), FlowNumber(b[1], 0)))
+  if into['look.says'] != o['look.says'] then into['look.says'] := Beginning(into['look.says'], o['look.says'])
+
+func TLoopPlan.Make(): TFlowStep
+  var chart := self.Chart
+  var line := self.FLine
+  var head := if((self.FGone.Len() > 0) and (self.FGone[0].Yes = line[0].Id)) self.FGone[0].Id else line[0].Id
+  var kept: array of Int
+  var loops: array of TFlowStep
+  // the ways into each part. A wire that is not known yet goes to the next one
+  var open_: array of TFlowStep
+  var red: array of Bool
+  var first := 0
+  func To_(id: Int)
+    if first = 0 then first := id
+    for(var i := 0; i < open_.Len(); i += 1) do
+      if red[i] then open_[i].No := id
+      else open_[i].Yes := id
+    open_ := []
+    red := []
+  func Out_(s: TFlowStep; isRed: Bool)
+    open_.Append(s)
+    red.Append(isRed)
+  func Nth(every, from: Int): TFlowStep
+    Result := chart.Add('nth', 0, 0)
+    Result['every'] := Max(1, every).ToStr()
+    Result['first'] := if((from = every) or (from < 1)) '' else from.ToStr()
+
+  var entries: array of TFlowStep            // that go into the chart after the wires were read
+  var gate: TFlowStep                        // the last question, if the part before was behind it
+  var was: TLoopPart
+  var again_: array of TFlowStep             // these are about an object that has more looks now
+  var names: array of String
+  for var p in self.Parts do
+    if p.Choice = 'out' then continue
+    var s := p.Usual
+    var name := s['look.object']
+    kept.Append(s.Id)
+    // how long the user waited before it, in all rounds
+    var pauses: array of Double
+    var texts := ''
+    var differs := False
+    for var o in p.Steps do
+      if o != s then s.Also += o.Id
+      if o['pause'] != '' then
+        for var one in FlowParts(o['pause'], '-') do pauses.Append(FlowNumber(one, 0))
+      if o['wait'] != '' then
+        if FlowNumber(o['wait'], 0) > FlowNumber(s['wait'], 0) then s['wait'] := o['wait']
+      differs := differs or (o['text'] != s['text'])
+      texts += (if(o = p.Steps[0]) '' else Chr(10) + '') + o['text']
+    if pauses.Len() > 1 then s['pause'] := UsualPause(pauses)
+    if (s.Kind.Name = 'type') and differs then
+      var each := chart.Add('each', 0, 0)
+      each['list'] := texts
+      each['name'] := if(loops.Len() = 0) 'item' else 'item' + (loops.Len() + 1).ToStr()
+      s['text'] := '%' + each['name'] + '%'
+      loops.Append(each)
+
+    if p.Choice in ['every', 'there'] then
+      // steps that belong together go behind one question
+      var again := (p.Choice = 'every') and (gate != nil) and (was != nil) and (was.Every = p.Every) and (was.First = p.First)
+      if again then
+        // its red wire stays open, and the green ones go on
+        for(var i := open_.High(); i >= 0; i -= 1) do
+          if (open_[i] = gate) and red[i] then
+            open_.Delete(i)
+            red.Delete(i)
+      else
+        if p.Choice = 'every' then gate := Nth(p.Every, p.First)
+        else
+          gate := chart.Add('there', 0, 0)
+          for(var n := 0; n < s.Names.Len(); n += 1) do
+            if FlowParts(s.Names[n], 'look.')[0] = '' then gate[s.Names[n]] := s.Values[n]
+          gate['wait'] := '1.5'
+        To_(gate.Id)
+        Out_(gate, False)
+    else gate := nil
+    was := if(p.Choice = 'every') p else nil
+
+    // another thing every so many rounds
+    var others: array of TFlowStep
+    for var f in p.Forms do
+      if f.Choice = 'same' then Merge(chart, s, f.Steps[0], f.Rounds.Len().ToStr() + ' of ' + self.Rounds.ToStr())
+      if f.Choice != 'every' then continue
+      var ask := Nth(f.Every, f.First)
+      To_(ask.Id)
+      Out_(ask, False)
+      To_(f.Steps[0].Id)
+      kept.Append(f.Steps[0].Id)
+      others.Append(f.Steps[0])
+      Out_(ask, True)
+    if s['look.forms'] != '' then
+      var seen := FlowParts(s['look.seen'], '|')
+      if (seen[0] = '') and (seen.Len() > 1) then
+        seen[0] := p.Steps.Len().ToStr() + ' of ' + self.Rounds.ToStr()
+        var all := ''
+        for(var i := 0; i < seen.Len(); i += 1) do all += (if(i = 0) '' else '|') + seen[i]
+        s['look.seen'] := all
+    To_(s.Id)
+    Out_(s, False)
+    for var o in others do Out_(o, False)
+    if gate != nil then Out_(gate, True)
+    if (s['look.object'] = '') and (s['look.kind'] = 'colour') and (name != '') then
+      again_.Append(s)
+      names.Append(name)
+
+  if loops.Len() = 0 then
+    var often := chart.Add('times', 0, 0)
+    often['count'] := Max(1, self.Count).ToStr()
+    loops.Append(often)
+  Result := loops[0]
+  var ways := first
+  if ways = 0 then ways := loops[0].Id
+  To_(loops[0].Id)
+  for var s in chart.Steps do
+    if (s in line) or (s in self.FGone) or (s in loops) then continue
+    if s.Yes = head then s.Yes := loops[0].Id
+    if s.No = head then s.No := loops[0].Id
+  for var s in line do
+    if not (s.Id in kept) then
+      s.Yes := 0
+      chart.Remove(s)
+  for var s in self.FGone do chart.Remove(s)
+  for(var i := 0; i < loops.Len(); i += 1) do
+    loops[i].Yes := if(i + 1 < loops.Len()) loops[i + 1].Id else ways
+    loops[i].No := self.FAfter
+  // objects that only the steps had that are gone
+  for(var i := chart.Objects.High(); i >= 0; i -= 1) do
+    var o := chart.Objects[i]
+    if (o['from'] != '') or (chart.UsersOf(o['name']).Len() > 0) or (o['name'] = MYSELF) then continue
+    for var s in line do
+      if s['look.object'] = o['name'] then
+        chart.Objects.Delete(i)
+        break
+  for(var i := 0; i < again_.Len(); i += 1) do chart.KeepObject(again_[i], names[i])

@@ -68,6 +68,22 @@ begin
     end;
 end;
 
+function ClicksPass(W: TWindowId): Boolean;
+const BOTH = WS_EX_TRANSPARENT or WS_EX_LAYERED;
+begin
+  Result := GetWindowLong(W, GWL_EXSTYLE) and BOTH = BOTH;
+end;
+
+// the top window that gets a click there, or 0 if that is not known
+function HitWindow(P: se.types.TPoint): TWindowId;
+var At: Windows.TPoint;
+begin
+  At.X := P.X;
+  At.Y := P.Y;
+  Result := WindowFromPoint(At);
+  if Result <> 0 then Result := RootWindow(Result);
+end;
+
 function WindowTitle(W: TWindowId): string;
 var Buf: array[0..1023] of WideChar;
 begin

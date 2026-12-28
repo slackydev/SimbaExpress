@@ -1,0 +1,23 @@
+// The hand of the user for test_flowdesk.xpr. It does what its arguments say, one after the other:
+//   wait:<file>   until that file is there
+//   <x>,<y>       a click there
+//   F8            that key
+{$hints off}
+import 'simba/misc.xpr' as *
+
+var desk := new TTarget()
+Sleep(3000)
+for(var i := 1; i <= __ArgCount(); i += 1) do
+  var a := __Arg(i)
+  if a.StartsWith('wait:') then
+    while not FileExists(a.After(':')) do Sleep(50)
+    Sleep(1500)
+  elif a = 'F8' then
+    __Key(119, True)
+    Sleep(80)
+    __Key(119, False)
+  elif a.Contains(',') and (a.Split(',')[0].ToInt(-1) >= 0) then
+    desk.MouseTeleport([Int32(a.Split(',')[0].ToInt(0)), Int32(a.Split(',')[1].ToInt(0))])
+    Sleep(400)
+    desk.MouseClick()
+    Sleep(900)

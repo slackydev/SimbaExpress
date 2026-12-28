@@ -57,6 +57,7 @@ type
     var Pictures: array of TImage   // it can look like any of these
     var Match: Double
     var Color: TColorTolerance
+    var Also: array of TColorTolerance   // it can have any of these colours too
     var Least: Int32                // so many pixels are one
     var Gap: Int32                  // and so far apart they still belong together
     var Dense: TReach               // so much of its hull is filled, 0..1
@@ -94,6 +95,7 @@ type
     private var FWordsOf: TImage          // in this one
     var Places: TPointArray         // where all the things are that look like it
     var Restless: Bool              // it never stands still
+    var Came: Bool                  // it was not there when it was first looked for
 
     constructor Create()
       self.Size := 1
@@ -218,7 +220,7 @@ func TFlow.Read(look: TLook; width, height: Int32): String
 // Goes there, and follows it if it moves
 func TFlow.GoTo(look: TLook)
 // Waits as long as the thing slides or fades in: a click would miss it
-func TFlow.Settle(look: TLook)
+func TFlow.Settle(look: TLook; moves: Bool = False)
 // It began to move when the mouse was on its way. What it looks like under the mouse may not
 // be known, so it has to be seen at a place where there was none before
 func TFlow.HasMoved(look: TLook; before: TSight): Bool
@@ -245,6 +247,7 @@ func TFlow.HasChanged(area: TBox; seconds: Double): Bool
 func TFlow.StandsStill(area: TBox; quiet, seconds: Double): Bool
 func TFlow.PointAt(look: TLook; seconds: Double): Bool
 func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
+func TFlow.WentOn(look: TLook): Bool
 func TFlow.Drag(look: TLook; dx, dy: Int32; seconds: Double): Bool
 // Turns the wheel, with the mouse where the step says
 func TFlow.Scroll(s: TFlowStep; steps: Int32): Bool
@@ -416,8 +419,15 @@ func RoomOn(tpa: TPointArray; at_: TPoint): Double
     if sum < 0.8 * 3.14 * r * r then break
     Result := r
 
+func TLook.Points(img: TImage; area: TBox): TPointArray
+  Result := img.Finder.FindColor(self.Color, area)
+  if self.Also.Len() = 0 then return Result
+  for var c in self.Also do Result += img.Finder.FindColor(c, area)
+  // two shades that are near to each other find the same pixels
+  return Result.Unique()
+
 func FindBlobs(img: TImage; look: TLook): array of TFound
-  var tpa := img.Finder.FindColor(look.Color)
+  var tpa := look.Points(img, img.Bounds())
   // a colour that is everywhere is not one to look for
   if tpa.Len() > 400000 then return Result
   for var g in tpa.Cluster(Max(look.Gap, 1)) do
@@ -675,6 +685,13 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   if Result.Kind = 'colour' then
     var mods := FlowParts(s[name + '.mods'] + ',1,1', ',')
     var space := EColorSpace.HSL
+    // other looks of the same thing, that were seen in other rounds or shown by the user
+    if s[name + '.also'] != '' then
+      for var one in FlowParts(s[name + '.also'], '|') do
+        var p := FlowParts(one + ',1,1,1', ',')
+        if one = '' then continue
+        Result.Also += ColorTolerance(TColor(Int(Round(FlowNumber(p[0], 0)))), Single(FlowNumber(p[1], 0)), EColorSpace.HSL,
+          [Single(FlowNumber(p[2], 1)), Single(FlowNumber(p[3], 1)), Single(FlowNumber(p[4], 1))])
     for(var i := 0; i <= 6; i += 1) do
       if ['RGB', 'HSV', 'HSL', 'XYZ', 'LAB', 'LCH', 'DELTAE'][i] = s[name + '.space'] then space := EColorSpace(i)
     Result.Color := ColorTolerance(TColor(Int(Round(FlowNumber(s[name + '.color'], 0)))), Single(FlowNumber(s[name + '.tolerance'], 0)), space,
@@ -1037,12 +1054,14 @@ func TFlow.Find(look: TLook; seconds: Double): Bool
   self.FReason := ''
   var stop := MarkTime() + seconds * 1000
   var next := 0.0
+  look.Came := False
   while True do
     self.FReason := ''
     if self.FindOnce(look) then
       var b := look.Last.Box
       self.Tell_('found ' + b.X1.ToStr() + ',' + b.Y1.ToStr() + ',' + b.X2.ToStr() + ',' + b.Y2.ToStr())
       return True
+    look.Came := True
     if MarkTime() >= stop then break
     // something may be in the way
     if MarkTime() > next then
@@ -1258,7 +1277,7 @@ func TFlow.SlidAway(look: TLook): Bool
     if (look.Trust > 0.75) and (look.Trust > before - 0.2) then Result := True
   look.Trust := before
 
-func TFlow.Settle(look: TLook)
+func TFlow.Settle(look: TLook; moves: Bool = False)
   if look.Restless then return
   // in a game nothing ever does, and there the mouse follows what it goes to
   var stop := MarkTime() + (if(look.Kind = 'colour') 400 else 2500)
@@ -1267,7 +1286,8 @@ func TFlow.Settle(look: TLook)
   func Now(): TSight
     return self.See(Box(look.Last.Spot, 6, 6).Combine(look.Last.Box.Expand(3)))
   var last := Now()
-  var enough := 2
+  // once it was seen to move, a moment without it may be a hitch
+  var enough := if(moves) 6 else 2
   while calm < enough do
     if MarkTime() > stop then
       // it only blinks
@@ -1279,8 +1299,7 @@ func TFlow.Settle(look: TLook)
       calm += 1
     else
       calm := 0
-      // once it was seen to move, a moment without it may be a hitch
-      enough := 4
+      enough := Max(enough, 4)
       // all of it, as it may have come from another place
       if look.Kind != 'place' then self.FindOnce(look)
       now := Now()
@@ -1328,11 +1347,15 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
   for(var n := 0; n < 14; n += 1) do
     if not self.Find(look, seconds) then return False
     for(var again := 0; again < 4; again += 1) do
-      self.Settle(look)
+      // what has just come may slide in, and does not always begin with that at once
+      self.Settle(look, (again > 0) or (look.Came and (look.Kind in ['picture', 'text'])))
       look.Stray := StrayFrom(look)
       var sight := self.See(look.Last.Box)
+      var was := look.Last.Spot
       self.GoTo(look)
-      if not self.HasMoved(look, sight) then break
+      // it was on its way still, and can be elsewhere again before the button is down
+      var slides := not look.Restless and (look.Kind in ['picture', 'text']) and (look.Last.Spot.DistanceTo(was) > 1.5)
+      if not slides and not self.HasMoved(look, sight) then break
     if (look.Says = '') and (look.Sign = nil) then return True
     var tip := new TLook()
     tip.Kind := 'text'
@@ -1395,8 +1418,39 @@ func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
       self.Screen.MouseClick()
       Sleep(Random(50, 110))
       self.Screen.MouseClick()
-    else self.Screen.MouseClick()
+    else
+      self.Screen.MouseClick()
+      if look.Came and (look.Kind in ['picture', 'text']) and self.WentOn(look) then
+        self.Settle(look, True)
+        // a menu that slides shut is gone now, and was closed by the click
+        if self.FindOnce(look, False) then
+          look.Stray := StrayFrom(look)
+          self.GoTo(look)
+          self.Screen.MouseClick()
   return True
+
+// It had just come, and slides on after the click: so it was not where it was clicked any more. A
+// program that has much to do can stand still for half a second on the way
+func TFlow.WentOn(look: TLook): Bool
+  if look.Restless then return False
+  var spot := look.Last.Spot
+  var moves := 0
+  for(var i := 0; i < 5; i += 1) do
+    Sleep(50)
+    var before := look.Last.Spot
+    var sight := self.See(Box(before, 300, 300))
+    if sight = nil then return False
+    var near := 1e9
+    var now: TFound
+    for var f in look.Matches(sight, False) do
+      if f.Spot.DistanceTo(before) >= near then continue
+      near := f.Spot.DistanceTo(before)
+      now := f
+    // it did what it was clicked for
+    if near = 1e9 then return False
+    if near > 3 then moves += 1
+    look.Last := now
+  return (moves >= 2) and (look.Last.Spot.DistanceTo(spot) > 12)
 
 func TFlow.Drag(look: TLook; dx, dy: Int32; seconds: Double): Bool
   if not self.PointAt(look, seconds) then return False
@@ -1656,6 +1710,12 @@ func TFlow.Act(s: TFlowStep): Bool
         return False
       self.FCounts[i][1] := n + 1
       self.Put_(s['name'], list[n])
+    case 'nth':
+      var i := Count()
+      self.FCounts[i][1] := self.FCounts[i][1] + 1
+      var every := Max(1, Int(Round(Num('every'))))
+      var first := if(s['first'] = '') every else Max(1, Int(Round(Num('first'))))
+      return (self.FCounts[i][1] >= first) and ((self.FCounts[i][1] - first) % every = 0)
     case 'times':
       var i := Count()
       if self.FCounts[i][1] >= Num('count') then
