@@ -69,6 +69,19 @@ type
     var SaysIn: TBox                // or in this part of its window
     var Sign: TImage                // how that looks, to the pixel. What is ANYTHING is not looked at
 
+    // To know it from others that look the same
+    var Around: TImage              // the picture and what is around it
+    var Hole: TBox                  // where in there the thing is
+    var Was: TPoint                 // where it was clicked, in its window
+    var WasIn: TPoint               // and how large that window was, or (0, 0)
+    var Title: String               // of the window
+    var Over: Bool                  // the picture was made with the mouse on it: there is no other
+    var Past: Bool                  // it looks at a picture of the past: windows are elsewhere now
+    var Trust: Double               // so much of what is around the best one is as it was, 0..1
+    private var FBeside: TImage     // Around in the size of now
+    private var FWords: array of TImage   // what stands in one line with it
+    private var FWordsOf: TImage          // in this one
+
     constructor Create()
       self.Size := 1
       self.Match := 0.85
@@ -132,10 +145,19 @@ type
           Result += '%' + parts[i]
 
 func TSight.Shrunk(by: Int32): TImage
+// So much of what is around a thing looks as it did, 0..1. around has the thing at hole,
+// and its corner would be at that place of the image
+func Likeness(img: TImage; at_: TPoint; around: TImage; hole: TBox): Double
+// Do two titles belong to windows of the same kind? 0..1, or -1 if one has none
+func AlikeTitle(a, b: String): Double
 // from what was filled in
 func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader): TLook
 // What fits, the best first as Pick says. all: other sizes too
 func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
+// The same words are in one line with it, at any distance: a page can be wider now
+func TLook.SameLine(sight: TSight; hole, box, within: TBox): Double
+// How much this one is where the thing was, by its window and by what is around it
+func TLook.Fits(sight: TSight; f: TFound): Double
 func TFlow.Use(chart: TFlowChart)
 // From the start to the end. False if it was stopped by a step
 func TFlow.Run(first: Int = 0): Bool
@@ -342,6 +364,166 @@ func FindSign(img, sign: TImage): TPoint
       if Fits(img, sign, x, y, first, 2) and Fits(img, sign, x, y, ink, ink.Len() * 15 div 1000) then return [Int32(x), Int32(y)]
   return [-1, -1]
 
+func Likeness(img: TImage; at_: TPoint; around: TImage; hole: TBox): Double
+  const W := 12
+  const H := 10
+  var a := around.P.Pixels
+  var b := img.P.Pixels
+  var all := 0.0
+  var same := 0.0
+  var line := 0.0                      // the same, beside it
+  var lineSame := 0.0
+  for(var top: Int := hole.Y1 % H - H; top < around.Height; top += H) do
+    for(var left: Int := hole.X1 % W - W; left < around.Width; left += W) do
+      if (left <= hole.X2) and (left + W > hole.X1) and (top <= hole.Y2) and (top + H > hole.Y1) then continue
+      if (left < 0) or (top < 0) or (left + W > around.Width) or (top + H > around.Height) then continue
+      var x0 := at_.X + left
+      var y0 := at_.Y + top
+      var inside := (x0 >= 0) and (y0 >= 0) and (x0 + W <= img.Width) and (y0 + H <= img.Height)
+      // the mean of both first, as another light is no other thing
+      var ma := 0
+      var mb := 0
+      for(var y := 0; y < H; y += 1) do
+        var i := (top + y) * around.Width + left
+        var k := (y0 + y) * img.Width + x0
+        for(var x := 0; x < W; x += 1) do
+          var p := a[i + x]
+          ma += Int((p shr 16) and 255) + Int((p shr 8) and 255) + Int(p and 255)
+          if not inside then continue
+          p := b[k + x]
+          mb += Int((p shr 16) and 255) + Int((p shr 8) and 255) + Int(p and 255)
+      ma := ma div (W * H)
+      mb := mb div (W * H)
+      var da := 0
+      var db := 0
+      var off := 0
+      for(var y := 0; y < H; y += 1) do
+        var i := (top + y) * around.Width + left
+        var k := (y0 + y) * img.Width + x0
+        for(var x := 0; x < W; x += 1) do
+          var p := a[i + x]
+          var va := Int((p shr 16) and 255) + Int((p shr 8) and 255) + Int(p and 255) - ma
+          da += Abs(va)
+          if not inside then continue
+          p := b[k + x]
+          var vb := Int((p shr 16) and 255) + Int((p shr 8) and 255) + Int(p and 255) - mb
+          db += Abs(vb)
+          off += Abs(va - vb)
+      // what is written there tells more than an empty place
+      var full := (da > W * H * 9) or (db > W * H * 9)
+      var weight := if(full) 1.0 else 0.02
+      var much := 0.0
+      if inside and (Abs(ma - mb) <= 180) then much := weight * (if(full) Max(0.0, 1 - off * 1.4 / (da + db)) else 1.0)
+      if (top <= hole.Y2) and (top + H > hole.Y1) then
+        line += weight
+        lineSame += much
+      else
+        all += weight
+        same += much
+  // what is in one line with it tells more than what is above and below, which is often
+  // the same for each line of a list. An empty line does not tell much
+  if all + line = 0 then return 0.5
+  var share := if(all = 0) 1.0 else if(line < 1) 0.2 else 0.7
+  if line = 0 then return same / all
+  return share * lineSame / line + (1 - share) * (if(all = 0) 0.0 else same / all)
+
+func AlikeTitle(a, b: String): Double
+  // a star is put before what was not saved
+  func Bare(s: String): String
+    s := s.Replace('*', '').Replace(' ' + Chr($E2) + Chr($80) + Chr($94) + ' ', ' - ').Replace(' ' + Chr($E2) + Chr($80) + Chr($93) + ' ', ' - ')
+    return s.Trim()
+  a := Bare(a)
+  b := Bare(b)
+  if (a = '') or (b = '') then return -1
+  if a.Equals(b, False) then return 1
+  // 'Letter - Editor' and 'Invoice - Editor'
+  var p := a.Split(' - ')
+  var q := b.Split(' - ')
+  if (p.Len() > 1) or (q.Len() > 1) then
+    if p[p.High()].Equals(q[q.High()], False) or p[0].Equals(q[0], False) then return 0.5
+  if ((a.Len() > 3) and b.Contains(a)) or ((b.Len() > 3) and a.Contains(b)) then return 0.5
+  return 0
+
+// Things in one line of a picture, without the one at hole
+func WordsBeside(img: TImage; hole: TBox): array of TImage
+  const GAP := 14
+  var top := Max(Int(hole.Y1), 0)
+  var bottom := Min(Int(hole.Y2), img.Height - 1)
+  if bottom - top < 6 then return Result
+  var from := -1
+  var last := -1
+  for(var x := 0; x <= img.Width; x += 1) do
+    var ink := False
+    var out := (x >= img.Width) or ((x >= hole.X1 - 3) and (x <= hole.X2 + 3))
+    if not out then
+      var low := 9999
+      var high := -1
+      for(var y := top; y <= bottom; y += 1) do
+        var p := img.P.Pixels[y * img.Width + x]
+        var v := Int((p shr 16) and 255) + Int((p shr 8) and 255) + Int(p and 255)
+        low := Min(low, v)
+        high := Max(high, v)
+      ink := high - low > 60
+    if ink then
+      if from < 0 then from := x
+      last := x
+    elif (from >= 0) and (out or (x - last > GAP) or (x - from > 300)) then
+      if last - from >= 5 then Result += img.Copy([Int32(Max(from - 1, 0)), Int32(top), Int32(Min(last + 1, img.Width - 1)), Int32(bottom)])
+      from := -1
+
+func TLook.SameLine(sight: TSight; hole, box, within: TBox): Double
+  if self.FWordsOf != self.FBeside then
+    self.FWordsOf := self.FBeside
+    self.FWords := WordsBeside(self.FBeside, hole)
+  if self.FWords.Len() = 0 then return -1
+  var dy := box.Center.Y - hole.Center.Y
+  var line: TBox := [within.X1, hole.Y1 + dy - 2, within.X2, hole.Y2 + dy + 2]
+  line := line.Clip(sight.Image.Bounds())
+  if (line.X2 <= line.X1) or (line.Y2 <= line.Y1) then return 0
+  var strip := sight.Image.Copy(line)
+  var all := 0.0
+  var same := 0.0
+  for var word in self.FWords do
+    var weight := Min(Double(word.Width), 150.0)
+    all += weight
+    if (word.Width >= strip.Width) or (word.Height > strip.Height) then continue
+    var match := MatchTemplate(strip, word)
+    var best := match.ArgMax()
+    same += weight * Max(0.0, (match[best.Y][best.X] - 0.4) / 0.6)
+  return same / all
+
+func TLook.Fits(sight: TSight; f: TFound): Double
+  self.Trust := 0.5
+  var window: TWindowHandle
+  var b := sight.Image.Bounds().Offset(sight.Offset)
+  var spot := f.Spot + self.Beside + sight.Offset
+  if not self.Past then
+    window := __RootWindow(__WindowAt(spot, 0))
+    b := __WindowBounds(window)
+  if self.Around != nil then
+    var hole := self.Hole
+    if self.FBeside = nil then self.FBeside := self.Around
+    if self.Size != 1 then
+      var w: Int32 := Round(self.Around.Width * self.Size)
+      if self.FBeside.Width != w then self.FBeside := self.Around.Resize(EImageResizeAlgo.BILINEAR, w, Round(self.Around.Height * self.Size))
+      hole := [Int32(Round(hole.X1 * self.Size)), Int32(Round(hole.Y1 * self.Size)), Int32(Round(hole.X2 * self.Size)), Int32(Round(hole.Y2 * self.Size))]
+    else self.FBeside := self.Around
+    self.Trust := Likeness(sight.Image, f.Box.Center - hole.Center, self.FBeside, hole)
+    if self.Trust < 0.95 then
+      var line := self.SameLine(sight, hole, f.Box, b.Offset(-sight.Offset.X, -sight.Offset.Y))
+      self.Trust := Max(self.Trust, line * 0.9 + self.Trust * 0.1)
+  Result := self.Trust * 600
+  if self.Past or (self.WasIn.X = 0) then return Result
+  // the same corner of its window: which one, if it has another size now?
+  var x := Min(Abs(spot.X - b.X1 - self.Was.X), Abs((b.X2 + 1 - spot.X) - (self.WasIn.X - self.Was.X)))
+  var y := Min(Abs(spot.Y - b.Y1 - self.Was.Y), Abs((b.Y2 + 1 - spot.Y) - (self.WasIn.Y - self.Was.Y)))
+  Result -= Min(Hypot(Double(x), Double(y)), 400.0) * 0.4
+  var title := AlikeTitle(self.Title, __WindowTitle(window))
+  Result += (if(title < 0) 0.5 else title) * 400
+  // the X of another window is not the one
+  if (title = 0) and (self.Trust < 0.8) then self.Trust := 0
+  elif title = 1 then self.Trust := Max(self.Trust, 0.7)
+
 func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader): TLook
   Result := new TLook()
   Result.Reader := reader
@@ -369,6 +551,19 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   Result.Near := s[name + '.near']
   Result.Pick := s[name + '.pick']
   Result.Window := s[name + '.window']
+  Result.Title := s[name + '.title']
+  Result.Over := s[name + '.over'] = 'yes'
+  if s[name + '.around'] != '' then
+    var hole := FlowParts(s[name + '.hole'], ',')
+    var data := chart.Picture(s[name + '.around'])
+    if (data != '') and (hole.Len() = 4) then
+      Result.Around := new TImage()
+      Result.Around.FromString(data)
+      Result.Hole := [Int32(hole[0].ToInt(0)), Int32(hole[1].ToInt(0)), Int32(hole[2].ToInt(0)), Int32(hole[3].ToInt(0))]
+  var was := FlowParts(s[name + '.was'], ',')
+  if was.Len() = 4 then
+    Result.Was := [Int32(was[0].ToInt(0)), Int32(was[1].ToInt(0))]
+    Result.WasIn := [Int32(was[2].ToInt(0)), Int32(was[3].ToInt(0))]
   Result.Says := s[name + '.says']
   if s[name + '.sign'] != '' then
     var sign := chart.PictureOf(s[name + '.sign'])
@@ -413,7 +608,19 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
       f.Match := 1
       f.Box := [0, 0, 0, 0]
       found += f
+  if (found.Len() = 0) and all and self.Over and (self.Around != nil) and (self.FTry > 8) then
+    // it was only seen with the mouse on it. What is around it says where it is
+    for var f in FindPicture(sight, self.Around, 0.6) do
+      if Likeness(sight.Image, f.Box.TopLeft, self.Around, self.Hole) < 0.6 then continue
+      f.Box := self.Hole.Offset(f.Box.TopLeft)
+      f.Spot := f.Box.Center
+      found += f
   if found.Len() = 0 then return found
+
+  // from what is known of it, unless something else was asked for
+  var knows := all and (self.Pick in ['', 'the best one']) and ((self.Around != nil) or (self.WasIn.X > 0))
+  var trusts: array of Double
+  self.Trust := 1
 
   var middle: TPoint := [sight.Image.Width div 2, sight.Image.Height div 2]
   var mouse := __MousePosition() - sight.Offset
@@ -429,13 +636,22 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
       case 'the topmost':            v := -c.Y - c.X * 0.0001
       case 'the leftmost':           v := -c.X - c.Y * 0.0001
       case 'any of them':            v := Random()
-      else v := f.Match * 1000 + f.Box.Area * 0.000001
+      else
+        v := f.Match * 1000 + f.Box.Area * 0.000001
+        if knows then
+          v := f.Match * 100 + self.Fits(sight, f)
+          trusts += self.Trust
     f.Spot := f.Spot + self.Beside + sight.Offset
     f.Box := f.Box.Offset(sight.Offset)
     for var p in self.Failed do
       if (Abs(p.X - f.Spot.X) < 8) and (Abs(p.Y - f.Spot.Y) < 8) then v -= 1e9
     found[i] := f
     worth += v
+  if knows then
+    var best := 0
+    for(var i := 1; i < found.Len(); i += 1) do
+      if worth[i] > worth[best] then best := i
+    self.Trust := trusts[best]
   for(var i := 1; i < found.Len(); i += 1) do
     var f := found[i]
     var v := worth[i]
@@ -504,10 +720,14 @@ func TFlow.FindOnce(look: TLook; all: Bool = True): Bool
   if sight != nil then found := look.Matches(sight, all)
   look.Text := text
   if found.Len() = 0 then return False
+  if all and (look.Trust = 0) then
+    self.FReason := 'I see one like it, but it is in another window'
+    return False
   look.Last := found[0]
   return True
 
 func TFlow.Find(look: TLook; seconds: Double): Bool
+  self.FReason := ''
   var stop := MarkTime() + seconds * 1000
   var next := 0.0
   while True do
@@ -521,7 +741,7 @@ func TFlow.Find(look: TLook; seconds: Double): Bool
       if self.Surprise() then stop := Max(stop, MarkTime() + seconds * 1000)
       next := MarkTime() + 700
     Sleep(60)
-  self.FReason := 'I do not see it'
+  if self.FReason != 'I see one like it, but it is in another window' then self.FReason := 'I do not see it'
   return False
 
 func TFlow.IsGoneNow(look: TLook): Bool
@@ -530,7 +750,21 @@ func TFlow.IsGoneNow(look: TLook): Bool
   var b := look.Last.Box
   var around := if(look.Kind = 'colour') Max(20, Max(b.Width, b.Height) div 2) else 14
   var sight := self.See(b.Expand(around))
-  return (sight = nil) or (look.Matches(sight, False).Len() = 0)
+  if sight = nil then return True
+  var found := look.Matches(sight, False)
+  if found.Len() = 0 then return True
+  if look.Around = nil then return False
+  // or it is the same X, of a window that was behind the one that is closed now
+  var before := look.Trust
+  sight := self.See(b.Expand(900, 60))
+  for var f in found do
+    f.Box := f.Box.Offset(-sight.Offset.X, -sight.Offset.Y)
+    f.Spot := f.Box.Center
+    look.Fits(sight, f)
+    var now := look.Trust
+    look.Trust := before
+    if (now > 0.4) or (now > before - 0.25) then return False
+  return True
 
 func TFlow.IsGone(look: TLook; seconds: Double): Bool
   var stop := MarkTime() + seconds * 1000
@@ -555,6 +789,8 @@ func TFlow.GoTo(look: TLook)
   var goal := look.Last.Spot
   var mouse := new TASyncMouse(self.Screen)
   mouse.Move(goal)
+  // the button beside it looks the same, and this one is lit up when the mouse comes to it
+  var reach := if(look.Kind = 'picture') Max(12.0, Min(look.Last.Box.Width, look.Last.Box.Height) * 0.6) else 90.0
   if look.Kind != 'place' then
     // it is looked for on the way, near to where it was
     while mouse.IsMoving do
@@ -565,10 +801,10 @@ func TFlow.GoTo(look: TLook)
         var near := 1e9
         for var f in found do
           var d := Hypot(Double(f.Spot.X - goal.X), Double(f.Spot.Y - goal.Y))
-          if (d < near) and (d < 90) then
+          if (d < near) and (d < reach) then
             near := d
             look.Last := f
-        if (near > 1.5) and (near < 90) then
+        if (near > 1.5) and (near < reach) then
           goal := look.Last.Spot
           mouse.Destination := goal
       Sleep(15)
@@ -983,7 +1219,8 @@ func TFlow.Next(s: TFlowStep): Int
       continue
     if did and (n < tries) then
       if self.Log then print '    ' + self.FReason + '. Again'
-      look.Failed += look.Last.Spot
+      // another one that looks the same is not what was asked for, if it is known which one was
+      if look.Around = nil then look.Failed += look.Last.Spot
       // the mouse on it can change how it looks
       self.Screen.MouseMove(look.Last.Spot + Point(Random(-60, 60), 70))
       continue
@@ -1047,7 +1284,7 @@ func TryStep(path: String; id: Int)
   var all := ''
   if look.Last.Match > 0 then
     var sight := flow.See(look.Area)
-    for var f in look.Matches(sight, False) do
+    for var f in look.Matches(sight) do
       if all.Len() > 2000 then break
       all += (if(all = '') '' else ' ') + f.Box.X1.ToStr() + ',' + f.Box.Y1.ToStr() + ',' + f.Box.X2.ToStr() + ',' + f.Box.Y2.ToStr() + ',' + f.Spot.X.ToStr() + ',' + f.Spot.Y.ToStr()
   flow.Tell_('tried ' + all)

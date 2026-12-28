@@ -217,7 +217,7 @@ type
         if o.No != 0 then o.No += more
         o.X += x - left
         o.Y += y - top
-        for var name in ['look.picture', 'expect.picture', 'clue.picture', 'look.sign'] do
+        for var name in ['look.picture', 'expect.picture', 'clue.picture', 'look.sign', 'look.around'] do
           if o[name] != '' then o[name] := Renamed(o[name])
         self.Steps.Append(o)
         ids.Append(o.Id)
@@ -235,7 +235,7 @@ type
         for(var i := 0; i < s.Names.Len(); i += 1) do
           if s.Values[i] = DefaultOf(s.Kind, s.Names[i]) then continue
           Result += s.Names[i] + '=' + Pack(s.Values[i]) + NL
-          if s.Names[i] in ['look.picture', 'expect.picture', 'clue.picture', 'look.sign'] then used += FlowParts(s.Values[i], '|')
+          if s.Names[i] in ['look.picture', 'expect.picture', 'clue.picture', 'look.sign', 'look.around'] then used += FlowParts(s.Values[i], '|')
       for var p in self.Pictures do
         if (p.Name in used) or (p.Says != '') then
           Result += NL + 'picture ' + p.Name + NL + (if(p.Says = '') '' else 'says=' + Pack(p.Says) + NL) + p.Data + NL

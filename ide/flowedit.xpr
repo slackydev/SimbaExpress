@@ -620,6 +620,16 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
   else
     var picks := ['the best one', 'the largest', 'nearest to the mouse', 'nearest to the middle', 'the topmost', 'the leftmost', 'any of them']
     parts.Append(Titled_('If there are more of them, take', self.Choice(s, 'look.pick', picks, picks)))
+    var around := self.Chart.Picture(s['look.around'])
+    if (kind = 'picture') and (around != '') and (s['look.pick'] = 'the best one') then
+      parts.Append(Column([
+        Text('The best one is where this is around it' + (if(s['look.title'] = '') '' else ', in the window "' + s['look.title'] + '"')).Style('hint'),
+        new TSpotPicture(ShotFromText(around).ToImage()),
+        Button('Do not look at what is around it').Style('plain').OnClick(lambda()
+          for var name in ['look.around', 'look.hole', 'look.title', 'look.was', 'look.over'] do s[name] := ''
+          self.Keep()
+          self.FShown := 0
+          self.win.After(1, addr(self.ShowStep)))]).Css('gap: 6; align: stretch'))
     parts.Append(Titled_('Only when this text shows up at the mouse', self.Line_(s, 'look.says', 'Empty if there is none')))
     parts.Append(Row([
       Text(if(s['look.area'] = '') 'Anywhere on the screen' else 'Only in a part of the screen').Style('muted').Grow(),
@@ -702,6 +712,9 @@ func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
     s['look.area'] := p.Area.X1.ToStr() + ',' + p.Area.Y1.ToStr() + ',' + p.Area.X2.ToStr() + ',' + p.Area.Y2.ToStr()
   else
     if name = 'look' then s['look.kind'] := p.Kind
+    // what was around the old one says nothing about this one
+    if (name = 'look') and not add then
+      for var known in ['look.around', 'look.hole', 'look.title', 'look.was', 'look.over'] do s[known] := ''
     switch p.Kind of
       case 'picture':
         var part := p.Shot.Part(p.Area)
