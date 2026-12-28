@@ -40,6 +40,9 @@ type
     private var FBar: TWindow                // is there while something runs
     private var FBarText: TText
     private var FFrame: TScreenFrame
+    private var FFocus: array of TScreenFrame    // where the recorder has seen texts show up
+    private var FFocusAt: array of String
+    private var FDid, FReads: String             // what it tells while it records
     private var FFailed: Bool
     private var FRecord, FRun, FStop, FUndo, FRedo, FStay: TCommand
     private var FShown: Int                  // the step at the right
@@ -99,6 +102,7 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
 func TFlowEditor.DoStop()
 func TFlowEditor.Told(what, text: String)
 func TFlowEditor.AskWhat(id: Int; reason, file: String)
+func TFlowEditor.ShowFocus_(places: String)
 
 func OpenFlow(path: String; settings: TSettings; home: String): TFlowEditor
 
@@ -634,6 +638,11 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
       tolerance.Text := FlowText(x)
       self.Change_(s, 'look.tolerance', FlowText(x))), tolerance])))
     parts.Append(Titled_('At least so many pixels together', self.Line_(s, 'look.least', '20')))
+    parts.Append(Row([
+      Titled_('Short side', self.Line_(s, 'look.short', 'Any')).Grow(),
+      Titled_('Long side', self.Line_(s, 'look.long', 'Any')).Grow(),
+      Titled_('Filled, in %', self.Line_(s, 'look.dense', 'Any')).Grow()]).Css('gap: 8'))
+    parts.Append(Text('Its shape, however it is turned: 12-40 is from 12 to 40 pixels. Find it shows what is left.').Style('hint'))
   if kind = 'text' then
     parts.Append(Titled_('Text', self.Line_(s, 'look.text', 'As it is written there')))
     parts.Append(Titled_('It is', self.Choice(s, 'look.part', ['a part of it', 'all of it', 'its begin', 'its end'],
@@ -762,6 +771,8 @@ func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
         s['look.mods'] := FlowText(p.Color.Mods[0]) + ',' + FlowText(p.Color.Mods[1]) + ',' + FlowText(p.Color.Mods[2])
         s['look.dx'] := '0'
         s['look.dy'] := '0'
+        // the shape was that of another thing
+        for var known in ['look.short', 'look.long', 'look.dense'] do s[known] := ''
       case 'text':
         // a text that was shown teaches the letters as well
         var part := p.Shot.Part(p.Area)
@@ -959,7 +970,7 @@ func TFlowEditor.DoRecord()
   var d := Dialog('Show it what to do', Column([
     Text('Do it once, slowly: click, type, drag. Do it two or three times and it becomes a loop. F8 ends the recording.').Css('width: 420'),
     game,
-    Text('What you type is kept in the chart as text, so leave passwords out. The mouse wheel is not recorded.').Style('hint').Css('width: 420')
+    Text('What you type is kept in the chart as text, so leave passwords out. In a game, go over a few things first: it learns where the game says what the mouse is on, and shows a frame there.').Style('hint').Css('width: 420')
   ]), ['Cancel', 'Start'])
   d.OnDone(lambda(answer: String)
     if answer != 'Start' then return
@@ -1030,7 +1041,9 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
   // the little window at the top is not a part of the screen for it
   var aside := self.FSettings.IsOn('flow.aside') or recording
   var scale := Max(self.win.Scale, 0.1)
-  var barX := self.win.Desk.x + self.win.Desk.w - 350
+  // what it reads is shown there as well
+  var barW := if(recording) 500 else 330
+  var barX := self.win.Desk.x + self.win.Desk.w - barW - 20
   var barY := self.win.Desk.y + 10
   // it is run as it is now, saved or not, and finds its files where it belongs
   var path := TempFlow(self.FSettings, if(recording) 'recorded' else 'run')
@@ -1038,11 +1051,13 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
   var folder := if(self.Path = '') self.FSettings.Folder else FolderOf(self.Path)
   if not trying then self.FLog.Clear()
   self.FKept := []
+  self.FDid := bar
+  self.FReads := ''
   self.FView.Rest()
   var all := ['--run', path, '--editor', '--without=' + ProcessId().ToStr(), '--folder=' + folder]
   for var a in args do all.Append(a)
   if aside then
-    all.Append('--without-area=' + FlowText(barX * scale) + ',' + FlowText(barY * scale) + ',' + FlowText((barX + 330) * scale) + ',' + FlowText((barY + 40) * scale))
+    all.Append('--without-area=' + FlowText(barX * scale) + ',' + FlowText(barY * scale) + ',' + FlowText((barX + barW) * scale) + ',' + FlowText((barY + 40) * scale))
   var s := new TScript(all, folder)
   self.FScript := s
   self.FRun.Enabled := False
@@ -1051,7 +1066,7 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
   self.FStatus.Text := bar
   if aside then
     self.FBarText := Text(bar + (if(recording) '' else '   F8 stops it')).Css('min-width: 240')
-    self.FBar := Overlay(330, 40)
+    self.FBar := Overlay(barW, 40)
     self.FBar.Content(Row([Icon(if(recording) 'record' else 'play'), self.FBarText.Grow(), Button('Stop').OnClick(addr(self.DoStop))]).Css('pad: 4 10; gap: 10; back: panel; border: 1 line; align: center'))
     self.FBar.PlaceAt(barX, barY)
     self.win.Hide()
@@ -1059,6 +1074,7 @@ func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
   var watch: TTimer
   func Over_()
     watch.Stop()
+    self.ShowFocus_('')
     self.FScript := nil
     self.FRun.Enabled := True
     self.FRecord.Enabled := True
@@ -1119,7 +1135,18 @@ func TFlowEditor.Told(what, text: String)
       if not known then self.FKept.Append(name + ' = ' + Unpack(rest[k + 1..rest.Len()]))
       self.FKeptText.Text := JoinLines(self.FKept, NLN)
     case 'deed':
-      if self.FBarText != nil then self.FBarText.Text := rest + (if(rest = '1') ' thing' else ' things') + ' so far. F8 ends it'
+      self.FDid := rest + (if(rest = '1') ' thing' else ' things') + ' so far. F8 ends it'
+      if self.FBarText != nil then self.FBarText.Text := self.FDid + self.FReads
+    case 'thinking':
+      // the recording is over
+      self.ShowFocus_('')
+      if self.FBarText != nil then self.FBarText.Text := 'Making the chart ..'
+    case 'focus':
+      var k := FindIn(rest, '|', 0)
+      if k < 0 then return
+      self.ShowFocus_(rest[0..k])
+      self.FReads := if(k + 1 < rest.Len()) '   "' + rest[k + 1..rest.Len()] + '"' else ''
+      if self.FBarText != nil then self.FBarText.Text := self.FDid + self.FReads
     case 'tried':
       if rest = '' then return
       self.FFailed := False
@@ -1139,6 +1166,23 @@ func TFlowEditor.Told(what, text: String)
     case 'ask':
       var parts := FlowParts(rest, '|')
       self.AskWhat(StrToInt(parts[0], 0), parts[1], parts[2])
+
+// Frames around the places where texts show up, as the recorder learns them
+func TFlowEditor.ShowFocus_(places: String)
+  var all := WordsOf(places)
+  for(var i := self.FFocus.High(); i >= 0; i -= 1) do
+    if (i < all.Len()) and (self.FFocusAt[i] = all[i]) then continue
+    self.FFocus[i].Close()
+    self.FFocus.Delete(i)
+    self.FFocusAt.Delete(i)
+  for(var i := self.FFocus.Len(); i < Min(all.Len(), 4); i += 1) do
+    var p := FlowParts(all[i], ',')
+    if p.Len() != 4 then break
+    var f := new TScreenFrame($30C060)
+    // not on the text, as it is read there
+    f.Around([Int32(StrToInt(p[0], 0) - 8), Int32(StrToInt(p[1], 0) - 8), Int32(StrToInt(p[2], 0) + 8), Int32(StrToInt(p[3], 0) + 8)])
+    self.FFocus.Append(f)
+    self.FFocusAt.Append(all[i])
 
 // It cannot go on. What is shown to it now is a part of the chart from then on
 func TFlowEditor.AskWhat(id: Int; reason, file: String)

@@ -52,7 +52,12 @@ press Record, do the work once or a few times, press F8, and there is a chart of
   repeats, record it two or three times: that also shows what stays the same.
 - **Games.** Say when you start to record that things move there. Colours are looked for then, and what shows up at
   the mouse tells the right thing from another one of the same colour. It is found by comparing the clicks, so
-  record at least two on the same kind of thing.
+  record at least two on the same kind of thing. The shape counts as well: how much of it is filled, and the short and
+  the long side of the smallest box around it, however it is turned.
+- **It learns where to read.** While you record it reads what is new on the screen as the mouse moves. A place that says
+  something else each time gets a green frame, and what it says is in the bar at the top. The bold letters with a shadow of
+  old-school games are known already (`library/simba/gamefont.xpr`), so there a step knows by itself that it has to see
+  "Mine Rocks" before it clicks.
 - **When it cannot go on, it asks.** Show it what to do, and that is in the chart from then on. "Whenever this shows
   up" does the same for a popup that can come at any time.
 - **Everything can be changed**: the wires, the fields, the pictures. Pull either end of a wire to another box, or select two
@@ -123,4 +128,5 @@ that code over the years. The way the mouse moves is after WindMouse, by Benjami
 Simba itself is the work of Merlijn Wajer, Raymond van Venetië, Olly, Jarl and many others.
 
 Apache 2.0, see `LICENSE`. The letters in `library/simba/font.xpr` are of DejaVu Sans Mono, see
-`LICENSE-DejaVu.txt`.
+`LICENSE-DejaVu.txt`. The shapes of the letters in `library/simba/gamefont.xpr` are those of the public
+font "Bold 12", as SRL has it.

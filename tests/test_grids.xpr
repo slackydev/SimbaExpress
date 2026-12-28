@@ -1,0 +1,38 @@
+// The grid of an inventory: things of all shapes on a ground that is not even, with a few
+// slots empty. Things that lie anywhere are no grid
+{$hints off}
+import 'check.xpr' as *
+import 'simba/grids.xpr' as *
+
+func Ground(): TImage
+  Result := new TImage(420, 320)
+  for(var y := 0; y < Result.Height; y += 1) do
+    for(var x := 0; x < Result.Width; x += 1) do
+      var n := Random(0, 7)
+      Result.Pixel[x, y] := TColor((62 + n) + (72 + n) * 256 + (80 + n) * 65536)
+func Thing(img: TImage; x, y, w, h: Int32)
+  img.DrawColor := TColor(Random(150, 250) + Random(0, 250) * 256 + Random(0, 120) * 65536)
+  img.DrawTPA(TPointArray.CreateFromEllipse([x, y], w div 2, h div 2, True))
+  img.DrawColor := TColor(Random(0, 60))
+  img.DrawTPA(TPointArray.CreateFromLine([x - w div 3, y], [x + w div 3, y]))
+
+var img := Ground()
+for(var row := 0; row < 5; row += 1) do
+  for(var column := 0; column < 6; column += 1) do
+    if (row = 2) and (column in [1, 4]) then continue
+    Thing(img, Int32(90 + column * 46), Int32(70 + row * 40), Random(20, 32), Random(18, 30))
+var grid: TGrid
+Check(GridAt(img, [210, 150], grid), 'there is a grid: ' + grid.Score.ToStr())
+Check((Abs(grid.X.Step - 46) < 1) and (Abs(grid.Y.Step - 40) < 1), 'cells of 46 by 40: ' + grid.X.Step.ToStr() + ', ' + grid.Y.Step.ToStr())
+Check(grid.CellOf([182, 150]).X - grid.CellOf([90, 70]).X = 2, 'two columns further')
+var box: TBox
+Check(grid.ThingAt([182, 150], box) and box.Contains([182, 150]), 'the thing in a cell')
+Check(not grid.ThingAt([136, 150], box), 'an empty one')
+Check(grid.Cell([136, 150]).Expand(2).Contains([116, 132]) and not grid.Cell([136, 150]).Contains([100, 150]), 'and where that is')
+
+img := Ground()
+for var p in [[60, 50], [131, 92], [240, 61], [322, 140], [88, 201], [177, 163], [251, 233], [350, 48], [297, 266], [140, 262], [38, 128], [210, 119]] do
+  Thing(img, p[0], p[1], Random(20, 32), Random(18, 30))
+Check(not GridAt(img, [210, 150], grid), 'things that lie anywhere are no grid: ' + grid.Score.ToStr())
+Check(not GridAt(Ground(), [210, 150], grid), 'nor is nothing')
+Done()

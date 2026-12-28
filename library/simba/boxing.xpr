@@ -28,7 +28,7 @@ func Edges(ref p: TPixelsIn; l, t, r, b: Int): Int
 // The next larger one that is calm, for a thing that is there more than once
 func Wider(ref p: TPixelsIn; ref box: TBoxed; most: Int = 420): Bool
 // Colours that are on a thing and not beside it: $RRGGBB, for BestColor
-func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60): array of UInt32
+func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60; share: Int = 150): array of UInt32
 
 implementation
 {$hints off}
@@ -136,7 +136,7 @@ func Wider(ref p: TPixelsIn; ref box: TBoxed; most: Int = 420): Bool
   Trim_(p, box)
   return True
 
-func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60): array of UInt32
+func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60; share: Int = 150): array of UInt32
   // the colours near the place, and how often each is far from it, in 12 bits
   var often: array of Int
   often.SetLen(4096)
@@ -155,7 +155,7 @@ func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60): array of UInt32
   for(var j := b.T; j <= b.B; j += 1) do
     for(var i := b.L; i <= b.R; i += 1) do
       var c := p.Pixels[j * p.Width + i] and $FFFFFF
-      if often[Key(c)] * 150 < all then list.Append(c)
+      if often[Key(c)] * share < all then list.Append(c)
       rest.Append(c)
   // what is everywhere has no colour of its own
   if list.Len() * 4 < rest.Len() then list := []

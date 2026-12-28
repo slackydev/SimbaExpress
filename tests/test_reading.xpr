@@ -2,6 +2,7 @@
 {$hints off}
 import 'check.xpr' as *
 import 'simba/reading.xpr' as *
+import 'simba/gamefont.xpr' as *
 import 'system/ui/canvas.xpr' as UI
 
 func Drawn(s: String; size: Double; family: String): TImage
@@ -93,4 +94,27 @@ for(var i := 0; i < 5; i += 1) do
   var got := pixels.Read(Sharp('Attack bat (level 5)'))
   Check(got = 'Attack bat (level 5)', 'it is read over anything: ' + got)
 Check(not new TTextReader().LearnSharp(Drawn('Attack Goblin', 13, ''), 'Attack Goblin', 'AttackGoblin'), 'smooth text is no pixel font')
+
+// The letters of old-school games, anywhere in a window, over a ground that has light and dark
+var ground := new TImage(500, 300)
+func Fresh()
+  ref ground
+  for(var y := 0; y < ground.Height; y += 1) do
+    for(var x := 0; x < ground.Width; x += 1) do
+      ground.Pixel[x, y] := TColor(Random(0, 200) + Random(0, 200) * 256 + Random(0, 200) * 65536)
+Fresh()
+var game := new TTextReader()
+Check(game.ReadGame(ground).Len() = 0, 'nothing is read where nothing is written')
+for var s in ['Walk here', 'Attack Goblin (level-2)', 'Take Ava' + Chr(39) + 's attractor / 3 more options', 'Mine Iron rocks'] do
+  Fresh()
+  ground.DrawColor := TColor($00FFFF)
+  ground.DrawText(GameFont(), s, [120, 90])
+  var lines := game.ReadGame(ground)
+  Check((lines.Len() = 1) and (lines[0].Text = s), '"' + s + '" was read as "' + (if(lines.Len() = 0) '' else lines[0].Text) + '"')
+  Check((lines.Len() = 1) and (Abs(lines[0].Bounds.X1 - 121) <= 2) and (Abs(lines[0].Bounds.Y1 - 92) <= 2), 'and it is where it was written')
+  Check(game.ReadGame(ground, __ALL, ground).Len() = 0, 'it is not new when nothing changed')
+game.Find(ground, 'Mine Iron', match)
+Check(match > 0.9, 'a part of it is found')
+game.Find(ground, 'Mine Tin rocks', match)
+Check(match < 0.6, 'but not another rock')
 Done()
