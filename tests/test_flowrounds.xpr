@@ -1,0 +1,88 @@
+// The same thing in another light each time, and a figure that is busy with it for a while:
+// several rounds are one loop with one colour, which waits until the figure is done
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/boxing.xpr' as *
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-dig-' + GetProcessID().ToStr() + '.log'])
+const CHART := LOG + '.flow'
+const PLACES: array of TPoint := [[120, 100], [520, 120], [140, 380], [500, 370], [320, 70]]
+
+// a chain of shades is one thing, and what else was near is not
+var some: array of UInt32
+for(var i := 0; i < 60; i += 1) do some += UInt32(((120 + i) shl 16) or ((60 + i div 2) shl 8) or 30)
+for(var i := 0; i < 6; i += 1) do some += UInt32($20C020)
+Check(MainColors(some).Len() = 60, 'the few green ones go: ' + MainColors(some).Len().ToStr())
+
+func Told(): array of String
+  return FlowParts(FileRead(LOG).Trim(), #10 + '')
+func CountOf(what: String): Int
+  for var l in Told() do
+    if l = what then Result += 1
+
+FileWrite(LOG, '')
+var game := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/dig.xpr', LOG, '200', '150'])
+var w: TWindowHandle
+Check(WaitUntil(lambda(): Bool => FindWindow('Dig', w), 50, 60000), 'the world is there')
+w.Activate()
+Sleep(500)
+var b := w.GetBounds()
+var frame := Int32(Max(0, Int(b.Width) - 640) div 2)
+var corner: TPoint := [b.X1 + frame, b.Y2 - frame - 479]
+
+var desk := new TTarget()
+desk.Options.MouseSpeed := 20
+desk.MouseMove(corner + Point(600, 460))
+var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record', '--game', '--target=' + w.ToStr()])
+var said := ''
+func Started(): Bool
+  ref said
+  said += recorder.ReadString()
+  return said.Contains('flow recording')
+Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
+Sleep(900)
+for(var i := 0; i < 4; i += 1) do
+  // not twice the same pixel
+  desk.MouseMove(corner + PLACES[i] + Point(Int32([-3, 2, 4, 0][i]), Int32([2, -4, 3, -2][i])))
+  Sleep(250)
+  desk.MouseClick()
+  Sleep(300)
+  desk.MouseMove(corner + Point(600, 460))
+  // until it is done, and a moment
+  Sleep(2700 + (i % 3) * 400)
+__Key(119, True)
+Sleep(60)
+__Key(119, False)
+Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 30000), 'the recording ends')
+Check(CountOf('stone') = 4, 'four rounds were done: ' + Told().Join(' | '))
+
+var c := new TFlowChart()
+c.Load(FileRead(CHART))
+var kinds := ''
+var click, busy, times: TFlowStep
+for var s in c.Steps do
+  kinds += s.Kind.Name + ' '
+  switch s.Kind.Name of
+    case 'click': click := s
+    case 'busy': busy := s
+    case 'times': times := s
+Check((click != nil) and (busy != nil) and (times != nil) and (c.Steps.Len() = 4), 'a loop of a click and of waiting until it is done: ' + kinds)
+if (click != nil) and (busy != nil) and (times != nil) then
+  print 'colour', click['look.color'], 'tolerance', click['look.tolerance'], 'spread', click['look.spread'], 'level', busy['level'], 'quiet', busy['quiet'], 'pause', click['pause']
+  Check(FlowNumber(click['look.spread'], 0) >= 2, 'it is known how far from the middle it was clicked')
+  Check(FlowNumber(busy['quiet'], 0) > 0.55, 'a break is not the end: ' + busy['quiet'])
+  // as the editor does it with what was recorded
+  Check((c.CollectObjects() = 1) and (click['look.object'] != ''), 'the stone is an object now')
+  times['count'] := '5'
+  FileWrite(CHART, c.Save())
+  var player := new TRunningProcess(__Arg(0), ['--run', CHART])
+  Check(WaitUntil(lambda(): Bool => not player.IsRunning, 50, 60000), 'it ends')
+  said := player.ReadString()
+  Check(CountOf('stone') = 9, 'five more, each in another light: ' + Told().Join(' | ') + ' ' + said)
+  Check(CountOf('too early') + CountOf('beside it') = 0, 'none too early, and none beside it: ' + Told().Join(' | '))
+game.Terminate()
+FileDelete(LOG)
+FileDelete(CHART)
+Done()

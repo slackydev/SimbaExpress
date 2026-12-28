@@ -1,0 +1,236 @@
+// The chart: its file, its script, and loops found in what was recorded
+import 'check.xpr' as *
+{$hints off}
+import 'simba/flowlogic.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+func Say(c: TFlowChart; kind: String): TFlowStep
+  Result := c.Add(kind, 0, 0)
+  var before: TFlowStep := if(c.Steps.Len() > 1) c.Steps[c.Steps.Len() - 2] else nil
+  if before != nil then before.Yes := Result.Id
+
+const NL := #10 + ''
+
+var c := new TFlowChart()
+Say(c, 'start')
+var t := Say(c, 'type')
+t['text'] := "it's" + NL + 'a \ and %item% = 5'
+t['title'] := 'A title'
+var click := Say(c, 'click')
+click['look.picture'] := c.AddPicture('save', 'IMG:abc')
+click['expect.kind'] := 'it goes away'
+click.No := t.Id
+Check(c.AddPicture('other', 'IMG:abc') = 'save', 'a picture is there once')
+Check(c.AddPicture('save', 'IMG:abd') = 'save2', 'another one has another name')
+
+var text := c.Save()
+var d := new TFlowChart()
+d.Load(text)
+Check(d.Save() = text, 'the file has all of it')
+Check(d.Steps[1]['text'] = t['text'], 'lines and slashes')
+Check((d.Steps[2].No = 2) and (d.Steps[2]['look.picture'] = 'save'), 'wires and pictures')
+Check(d.Pictures.Len() = 1, 'without the picture that nobody uses')
+Check(d.Steps[2]['tries'] = '3', 'what was not filled in')
+d.Remove(d.Steps[1])
+Check((d.Steps[0].Yes = 0) and (d.Steps[1].No = 0), 'its wires go with a step')
+var refused := False
+try
+  d.Load('hello')
+except
+  refused := True
+Check(refused, 'another file is no chart')
+var spots: array of Int
+Check(c.Problems(spots).Len() = 0, 'nothing is missing')
+click['look.picture'] := ''
+Check((c.Problems(spots).Len() = 1) and (spots[0] = 3), 'a picture is missing')
+
+// a form that was filled in three times
+var r := new TFlowChart()
+Say(r, 'start')
+Say(r, 'open')['what'] := 'form'
+for var name in ['ann', 'bob', 'eve'] do
+  Say(r, 'click')['look.picture'] := 'field'
+  Say(r, 'type')['text'] := name
+  Say(r, 'press')['keys'] := 'Tab'
+  Say(r, 'type')['text'] := 'x'
+  Say(r, 'click')['look.picture'] := 'ok'
+Say(r, 'press')['keys'] := 'Ctrl+S'
+func Same(a, b: TFlowStep): Bool => a['look.picture'] = b['look.picture']
+Check(FoldLoops(r, Same), 'a loop is found')
+Check(r.Steps.Len() = 9, 'its steps are there once')
+var each := r.Step(r.Step(2).Yes)
+Check((each.Kind.Name = 'each') and (each['list'] = 'ann' + NL + 'bob' + NL + 'eve'), 'with the names in a list')
+Check(r.Step(each.No)['keys'] = 'Ctrl+S', 'and goes on after it')
+Check(r.Step(r.Step(each.Yes).Yes)['text'] = '%item%', 'the text is the item')
+var s := each
+for(var i := 0; i < 6; i += 1) do s := r.Step(s.Yes)
+Check(s.Id = each.Id, 'the last step goes back')
+Check(not FoldLoops(r, Same), 'and only once')
+Arrange(r)
+Check(r.Step(1).X < r.Step(2).X, 'beside each other')
+
+// rounds that differ: a message in one of them, two or three clicks on the same thing, and
+// something that was done once. A round is written as its clicks
+func Rounds(all: array of String): TFlowChart
+  Result := new TFlowChart()
+  Say(Result, 'start')
+  for var name in all do
+    if (name.Len() > 1) and name.StartsWith('=') then Say(Result, 'type')['text'] := name[1..name.Len()]
+    else Say(Result, 'click')['look.picture'] := name
+// the steps along the green wires, and what the red ones go to
+func Way(c: TFlowChart): String
+  var done: array of Int
+  var s := c.Step(c.Start().Yes)
+  Result := ''
+  while (s != nil) and not (s.Id in done) do
+    done.Append(s.Id)
+    Result += s.Kind.Name + ':' + s['look.picture'] + s['count'] + (if(s.No = 0) '' else '(' + c.Step(s.No).Kind.Name + ')') + ' '
+    s := c.Step(s.Yes)
+var q := Rounds(['a', 'b', 'c', 'a', 'b', 'c', 'x', 'a', 'b', 'c', 'a', 'b', 'c', 'z'])
+Check(FoldLoops(q, Same), 'a message in one round')
+Check(q.LeftOut = 1, 'is no part of the loop')
+Check(Way(q) = 'times:4(click) click:a click:b click:c ', 'the others are: ' + Way(q))
+Check(q.Step(q.Step(q.Start().Yes).No)['look.picture'] = 'z', 'and it goes on after them')
+Check(q.Step(q.Step(q.Start().Yes).Yes).Also.Len() = 3, 'each step knows its rounds')
+q := Rounds(['a', 'b', 'c', 'a', 'c', 'a', 'b', 'c', 'a', 'b', 'c'])
+Check(FoldLoops(q, Same), 'a step that was not always needed')
+Check(Way(q) = 'times:4 click:a there:b(click) click:b click:c ', 'is asked for: ' + Way(q))
+q := Rounds(['a', 'b', 'b', 'c', 'a', 'b', 'c', 'a', 'b', 'b', 'b', 'c'])
+Check(FoldLoops(q, Same), 'another number of clicks each time')
+Check(Way(q) = 'times:3 click:a there:b(click) click:b ', 'as long as it is there: ' + Way(q))
+q := Rounds(['a', '=ann', 'b', '=1', 'c', 'a', '=bob', 'b', '=2', 'c', 'x', 'a', '=eve', 'b', '=3', 'c', 'a', '=joe', 'b', '=4'])
+Check(FoldLoops(q, Same), 'a form, and the last round was not finished')
+Check(Way(q) = 'each: each: click:a type: click:b type: click:c ', 'has two lists: ' + Way(q))
+q := Rounds(['a', 'b', 'c', 'd', 'b', 'a', 'e', 'c'])
+Check(not FoldLoops(q, Same), 'what is no loop is none: ' + Way(q))
+
+// a snippet goes into another chart, with its wires and pictures
+var part := r.Part([3, 4])
+var n := new TFlowChart()
+Say(n, 'start')
+r.AddPicture('field', 'IMG:x')
+part := r.Part([3, 4])
+n.AddPicture('field', 'IMG:y')
+var ids := n.Insert(part, 500, 300)
+Check((ids.Len() = 2) and (n.Steps.Len() = 3), 'its steps are in')
+Check(n.Step(ids[0]).Yes = ids[1], 'and wired as they were')
+Check(n.Picture(n.Step(ids[0])['look.picture']) = 'IMG:x', 'the picture is its own')
+Check(Min(n.Step(ids[0]).X, n.Step(ids[1]).X) = 500, 'where it was put')
+
+// -- objects ------------------------------------------------------------------------------
+
+var world := new TFlowChart()
+var go := Say(world, 'start')
+var rock := Say(world, 'click')
+go.Yes := rock.Id
+rock['look.kind'] := 'colour'
+rock['look.color'] := '1234'
+rock['look.says'] := 'Mine Rocks'
+rock['look.pick'] := 'any of them'
+rock['look.area'] := '1,2,3,4'
+var other := Say(world, 'there')
+rock.Yes := other.Id
+other['look.kind'] := 'colour'
+other['look.color'] := '1234'
+other['look.says'] := 'Mine Rocks'
+var bag := Say(world, 'click')
+bag['look.kind'] := 'colour'
+bag['look.color'] := '99'
+Check(world.CollectObjects() = 2, 'two things were recorded by their colour')
+Check((rock['look.object'] = 'Mine Rocks') and (other['look.object'] = 'Mine Rocks') and (bag['look.object'] = 'Object 2'), 'and have names: ' + bag['look.object'])
+Check((rock['look.color'] = '') and (world.Seen(rock)['look.color'] = '1234'), 'the object knows the colour')
+Check((world.Seen(rock)['look.pick'] = 'any of them') and (world.Seen(other)['look.pick'] = 'the best one'), 'and the step which of them')
+Check(rock.Caption() = 'Click "Mine Rocks"', 'the step has its name: ' + rock.Caption())
+other['look.pick'] := 'the best one'
+world.Object_('Mine Rocks')['look.pick'] := 'the largest'
+var reread := new TFlowChart()
+reread.Load(world.Save())
+Check(reread.Save() = world.Save(), 'it is the same when it is read again')
+Check((reread.Objects.Len() = 2) and (reread.Seen(reread.Step(other.Id))['look.pick'] = 'the best one'), 'what the step says counts')
+Check(reread.Seen(reread.Step(rock.Id))['look.area'] = '1,2,3,4', 'in that part of the screen')
+Check(world.RenameObject(world.Object_('Mine Rocks'), 'Rock') and (rock['look.object'] = 'Rock'), 'another name')
+Check(not world.RenameObject(world.Object_('Rock'), 'Object 2'), 'that is taken')
+
+var at_: array of Int
+Say(world, 'busy')['where'] := 'at an object'
+Check(world.Problems(at_).Len() = 1, 'nobody has shown it Myself')
+world.AddObject(MYSELF)
+Check(world.Problems(at_).Len() = 1, 'nor how it looks')
+world.Object_(MYSELF)['look.picture'] := world.AddPicture('me', 'IMG:me')
+Check(world.Problems(at_).Len() = 0, 'now it can be run')
+
+// a part of it takes its objects along
+var piece := world.Part([rock.Id, world.Steps[4].Id])
+var home := new TFlowChart()
+Say(home, 'start')
+home.AddPicture('me', 'IMG:another')
+var into := home.Insert(piece, 0, 0)
+Check((into.Len() = 2) and (home.Objects.Len() = 2), 'the objects came along')
+Check(home.Picture(home.Object_(MYSELF)['look.picture']) = 'IMG:me', 'with their pictures')
+home.Insert(piece, 0, 0)
+Check(home.Objects.Len() = 2, 'and are there once')
+home.Object_('Rock')['look.color'] := '77'
+into := home.Insert(piece, 0, 0)
+Check((home.Objects.Len() = 3) and (home.Step(into[0])['look.object'] = 'Rock 2'), 'another thing with the same name gets another one')
+home.Object_('Rock')['from'] := 'myGame'
+world.Object_('Rock')['from'] := 'myGame'
+into := home.Insert(world.Part([rock.Id]), 0, 0)
+Check((home.Objects.Len() = 3) and (home.Step(into[0])['look.object'] = 'Rock'), 'but one of the same library is the same thing')
+world.RemoveObject('Rock')
+Check((rock['look.object'] = '') and (rock['look.color'] = '1234') and (rock['look.pick'] = 'any of them'), 'without the object the step knows it by itself')
+
+// all of a chart goes into another one: the steps begin with the one after its start
+var whole := new TFlowChart()
+var late := Say(whole, 'say')
+var begins := Say(whole, 'start')
+var early := Say(whole, 'wait')
+begins.Yes := early.Id
+early.Yes := late.Id
+into := home.Insert(whole.Save(), 0, 0)
+Check((into.Len() = 2) and (home.Step(into[0]).Kind.Name = 'wait'), 'it goes on with its first step')
+
+// the little language
+type TLog = class(TLogicHost)
+  var Names, Values: array of String
+  var Did: String
+  @override
+  func Get(name: String): String
+    for(var i := self.Names.Len() - 1; i >= 0; i -= 1) do
+      if self.Names[i] = name then return self.Values[i]
+    return ''
+  @override
+  func Put(name, value: String)
+    self.Names.Append(name)
+    self.Values.Append(value)
+  @override
+  func Act(what, value: String)
+    self.Did += what + ' ' + value + ';'
+  @override
+  func Sees(text: String): Bool
+    return text = 'here'
+
+func Runs(code: String; ref did: String): Bool
+  var log := new TLog()
+  Result := new TLogic(code).Run(log)
+  did := log.Did
+func Complains(code: String; row: Int): Bool
+  var l := new TLogic(code)
+  return (l.Error != '') and (l.ErrorRow = row)
+
+var did: String
+Check(Runs('set count to 0' + NL + 'repeat 3 times' + NL + '  add 1 to count' + NL + '  if count is more than 2' + NL + '    say "the " + count' + NL + '  otherwise' + NL + '    type count * 10', did), 'yes without an answer')
+Check(did = 'type 10;type 20;say the 3;', 'loops and conditions: ' + did)
+Check(not Runs('if "here" is on the screen and not 3 is 4' + NL + '  answer no' + NL + 'say "after"', did) and (did = ''), 'an answer ends it')
+did := ''
+try
+  Runs('for each x in "a b"' + NL + '  say word 2 of x' + NL + 'press Ctrl+S' + NL + 'repeat until n is 2' + NL + '  add 1 to n' + NL + 'say (n + 1) * 2 - 1' , did)
+except on E: Exception do
+  Check(False, E.Message)
+Check(did = 'say b;press ctrl+s;say 5;', 'words, keys and numbers: ' + did)
+Check(Runs('if 1 is 2' + NL + '  say "a"' + NL + 'otherwise if 2 is 2' + NL + '  say "b"' + NL + 'otherwise' + NL + '  say "c"', did) and (did = 'say b;'), 'one of three: ' + did)
+Check(Complains('say 1' + NL + 'jump high', 1), 'a word it does not know')
+Check(Complains('repeat 3 times' + NL + 'say 1', 0), 'nothing to repeat')
+Check(Complains('if x', 0) and Complains('say "x', 0) and Complains('set x 5', 0), 'half a line')
+Check(Complains('say 1' + NL + '  say 2', 1), 'moved in for nothing')
+Done()
+

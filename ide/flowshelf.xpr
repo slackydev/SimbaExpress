@@ -1,0 +1,96 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Libraries of flowcharts, such as "myGame": folders with steps, whole charts and objects
+  that other charts are made of. A library can be copied to another computer as it is.
+
+    myGame/Open the bag.flow      steps, or a whole chart if it has a Start
+    myGame/objects.flow           a chart without steps: only the objects
+
+  Steps are copied into a chart. An object stays the same thing in all charts that use it:
+  they have a copy, so that they can be run anywhere, and the editor keeps that up to date.
+*)
+unit IDEFlowShelf
+
+interface
+{$hints off}
+import 'ide/host.xpr' as *
+import 'ide/settings.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+const OBJECTS := 'objects.flow'
+
+type
+  TShelf = class
+    var Name, Folder: String
+
+    // The names of the charts in it
+    func Charts(): array of String
+      if not FolderExists(self.Folder) then return Result
+      for var f in ListFolder(self.Folder) do
+        if f.IsFolder or (ExtensionOf(f.Name) != '.flow') or (f.Name = OBJECTS) then continue
+        Result.Append(f.Name[0..f.Name.Len() - 5])
+
+    func PathOf(name: String): String
+      var fine := FileNameFrom(name) + '.flow'
+      return JoinPath(self.Folder, if(fine = OBJECTS) 'objects_.flow' else fine)
+
+    func Chart(name: String): TFlowChart
+      Result := new TFlowChart()
+      Result.Load(ReadFile(self.PathOf(name)))
+
+    func PutChart(name, text: String)
+      self.Make()
+      WriteFile(self.PathOf(name), text)
+
+    func Objects(): TFlowChart
+      Result := new TFlowChart()
+      var path := JoinPath(self.Folder, OBJECTS)
+      if FileExists(path) then Result.Load(ReadFile(path))
+
+    // As it is in that chart now
+    func PutObject(chart: TFlowChart; o: TFlowStep)
+      self.Make()
+      var all := self.Objects()
+      all.PutObject(chart, o)
+      WriteFile(JoinPath(self.Folder, OBJECTS), all.Save())
+
+    func RemoveObject(name: String)
+      var all := self.Objects()
+      all.RemoveObject(name)
+      WriteFile(JoinPath(self.Folder, OBJECTS), all.Save())
+
+    func Make()
+      if not FolderExists(FolderOf(self.Folder)) then MakeFolder(FolderOf(self.Folder))
+      if not FolderExists(self.Folder) then MakeFolder(self.Folder)
+
+// What can be the name of a file: the rest is left out
+func FileNameFrom(name: String): String
+func ShelfOf(settings: TSettings; name: String): TShelf
+// Those there are. The first is that of the snippets, also if nothing is in it
+func Shelves(settings: TSettings): array of TShelf
+
+const SNIPPETS := 'My snippets'
+
+implementation
+{$hints off}
+
+func FileNameFrom(name: String): String
+  Result := ''
+  for var c in name do
+    if (Ord(c) >= 32) and not (c in ['/', '\', ':', '*', '?', '"', '<', '>', '|']) then Result += c
+  // neither a hidden file nor the folder above
+  while (Result.Len() > 0) and (Ord(Result[0]) in [32, 46]) do Result := Result[1..Result.Len()]
+  while (Result.Len() > 0) and (Ord(Result[Result.Len() - 1]) in [32, 46]) do Result := Result[0..Result.Len() - 1]
+
+func ShelfOf(settings: TSettings; name: String): TShelf
+  Result := new TShelf()
+  Result.Name := name
+  Result.Folder := if(name = SNIPPETS) JoinPath(settings.Folder, 'snippets') else JoinPath(JoinPath(settings.Folder, 'libraries'), FileNameFrom(name))
+
+func Shelves(settings: TSettings): array of TShelf
+  Result.Append(ShelfOf(settings, SNIPPETS))
+  var folder := JoinPath(settings.Folder, 'libraries')
+  if not FolderExists(folder) then return Result
+  for var f in ListFolder(folder) do
+    if f.IsFolder then Result.Append(ShelfOf(settings, f.Name))

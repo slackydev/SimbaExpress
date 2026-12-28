@@ -1,0 +1,43 @@
+// A program for test_flowwait.xpr to use: a menu that comes late and slides in, with the
+// button on it moving all the way, and a field that is there only when it stands still. It
+// writes what was done to a file. Its arguments: the file, and how late, in milliseconds
+{$hints off}
+import 'system/ui.xpr' as *
+
+AddTheme('slow', 'window { font: DejaVu Sans 13; }')
+var path := __Arg(__ArgCount() - 1)
+var late := StrToInt(__Arg(__ArgCount()), 0)
+var log := ''
+func Note(s: String)
+  ref log
+  log += s + Chr(10)
+  WriteFile(path, log)
+
+var win := Window('Slow menu', 420, 420)
+win.PlaceAt(80, 60)
+var gap := Text('')
+var field := Input()
+var menu := Column([gap, Text('What are you looking for?').Style('title'), field,
+  Button('Find it').OnClick(lambda()
+    Note('found ' + field.Text)
+    win.Close())])
+var body := Column([])
+var space := 240
+var sliding: TTimer
+func Open_()
+  ref space, sliding
+  body.Add(menu)
+  gap.SetCss('height: ' + space.ToStr())
+  sliding := win.Every(25, lambda()
+    space := Max(0, space - 12)
+    gap.SetCss('height: ' + space.ToStr())
+    if space > 0 then return
+    sliding.Stop()
+    field.Focus())
+win.Content(Column([
+  Button('Start').OnClick(lambda()
+    Note('start')
+    win.After(late, lambda()
+      Open_())),
+  body.Grow()]))
+win.Run()

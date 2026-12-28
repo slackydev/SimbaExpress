@@ -1,0 +1,387 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  A little language for a step of a flowchart, for who has never programmed. A line
+  says one thing, in words, and what belongs to a line is moved in below it:
+
+    set count to 0
+    repeat 3 times
+      add 1 to count
+      if count is more than 2
+        say "that was the " + count + "rd"
+      otherwise
+        type name
+    answer yes
+
+  It is read into a tree, and TLogic.Run walks it. What touches the screen is done by
+  the host it was given.
+*)
+unit FlowLogic
+
+interface
+{$hints off}
+import 'simba/flowchart.xpr' as *
+
+type
+  // What the lines need from outside
+  TLogicHost = class
+    @virtual
+    func Get(name: String): String
+      return ''
+    @virtual
+    func Put(name, value: String)
+      pass
+    // say, type, press, wait, click, stop
+    @virtual
+    func Act(what, value: String)
+      pass
+    // is that text on the screen?
+    @virtual
+    func Sees(text: String): Bool
+      return False
+
+  TLogicLine = class
+    var Row: Int                       // from 0
+    var Deep: Int
+    var Words: array of String         // the first letter of a text is a "
+    var Kids: array of TLogicLine
+
+  ELogicEnd = enum(Goes, Yes, No, Leave)
+
+  TLogic = class
+    var Lines: array of TLogicLine
+    var Error: String                  // '' if it can be run
+    var ErrorRow: Int
+    private var FHost: TLogicHost
+    private var FNow: TLogicLine
+    private var FAt: Int               // the word that is read
+    private var FDry: Bool             // only to see if it can be read
+
+    constructor Create(code: String)
+      self.ErrorRow := -1
+      try
+        self.Read_(code)
+        self.FDry := True
+        self.FHost := new TLogicHost()
+        self.Walk(self.Lines)
+        self.FDry := False
+      except on E: Exception do
+        self.Error := E.Message
+        if (self.ErrorRow < 0) and (self.FNow != nil) then self.ErrorRow := self.FNow.Row
+
+    // True for yes, which it is as well when no line gives an answer
+    func Run(host: TLogicHost): Bool
+      if self.Error != '' then raise new Exception('Line ' + (self.ErrorRow + 1).ToStr() + ': ' + self.Error)
+      self.FHost := host
+      return self.Walk(self.Lines) != ELogicEnd.No
+
+    // -- reading ----------------------------------------------------------------------
+
+    func Read_(code: String)
+      var open: array of TLogicLine
+      var row := 0
+      for var text in Lines(code) do
+        var l := new TLogicLine()
+        l.Row := row
+        row += 1
+        self.ErrorRow := l.Row
+        var i := 0
+        while (i < text.Len()) and (Ord(text[i]) <= 32) do
+          l.Deep += if(Ord(text[i]) = 9) 2 else 1
+          i += 1
+        l.Words := LogicWords(text)
+        if l.Words.Len() = 0 then continue
+        while (open.Len() > 0) and (open[open.Len() - 1].Deep >= l.Deep) do open.Delete(open.Len() - 1)
+        if open.Len() = 0 then
+          self.Lines.Append(l)
+        else
+          var up := open[open.Len() - 1]
+          if not (up.Words[0] in ['if', 'otherwise', 'else', 'repeat', 'for']) then raise new Exception('This line is moved in, but the one above it does not need that')
+          up.Kids.Append(l)
+        open.Append(l)
+      self.ErrorRow := -1
+
+    // -- walking ------------------------------------------------------------------------
+
+    property Word(): String
+      return if(self.FAt < self.FNow.Words.Len()) self.FNow.Words[self.FAt] else ''
+
+    func Is_(what: String): Bool
+      var parts := FlowParts(what, ' ')
+      for(var i := 0; i < parts.Len(); i += 1) do
+        if self.FAt + i >= self.FNow.Words.Len() then return False
+        if self.FNow.Words[self.FAt + i] != parts[i] then return False
+      self.FAt += parts.Len()
+      return True
+
+    func Want(what: String)
+      if not self.Is_(what) then
+        raise new Exception('"' + what + '" is missing' + (if(self.Word = '') '' else ' before ' + Shown(self.Word)))
+
+    func NameHere(): String
+      if (self.Word = '') or (Ord(self.Word[0]) = 34) then raise new Exception('A name is missing')
+      Result := self.Word
+      self.FAt += 1
+
+    func Begin_(l: TLogicLine)
+      self.FNow := l
+      self.FAt := 0
+
+    func Done_()
+      if self.Word != '' then raise new Exception('I do not understand ' + Shown(self.Word) + ' here')
+
+    func NeedKids(l: TLogicLine)
+      if l.Kids.Len() = 0 then raise new Exception('Move the lines in that belong to it, with two spaces')
+
+    func Walk(lines: array of TLogicLine): ELogicEnd
+      var taken := True                // the if above has been done
+      var afterIf := False
+      for var l in lines do
+        self.Begin_(l)
+        var first := self.NameHere()
+        var isElse := (first = 'otherwise') or (first = 'else')
+        if isElse and not afterIf then raise new Exception('There is no "if" above this')
+        afterIf := (first = 'if') or (isElse and (self.Word = 'if'))
+        var how := ELogicEnd.Goes
+        switch first of
+          case 'if', 'otherwise', 'else':
+            if isElse and self.Is_('if') then first := 'if'
+            var yes := True
+            if first = 'if' then yes := self.Condition()
+            self.Done_()
+            self.NeedKids(l)
+            if not isElse then taken := False
+            if self.FDry or (yes and not taken) then
+              taken := True
+              how := self.Walk(l.Kids)
+          case 'repeat': how := self.Repeat_(l)
+          case 'for':
+            self.Want('each')
+            var name := self.NameHere()
+            self.Want('in')
+            var all := self.Value()
+            self.Done_()
+            self.NeedKids(l)
+            for var item in FlowParts(all, NL) do
+              if not self.FDry then self.FHost.Put(name, item)
+              how := self.Walk(l.Kids)
+              if how != ELogicEnd.Goes then break
+          case 'set':
+            var name := self.NameHere()
+            self.Want('to')
+            var v := self.Value()
+            self.Done_()
+            if not self.FDry then self.FHost.Put(name, v)
+          case 'add':
+            var v := self.Value()
+            self.Want('to')
+            var name := self.NameHere()
+            self.Done_()
+            if not self.FDry then self.FHost.Put(name, Plus(self.FHost.Get(name), v))
+          case 'say', 'type', 'click', 'wait':
+            var v := self.Value()
+            if first = 'wait' then
+              if not self.Is_('seconds') then self.Is_('second')
+            self.Done_()
+            if not self.FDry then self.FHost.Act(first, v)
+          case 'press':
+            var keys := ''
+            while self.Word != '' do
+              keys += Bare(self.Word)
+              self.FAt += 1
+            if keys = '' then raise new Exception('Which key?')
+            if not self.FDry then self.FHost.Act('press', keys)
+          case 'answer':
+            if self.Is_('yes') then how := ELogicEnd.Yes
+            elif self.Is_('no') then how := ELogicEnd.No
+            else raise new Exception('It is "answer yes" or "answer no"')
+            self.Done_()
+          case 'stop':
+            var v := if(self.Word = '') '' else self.Value()
+            self.Done_()
+            if not self.FDry then self.FHost.Act('stop', v)
+          case 'leave':
+            self.Want('the loop')
+            self.Done_()
+            how := ELogicEnd.Leave
+          else raise new Exception('I do not know ' + Shown(first))
+        if (how != ELogicEnd.Goes) and not self.FDry then return how
+      return ELogicEnd.Goes
+
+    func Repeat_(l: TLogicLine): ELogicEnd
+      var kind := 'times'
+      var often := 1.0
+      var start := self.FAt
+      if self.Is_('until') then kind := 'until'
+      elif self.Is_('while') then kind := 'while'
+      elif self.Is_('forever') then kind := 'forever'
+      var goes := True
+      start := self.FAt
+      if kind = 'times' then
+        often := FlowNumber(self.Value(), 0)
+        self.Want('times')
+      elif kind != 'forever' then
+        goes := self.Condition() = (kind = 'while')
+      self.Done_()
+      self.NeedKids(l)
+      if self.FDry then return self.Walk(l.Kids)
+      while goes and (often > 0) do
+        var how := self.Walk(l.Kids)
+        if how = ELogicEnd.Leave then break
+        if how != ELogicEnd.Goes then return how
+        if kind = 'times' then
+          often -= 1
+        elif kind != 'forever' then
+          self.FNow := l
+          self.FAt := start
+          goes := self.Condition() = (kind = 'while')
+      return ELogicEnd.Goes
+
+    // -- conditions and values -----------------------------------------------------------
+
+    func Condition(): Bool
+      Result := self.AndPart()
+      while self.Is_('or') do
+        var other := self.AndPart()
+        Result := Result or other
+
+    func AndPart(): Bool
+      Result := self.Test()
+      while self.Is_('and') do
+        var other := self.Test()
+        Result := Result and other
+
+    func Test(): Bool
+      if self.Is_('not') then return not self.Test()
+      var a := self.Value()
+      if self.Is_('is on the screen') then return (not self.FDry) and self.FHost.Sees(a)
+      if self.Is_('is not on the screen') then return self.FDry or not self.FHost.Sees(a)
+      var how := ''
+      for var w in ['is not', 'is more than', 'is less than', 'is', 'contains', '=', '<>', '>', '<'] do
+        if (how = '') and self.Is_(w) then how := w
+      // 'is' comes before 'more than' in the text too
+      if how = 'is not' then
+        if self.Is_('more than') then return not Compared(a, 'more than', self.Value())
+        if self.Is_('less than') then return not Compared(a, 'less than', self.Value())
+      if how = '' then raise new Exception('Compare it with something: is, is not, is more than, is less than, contains, or is on the screen')
+      return Compared(a, how, self.Value())
+
+    func Value(): String
+      Result := self.Product()
+      while True do
+        if self.Is_('+') then Result := Plus(Result, self.Product())
+        elif self.Is_('-') then Result := FlowText(FlowNumber(Result, 0) - FlowNumber(self.Product(), 0))
+        else return Result
+
+    func Product(): String
+      Result := self.Part()
+      while True do
+        if self.Is_('*') then Result := FlowText(FlowNumber(Result, 0) * FlowNumber(self.Part(), 0))
+        elif self.Is_('/') then
+          var by := FlowNumber(self.Part(), 0)
+          if (by = 0) and not self.FDry then raise new Exception('Nothing can be divided by 0')
+          Result := FlowText(FlowNumber(Result, 0) / (if(by = 0) 1.0 else by))
+        else return Result
+
+    func Part(): String
+      var w := self.Word
+      if w = '' then raise new Exception('Something is missing at the end')
+      self.FAt += 1
+      if Ord(w[0]) = 34 then return w[1..w.Len()]
+      switch w of
+        case '(':
+          var v := self.Value()
+          self.Want(')')
+          return v
+        case '-': return FlowText(-FlowNumber(self.Part(), 0))
+        case 'length':
+          if self.Is_('of') then return self.Part().Len().ToStr()
+        case 'random':
+          var a := Int(Round(FlowNumber(self.Part(), 0)))
+          self.Want('to')
+          var b := Int(Round(FlowNumber(self.Part(), 0)))
+          return if(self.FDry) '1' else (Min(a, b) + Trunc(Random() * (Abs(b - a) + 1))).ToStr()
+        case 'word', 'line':
+          var n := Int(Round(FlowNumber(self.Part(), 0)))
+          self.Want('of')
+          var all: array of String
+          for var p in FlowParts(self.Part(), if(w = 'word') ' ' else NL) do
+            if (p != '') or (w = 'line') then all.Append(p)
+          return if((n >= 1) and (n <= all.Len())) all[n - 1] else ''
+      if FlowNumber(w, -1) = FlowNumber(w, -2) then return w
+      if not IsName(w) then raise new Exception('I do not understand ' + Shown(w) + ' here')
+      return if(self.FDry) '1' else self.FHost.Get(w)
+
+// (inside)
+func LogicWords(line: String): array of String
+func Compared(a, how, b: String): Bool
+func Plus(a, b: String): String
+func Shown(word: String): String
+func Bare(word: String): String
+func IsName(w: String): Bool
+
+implementation
+{$hints off}
+
+func IsName(w: String): Bool
+  for var c in w do
+    if not ((c in ['a'..'z', 'A'..'Z', '0'..'9', '_']) or (Ord(c) > 127)) then return False
+  return not (w in ['is', 'to', 'of', 'in', 'and', 'or', 'not', 'times', 'than', 'contains'])
+
+func Small(s: String): String
+  Result := ''
+  for var c in s do Result += if(c in ['A'..'Z']) Chr(Ord(c) + 32) else c
+
+// Words, numbers, signs, and texts between "" or ''. What is behind # is not read
+func LogicWords(line: String): array of String
+  var i := 0
+  while i < line.Len() do
+    var c := line[i]
+    if Ord(c) <= 32 then
+      i += 1
+    elif Ord(c) = 35 then
+      break
+    elif (Ord(c) = 34) or (Ord(c) = 39) then
+      var stop := i + 1
+      while (stop < line.Len()) and (line[stop] != c) do stop += 1
+      if stop >= line.Len() then raise new Exception('The text that starts at ' + line[i..line.Len()] + ' has no end')
+      Result.Append('"' + line[i + 1..stop])
+      i := stop + 1
+    elif (c in ['a'..'z', 'A'..'Z', '0'..'9', '_', '.']) or (Ord(c) > 127) then
+      var stop := i
+      while (stop < line.Len()) and ((line[stop] in ['a'..'z', 'A'..'Z', '0'..'9', '_', '.']) or (Ord(line[stop]) > 127)) do stop += 1
+      Result.Append(Small(line[i..stop]))
+      i := stop
+    elif line[i..Min(i + 2, line.Len())] = '<>' then
+      Result.Append('<>')
+      i += 2
+    else
+      if Ord(c) != 58 then Result.Append('' + c)     // a : at the end is a habit from elsewhere
+      i += 1
+
+func Shown(word: String): String
+  if Ord(word[0]) = 34 then return word + '"'
+  return '"' + word + '"'
+
+func Bare(word: String): String
+  return if(Ord(word[0]) = 34) word[1..word.Len()] else word
+
+func IsNumber(s: String): Bool
+  return FlowNumber(s, -1) = FlowNumber(s, -2)
+
+func Plus(a, b: String): String
+  if a = '' then return b
+  if IsNumber(a) and IsNumber(b) then return FlowText(FlowNumber(a, 0) + FlowNumber(b, 0))
+  return a + b
+
+func Compared(a, how, b: String): Bool
+  var numbers := IsNumber(a) and IsNumber(b)
+  var x := FlowNumber(a, 0)
+  var y := FlowNumber(b, 0)
+  switch how of
+    case 'is', '=', 'the same as': return if(numbers) x = y else Small(a) = Small(b)
+    case 'is not', '<>', 'not the same as': return if(numbers) x != y else Small(a) != Small(b)
+    case 'is more than', '>', 'more than': return numbers and (x > y)
+    case 'is less than', '<', 'less than': return numbers and (x < y)
+    case 'contains': return Find_(Small(a), Small(b), 0) >= 0
+  return False

@@ -1,0 +1,73 @@
+// A little world for test_flowrounds.xpr: a figure in the middle, and a stone somewhere that
+// has another light each time. A click on the stone has the figure dig for a while, with
+// breaks, and then there is another stone. It writes what was done to a file, and also if
+// it was clicked while the figure was busy.
+//   dig.xpr <log> <x> <y>
+{$hints off}
+import 'system/ui.xpr' as *
+{$jit max}
+
+var path := __Arg(__ArgCount() - 2)
+var win := Window('Dig', 640, 480)
+win.PlaceAt(StrToInt(__Arg(__ArgCount() - 1), 0), StrToInt(__Arg(__ArgCount()), 0))
+var ground := new TImage(640, 480)
+for(var y := 0; y < 480; y += 1) do
+  for(var x := 0; x < 640; x += 1) do
+    var n := Random(0, 14)
+    ground.Pixels[x, y] := ((40 + n) shl 16) or ((70 + n) shl 8) or (30 + n)
+
+var log := ''
+func Note(s: String)
+  ref log
+  log += s + Chr(10)
+  WriteFile(path, log)
+
+const PLACES: array of TPoint := [[120, 100], [520, 120], [140, 380], [500, 370], [320, 70]]
+const LIGHT: array of Double := [1.0, 0.9, 0.8, 0.7, 0.62]
+var round_ := 0
+var busyFrom := 0.0
+var busyTill := 0.0
+
+func Shade(color: Int; light: Double): Int
+  return (Int(Round(((color shr 16) and 255) * light)) shl 16) or (Int(Round(((color shr 8) and 255) * light)) shl 8) or Int(Round((color and 255) * light))
+
+type
+  TWorld = class(TWidget)
+    @override
+    func Paint(c: TCanvas)
+      ref ground, round_, busyFrom, busyTill
+      var now := MarkTime()
+      c.Draw(ground, 0, 0, 640, 480)
+      var at_ := PLACES[round_ % 5]
+      var light := LIGHT[round_ * 2 % 5]
+      if busyTill = 0 then
+        c.Circle(at_.x, at_.y, 17, Shade($C86428, light))
+        c.Circle(at_.x - 4, at_.y - 5, 8, Shade($E07030, light))
+      // the figure: it strikes, and takes a break of 0.4 seconds each second
+      c.Circle(320, 230, 14, $4060C0)
+      c.Rect(308, 244, 24, 30, $3050A0)
+      var turn := 0.0
+      if (busyTill > now) and (Round(now - busyFrom) % 1000 < 600) then turn := now / 60
+      for(var i := 0; i < 5; i += 1) do
+        c.Circle(320 + Cos(turn + i * 0.2) * 34, 245 + Sin(turn + i * 0.2) * 34, 7, $D0D0D0)
+      if (busyTill > 0) and (now > busyTill) then
+        busyTill := 0
+        round_ += 1
+    @override
+    func Input(e: TInputEvent)
+      ref round_, busyFrom, busyTill
+      if e.Kind != EEvent.MouseDown then return
+      if busyTill > 0 then
+        Note('too early')
+        return
+      var at_ := PLACES[round_ % 5]
+      if Hypot(e.Pos.x - at_.x, e.Pos.y - at_.y) > 18 then
+        Note('beside it')
+        return
+      Note('stone')
+      busyFrom := MarkTime()
+      busyTill := busyFrom + 2200 + (round_ % 3) * 400
+var world := new TWorld()
+win.Content(world.Css('width: 640; height: 480').Style('full'))
+win.Every(30, addr(world.Repaint))
+win.Run()

@@ -1,0 +1,295 @@
+// The editor for flowcharts, without a screen to look at: the mouse and the keys are
+// made up, and the window is painted into an image
+{$hints off}
+import 'system/ui.xpr' as *
+import 'ide/settings.xpr' as *
+import 'ide/flowedit.xpr' as *
+import 'ide/flowpick.xpr' as *
+import 'ide/flowshelf.xpr' as *
+import 'ide/host.xpr' as *
+import 'simba/flowchart.xpr' as Model
+
+var failed := 0
+func Expect(ok: Bool; what: String)
+  ref failed
+  if ok then return
+  failed += 1
+  print 'FAILED:', what
+
+var folder := 'flowedit-test-' + ProcessId().ToStr()
+MakeFolder(folder)
+var settings := new TSettings()
+settings.Folder := folder
+var ed := new TFlowEditor('', settings, folder)
+ed.win.Render(1)
+
+func ButtonNamed(w: TWidget; caption: String): TButton
+  if (w is TButton) and (TButton(w).Caption = caption) then return TButton(w)
+  for var k in w.Kids do
+    var b := ButtonNamed(k, caption)
+    if b != nil then return b
+  return nil
+func Push(caption: String)
+  var b := ButtonNamed(TStage(ed.win.Inside).Root, caption)
+  if b = nil then raise new Exception('There is no button ' + caption)
+  ed.win.Click(b)
+  ed.win.Advance(20)
+  ed.win.Render(1)
+
+Push('Next from a list')
+Push('Click')
+Push('Type a text')
+Expect(ed.Chart.Steps.Len() = 4, 'three steps and the start')
+var each := ed.Chart.Step(ed.Chart.Start().Yes)
+Expect((each != nil) and (each.Kind.Name = 'each'), 'each step comes after the one before')
+var click := ed.Chart.Step(each.Yes)
+Expect((click.Kind.Name = 'click') and (ed.Chart.Step(click.Yes).Kind.Name = 'type'), 'in the order they were added')
+var before := ed.Chart.Save()
+ed.win.Key('Ctrl+Z')
+Expect(ed.Chart.Steps.Len() = 3, 'undone')
+ed.win.Key('Ctrl+Y')
+Expect(ed.Chart.Save() = before, 'and done again')
+
+// every kind of step has a form that can be painted, in both themes
+for var theme in ['dark', 'light'] do
+  UseTheme(theme)
+  for var k in Model::FlowKinds() do
+    ed.AddNext(k.Name)
+    ed.win.Render(0.5)
+UseTheme('dark')
+Expect(ed.Chart.Steps.Len() > 40, 'one of each')
+
+// a part of it as a snippet
+var many := ed.Chart.Steps.Len()
+ed.CopySteps()
+ed.PasteSteps(Clipboard())
+Expect(ed.Chart.Steps.Len() = many + 1, 'copied and pasted')
+ed.TidyUp()
+ed.Path := folder + '/x.flow'
+Expect(ed.DoSave(), 'saved')
+var again := new TFlowEditor(folder + '/x.flow', settings, folder)
+Expect(again.Chart.Save() = ed.Chart.Save(), 'it is the same when it is opened again')
+
+// pointing at something in a picture of the screen
+var img := new TImage(300, 200)
+img.Canvas.Rect(0, 0, 300, 200, $204060)
+img.Canvas.RoundRect(100, 80, 90, 30, 6, $E0E0E0)
+img.Canvas.Text(120, 86, 'Hello', $202020)
+img.Canvas.Circle(40, 40, 12, $E03030)
+img.Save(folder + '/shot.png')
+var shot := LoadShot(folder + '/shot.png')
+var took: TPicked
+var picker := new TPicker(shot, ['picture', 'colour', 'text', 'place'], 'Point at it', lambda(p: TPicked)
+  ref took
+  took := p)
+picker.win.Render(1)
+func At_(x, y: Int; kind: EPen)
+  ref picker
+  var p := new TPenPoint()
+  p.Kind := kind
+  p.X := x
+  p.Y := y
+  picker.Pen(p)
+At_(125, 95, EPen.Down)
+At_(125, 95, EPen.Up)
+var a := picker.Now.Area
+Expect((a.X1 <= 120) and (a.X1 > 90) and (a.X2 >= 150) and (a.Y1 < 92) and (a.Y2 > 98), 'a click takes the word: ' + a.X1.ToStr() + ',' + a.Y1.ToStr() + ',' + a.X2.ToStr() + ',' + a.Y2.ToStr())
+At_(125, 95, EPen.Down)
+At_(125, 95, EPen.Up)
+a := picker.Now.Area
+Expect((a.X1 <= 100) and (a.X2 >= 188) and (a.Y1 <= 80) and (a.Y2 >= 108), 'and one more the button that it is on')
+picker.Use('colour')
+At_(40, 40, EPen.Down)
+At_(40, 40, EPen.Up)
+Expect((picker.Now.Count > 380) and (picker.Now.Count < 480), 'the colour of the spot, and of nothing else: ' + picker.Now.Count.ToStr())
+picker.win.Render(1)
+picker.Take()
+Expect(took = picker.Now, 'taken')
+
+// another part of a picture that was recorded: more of it to its left, and less at its right
+var all := shot.Part([80, 60, 219, 129])
+var part := shot.Part([100, 80, 189, 109])
+var lit := new TImage(90, 30)
+lit.Canvas.Rect(0, 0, 90, 30, $C01020)
+lit.Save(folder + '/lit.png')
+var over := LoadShot(folder + '/lit.png')
+var s := ed.Chart.Add('click', 0, 0)
+s['look.picture'] := ed.Chart.AddPicture('p', TextOfShot(part)) + '|' + ed.Chart.AddPicture('p', TextOfShot(over))
+s['look.around'] := ed.Chart.AddPicture('around', TextOfShot(all))
+s['look.hole'] := '20,20,109,49'
+s['look.dx'] := '5'
+s['look.text'] := 'Helo'
+Expect(s.Caption() = 'Click "Helo"', 'named after what it says')
+ed.TakeFrame(s, 'look', '', all, [20, 20, 109, 49], [10, 20, 79, 49], True)
+var names := Model::FlowParts(s['look.picture'], '|')
+Expect(names.Len() = 2, 'both looks have the new frame')
+var first := ShotFromText(ed.Chart.Picture(names[0]))
+var second := ShotFromText(ed.Chart.Picture(names[1]))
+Expect((first.Width = 70) and (first.Height = 30), 'as large as the frame')
+Expect((first.Pixel(2, 15) = shot.Pixel(92, 95)) and (first.Pixel(40, 5) = shot.Pixel(130, 85)), 'what was around it is in it now')
+Expect((second.Pixel(2, 15) = shot.Pixel(92, 95)) and (second.Pixel(40, 5) = over.Pixel(30, 5)), 'and in the other one')
+Expect((s['look.dx'] = '25') and (s['look.hole'] = '10,20,79,49'), 'the same place is clicked: ' + s['look.dx'])
+s['look.text'] := 'Hello'
+s['button'] := 'right'
+Expect(s.Caption() = 'Right click "Hello"', 'the name follows what is changed: ' + s.Caption())
+
+// another colour is another thing, with a shape of its own
+s['look.short'] := '10-20'
+s['look.dense'] := '50-100'
+var taken := new TPicked()
+taken.Kind := 'colour'
+taken.Shot := all
+ed.Take_(s, 'look', False, taken)
+Expect((s['look.kind'] = 'colour') and (s['look.short'] = '') and (s['look.dense'] = ''), 'the old shape is gone')
+ed.win.Render(1)
+
+// pulling at a side of the box
+picker := new TPicker(all, ['picture'], 'Reframe it', nil)
+picker.Reframe([20, 20, 109, 49])
+picker.win.Render(1)
+At_(110, 35, EPen.Down)
+At_(90, 35, EPen.Move)
+At_(90, 35, EPen.Up)
+a := picker.Now.Area
+Expect((a.X1 = 20) and (a.X2 = 90) and (a.Y1 = 20) and (a.Y2 = 49), 'only the right side moved')
+
+// -- objects and libraries ----------------------------------------------------------------
+
+func Pushed(ed: TFlowEditor; caption: String)
+  var b := ButtonNamed(TStage(ed.win.Inside).Root, caption)
+  if b = nil then raise new Exception('There is no button ' + caption)
+  ed.win.Click(b)
+  ed.win.Advance(20)
+  ed.win.Render(1)
+
+var one := new TFlowEditor('', settings, folder)
+one.win.Render(1)
+one.NewObject('Tree')
+one.win.Render(1)
+taken := new TPicked()
+taken.Kind := 'colour'
+taken.Shot := all
+var tree := one.Chart.Object_('Tree')
+one.Take_(tree, 'look', False, taken)
+one.win.Render(1)
+Pushed(one, 'Click on it')
+var chop := one.Chart.Step(one.Chart.Start().Yes)
+Expect((chop != nil) and (chop['look.object'] = 'Tree') and (chop.Caption() = 'Click "Tree"'), 'a step that is about the object')
+one.ShowObject('Tree')
+one.win.Render(1)
+Expect(ButtonNamed(TStage(one.win.Inside).Root, 'Is it there?') != nil, 'the object has a form')
+
+// into a library, and from there into another chart
+var shelf := ShelfOf(settings, 'myGame')
+tree['from'] := 'myGame'
+one.Change_(tree, 'look.least', '30')
+Expect(shelf.Objects().Object_('Tree') != nil, 'it is in the library')
+shelf.PutChart('Chop: a tree', one.Chart.Part([chop.Id]))
+shelf.PutChart('objects', one.Chart.Save())
+Expect(shelf.Charts().Len() = 2, 'steps are in it as well, by any name')
+Expect(shelf.Objects().Object_('Tree') != nil, 'and the objects are still there')
+Expect(Shelves(settings).Len() = 2, 'the snippets and the new one')
+
+var two := new TFlowEditor('', settings, folder)
+two.win.Render(1)
+func TabNamed(w: TWidget; title: String): TWidget
+  if (w is TTab) and (TTab(w).Title = title) then return w
+  for var k in w.Kids do
+    var t := TabNamed(k, title)
+    if t != nil then return t
+  return nil
+two.win.Click(TabNamed(TStage(two.win.Inside).Root, 'Library'))
+two.win.Advance(300)
+two.win.Render(1)
+Pushed(two, 'Chop a tree')
+Expect((two.Chart.Steps.Len() = 2) and (two.Chart.Start().Yes != 0), 'its steps are put after the start')
+Expect((two.Chart.Object_('Tree') != nil) and (two.Chart.Object_('Tree')['look.least'] = '30'), 'with the object')
+one.Change_(chop, 'title', 'Chop it')
+one.Change_(tree, 'look.least', '44')
+Expect(two.Chart.Object_('Tree')['look.least'] = '44', 'what is changed in one chart counts in the other')
+two.Change_(two.Chart.Step(two.Chart.Start().Yes), 'title', 'x')
+Expect(one.Chart.Object_('Tree')['look.least'] = '44', 'and stays')
+two.GoBack(-1)
+two.GoBack(-1)
+two.GoBack(1)
+Expect((two.Chart.Object_('Tree')['look.least'] = '44') and (shelf.Objects().Object_('Tree')['look.least'] = '44'), 'also when something else is undone there')
+one.GoBack(-1)
+Expect(two.Chart.Object_('Tree')['look.least'] = '30', 'but it can be undone where it was done: ' + two.Chart.Object_('Tree')['look.least'])
+two.Path := folder + '/two.flow'
+Expect(two.DoSave(), 'saved')
+one.Change_(one.Chart.Object_('Tree'), 'look.least', '55')
+var three := new TFlowEditor(folder + '/two.flow', settings, folder)
+Expect(three.Chart.Object_('Tree')['look.least'] = '55', 'a chart that is opened later has it as it is in the library')
+
+// it did not look the same in all rounds: the user says what is the same thing
+var asker: TFlowEditor
+func NewForms(): TFlowStep
+  ref asker
+  var o := new TFlowEditor('', settings, folder)
+  o.win.Render(1)
+  o.AddNext('click')
+  Result := o.Chart.Step(o.Chart.Start().Yes)
+  Result['look.kind'] := 'colour'
+  Result['look.color'] := '529498'
+  Result['look.tolerance'] := '3'
+  Model::AddForm(Result, '13119512,2,1,1,1', '', '2 of 10')
+  Model::AddForm(Result, '330280,2,1,1,1', '', '1 of 10')
+  Result['look.also'] := Result['look.also'] + '|529499,1,1,1,1'
+  Result['look.seen'] := '7 of 10|2 of 10|1 of 10'
+  Result['look.ask'] := 'yes'
+  asker := o
+func Boxes(w: TWidget): array of TCheck
+  if w is TCheck then Result.Append(TCheck(w))
+  for var k in w.Kids do
+    for var b in Boxes(k) do Result.Append(b)
+Expect(ed.FormsWindow() = nil, 'there is nothing to ask')
+var formed := NewForms()
+var question := asker.FormsWindow()
+question.Render(1)
+var ticks := Boxes(TStage(question.Inside).Root)
+Expect(ticks.Len() = 2, 'two other looks')
+question.Click(ticks[0])
+question.Advance(20)
+question.Click(ButtonNamed(TStage(question.Inside).Root, 'Done'))
+question.Advance(20)
+Expect((formed['look.also'] = '330280,2,1,1,1|529499,1,1,1,1') and (formed['look.seen'] = '7 of 10|1 of 10'), 'the first one is no part of it, and the shade is still there: ' + formed['look.also'] + ' ' + formed['look.seen'])
+Expect((formed['look.ask'] = '') and (asker.FormsWindow() = nil), 'it was answered')
+asker.win.Render(1)
+Model::DropForm(formed, 1)
+Expect((formed['look.also'] = '529499,1,1,1,1') and (formed['look.forms'] = ''), 'none is left')
+
+// steps of three rounds become a loop
+var looper := new TFlowEditor('', settings, folder)
+looper.win.Render(1)
+for(var i := 0; i < 3; i += 1) do
+  looper.AddNext('press')
+  looper.AddNext('type')
+  if i = 1 then looper.AddNext('still')
+Expect(looper.LoopWindow([]) = nil, 'nothing is selected')
+var plain := looper.Chart.Save()
+var making := looper.LoopWindow([for var o in looper.Chart.Steps do o.Id])
+making.Render(1)
+making.Click(ButtonNamed(TStage(making.Inside).Root, 'Make the loop'))
+making.Advance(20)
+looper.win.Render(1)
+var looped := looper.Chart.Step(looper.Chart.Start().Yes)
+Expect((looped.Kind.Name = 'times') and (looped['count'] = '3') and (looper.Chart.Steps.Len() = 4), 'three times two steps, and without what was there once: ' + looper.Chart.Steps.Len().ToStr())
+looper.GoBack(-1)
+Expect(looper.Chart.Save() = plain, 'and it can be undone')
+
+for var theme in ['dark', 'light'] do
+  UseTheme(theme)
+  for var e in [one, two, three] do
+    e.ShowShelf()
+    e.NewObject(MYSELF)
+    e.StepWith('busy', MYSELF)
+    e.win.Render(1)
+UseTheme('dark')
+
+func Empty(path: String)
+  for var f in ListFolder(path) do
+    if f.IsFolder then Empty(f.Path)
+    else EraseFile(f.Path)
+  EraseFile(path)
+Empty(folder)
+if failed > 0 then raise new Exception(failed.ToStr() + ' checks failed')

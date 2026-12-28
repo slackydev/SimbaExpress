@@ -1,0 +1,97 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The bold letters of old-school games: white, yellow or cyan with a black shadow, right
+  over the 3D view. What the mouse is on is written so in the top left of the window.
+
+    var ocr := GameOCR()
+    print ocr.RecognizeLines(Target.GetImage(), GameFont())
+
+  Each letter is its code, its width, the row it begins in, and then its rows as the bits
+  of a number. The shapes are those of the public font "Bold 12". The shadow is the letter
+  once more, one to the right and one down. Points after that are of the shadow, but are
+  not looked at, as the pictures of the font do not have them.
+*)
+unit GameFont
+
+interface
+{$hints off}
+import 'simba/ocr.xpr' as *
+
+const __LETTERS := ('32:4:0: 33:4:2:6,6,6,6,6,6,6,0,6,6 34:7:0:36,36,36,36 35:14:2:CC,CC,198,1FFE,330,330,1FFE,660,CC0,CC0 ' +
+  '36:9:1:10,3C,76,D6,70,38,1C,D6,DC,78,10,10 37:12:2:380,6C6,6CC,6D8,3B0,7C,F6,1B6,336,1C ' +
+  '38:12:2:1E0,330,330,1B0,1E0,336,61C,61C,336,1E3 39:4:0:6,6,2,4 40:5:2:3,6,C,C,C,C,C,C,C,6,3 ' +
+  '41:5:2:18,C,6,6,6,6,6,6,6,C,18 42:10:2:30,30,1FE,30,78,CC 43:8:4:18,18,18,FF,18,18,18 44:4:8:6,6,6,6 45:8:7:7E ' +
+  '46:4:11:6 47:7:0:6,6,6,C,C,C,18,18,18,30,30,30 48:9:2:38,6C,CE,CE,D6,D6,E6,E6,6C,38 ' +
+  '49:7:2:C,1C,3C,C,C,C,C,C,C,3F 50:9:2:78,CC,6,6,C,18,30,60,C0,FE 51:8:2:3C,66,6,6,3C,6,6,6,66,3C:3.7,4.7 ' +
+  '52:8:2:60,60,60,60,6C,6C,6C,7F,C,C 53:8:2:7E,60,60,78,C,6,6,6,66,3C 54:9:2:38,6C,C0,C0,F8,EC,C6,C6,6C,38 ' +
+  '55:7:2:3F,3,6,6,C,C,18,18,30,30 56:9:2:38,6C,C6,6C,38,6C,C6,C6,6C,38 57:9:2:7C,C6,C6,C6,66,3E,6,6,6,6:7.12 ' +
+  '58:4:6:6,0,0,0,0,6 59:5:5:6,0,6,6,6,C,18 60:7:3:3,1E,30,60,30,1E,3 61:9:6:FE,0,0,FE 62:7:3:60,3C,6,3,6,3C,60 ' +
+  '63:9:0:7C,C6,186,6,6,C,18,30,30,30,0,30 64:14:2:3F8,60C,DE6,1B36,1E36,1E36,1E7E,1BCC,C00,7FC ' +
+  '65:9:2:38,6C,C6,C6,FE,C6,C6,C6,C6,C6 66:8:2:7C,66,66,66,7C,66,66,66,66,7C 67:8:2:1C,36,60,60,60,60,60,60,36,1C ' +
+  '68:8:2:78,6C,66,66,66,66,66,66,66,7C 69:7:2:3F,30,30,30,3C,30,30,30,30,3F 70:7:2:3F,30,30,30,3C,30,30,30,30,30 ' +
+  '71:9:2:3C,66,C0,C0,DC,C6,C6,C6,66,3C 72:8:2:66,66,66,66,7E,66,66,66,66,66 73:4:2:F,6,6,6,6,6,6,6,6,F ' +
+  '74:8:2:7F,C,C,C,C,C,C,6C,6C,38 75:8:2:66,6C,78,70,60,70,78,6C,66,63 76:7:2:30,30,30,30,30,30,30,30,30,3F ' +
+  '77:10:2:186,186,1CE,1FE,1B6,186,186,186,186,186 78:9:2:C6,E6,F6,F6,DE,DE,DE,CE,CE,C6 ' +
+  '79:9:2:38,6C,C6,C6,C6,C6,C6,C6,6C,38 80:8:2:78,6C,66,66,6C,78,60,60,60,60 81:9:2:38,6C,C6,C6,C6,C6,F6,DE,6C,3E ' +
+  '82:8:2:7C,66,66,66,6C,78,78,6C,66,66 83:8:2:1C,36,60,30,18,C,6,6,6C,38 84:6:2:3F,C,C,C,C,C,C,C,C,C ' +
+  '85:9:2:C6,C6,C6,C6,C6,C6,C6,C6,6E,3E 86:8:2:66,66,66,66,66,3C,3C,3C,18,18 ' +
+  '87:10:2:186,186,186,186,1B6,1B6,1B6,1B6,FC,78 88:8:2:66,66,3C,3C,18,3C,3C,66,66,66 ' +
+  '89:8:2:66,66,66,3C,18,18,18,18,18,18 90:8:2:7E,6,C,C,18,30,30,60,60,7E 91:6:2:1F,18,18,18,18,18,18,18,18,18,1F ' +
+  '92:7:0:30,30,30,18,18,18,C,C,C,6,6,6 93:6:2:3E,6,6,6,6,6,6,6,6,6,3E 94:9:2:38,6C,6C,6C,C6 95:10:11:1FE ' +
+  '97:8:6:3C,66,3E,66,66,3E 98:8:2:60,60,60,60,78,6C,66,66,66,7C 99:7:6:1E,30,30,30,30,1E ' +
+  '100:8:2:6,6,6,6,1E,36,66,66,66,3E 101:8:6:3C,66,66,7C,60,3E 102:7:4:E,1B,18,18,3C,18,18,18,18,18,30 ' +
+  '103:8:6:3C,66,66,66,66,3E,6,6,66,3C 104:8:2:60,60,60,60,7C,76,66,66,66,66 105:4:5:6,0,6,6,6,6,6 ' +
+  '106:7:5:6,0,6,6,6,6,6,6,36,36,1C 107:7:2:30,30,30,30,36,3C,38,3C,36,33 108:4:2:6,6,6,6,6,6,6,6,6,6 ' +
+  '109:10:6:FC,1B6,1B6,1B6,1B6,1B6 110:8:6:7C,76,66,66,66,66 111:8:6:3C,66,66,66,66,3C ' +
+  '112:8:6:3C,66,66,66,66,7C,60,60,60,60 113:8:6:1C,36,66,66,36,1E,6,6,6,6 114:6:6:1E,1C,18,18,18,18 ' +
+  '115:8:6:3E,60,3C,6,6,7C 116:6:3:18,18,18,1E,18,18,18,18,E 117:8:6:66,66,66,66,66,3C 118:8:6:66,66,3C,3C,18,18 ' +
+  '119:9:6:C6,C6,D6,FE,EE,44 120:8:6:66,3C,18,3C,3C,66 121:8:6:66,66,66,66,3E,6,6,6,6C,38 122:8:6:7E,C,18,30,60,7E ' +
+  '123:6:2:7,C,C,C,18,30,18,C,C,C,7 124:4:0:6,6,6,6,6,6,6,6,6,6,6,6 125:6:2:38,C,C,C,6,3,6,C,C,C,38 ' +
+  '126:12:5:1E0,336,61C')
+
+func GameFont(): TPixelFont
+func GameOCR(): TPixelOCR
+
+implementation
+{$hints off}
+
+const HEIGHT := 16
+
+func Bits(hex: String): Int32
+  for var c in hex do Result := Result * 16 + (if(Ord(c) <= 57) Ord(c) - 48 else Ord(c) - 55)
+
+var _font: TPixelFont
+
+func GameFont(): TPixelFont
+  ref _font
+  if _font != nil then return _font
+  var font := new TPixelFont()
+  font.SpaceWidth := 4
+  for var letter in __LETTERS.Split(' ') do
+    var parts := letter.Split(':')
+    var width := Int32(StrToInt(parts[1]))
+    var image := new TImage(width, HEIGHT)
+    if parts.Len() > 3 then
+      var y := Int32(StrToInt(parts[2]))
+      var rows := parts[3].Split(',')
+      // the shadow first, as the letter is over it
+      for(var shadow: Int := 1; shadow >= 0; shadow -= 1) do
+        for(var i := 0; i < rows.Len(); i += 1) do
+          var row := Bits(rows[i])
+          for(var x := 0; x + shadow < width; x += 1) do
+            if ((row shr (width - 1 - x)) and 1) = 0 then continue
+            if y + i + shadow < HEIGHT then image.Pixel[Int32(x + shadow), Int32(y + i + shadow)] := if(shadow = 1) $0000FF else $FFFFFF
+    if parts.Len() > 4 then
+      for var point in parts[4].Split(',') do
+        var p := point.Split('.')
+        image.Pixel[Int32(StrToInt(p[0])), Int32(StrToInt(p[1]))] := 0
+    font.Add(Chr(StrToInt(parts[0])), image)
+  _font := font
+  return font
+
+// The letters have one colour, but what is behind them can shine through, and so can a
+// picture that was packed. A shadow is seldom all black
+func GameOCR(): TPixelOCR
+  Result.Tolerance := 6
+  Result.ShadowTolerance := 65

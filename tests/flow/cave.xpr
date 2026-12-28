@@ -1,0 +1,124 @@
+// A little world for test_flowuptext.xpr: rocks that drift and turn, and goblins, fences and
+// gravel of the same colour. What the mouse is on is written in the top left, in the letters
+// of an old-school game. A rock that was clicked is gone, and comes back elsewhere. It writes
+// what was clicked to a file.
+//   cave.xpr <log> <x> <y>
+{$hints off}
+import 'system/ui.xpr' as *
+import 'simba/gamefont.xpr' as Font_
+import 'simba/ocr.xpr' as OCR
+import 'simba/types.xpr' as Types
+{$jit max}
+
+type
+  TThing = class
+    var X, Y, VX, VY, Turn: Double
+    var Kind: Int                 // 0 rock, 1 goblin, 2 fence, 3 gravel
+    var Gone: Double
+
+var path := __Arg(__ArgCount() - 2)
+var win := Window('Cave', 640, 480)
+win.PlaceAt(StrToInt(__Arg(__ArgCount() - 1), 0), StrToInt(__Arg(__ArgCount()), 0))
+var things: array of TThing
+var log := ''
+var ground := new TImage(320, 240)
+for(var y := 0; y < 240; y += 1) do
+  for(var x := 0; x < 320; x += 1) do
+    var n := Random(0, 26)
+    ground.Pixels[x, y] := ((50 + n) shl 16) or ((92 + n) shl 8) or (38 + n div 2)
+
+func Put(t: TThing)
+  t.X := Random(60, 580)
+  t.Y := Random(60, 420)
+  t.VX := (Random() - 0.5) * 40
+  t.VY := (Random() - 0.5) * 30
+const NAMES := ['Rocks', 'Goblin (level-2)', 'Fence', 'Gravel']
+const DOES := ['Mine', 'Attack', 'Climb-over', 'Search']
+for(var i := 0; i < 10; i += 1) do
+  var t := new TThing()
+  t.Kind := if(i < 4) 0 else if(i < 6) 1 else if(i < 8) 2 else 3
+  Put(t)
+  things.Append(t)
+
+var at_: TPoint := [-100, -100]
+var last := MarkTime()
+var shift := 0.0
+
+// A letter with its shadow, to the pixel
+func Write_(c: TCanvas; does, what: String)
+  var x := 8
+  func Part(s: String; color: Int)
+    var shadow: Types::TPointArray
+    var width: Int32
+    var points := Font_::GameFont().Place(s, shadow, width)
+    for var p in shadow do c.Rect(x + p.X, 6 + p.Y, 1, 1, 0)
+    for var p in points do c.Rect(x + p.X, 6 + p.Y, 1, 1, color)
+    x += width
+  Part(does, $FFFFFF)
+  if what != '' then Part(what, $00FFFF)
+
+type
+  TGround = class(TWidget)
+    @override
+    func Paint(c: TCanvas)
+      ref ground, things, at_, shift
+      var now := MarkTime()
+      c.Draw(ground, Sin(now / 1500) * 14 - 20, -20, 700, 525)
+      var over: TThing
+      for var t in things do
+        if t.Gone > now then continue
+        if (Abs(t.X - at_.x) < 17) and (Abs(t.Y - at_.y) < 15) then over := t
+        var light := Int(Round(8 * Sin(now / 900 + t.X)))
+        var color := ((168 + light) shl 16) or ((96 + light) shl 8) or (64 + light)
+        if t.Kind = 2 then
+          // long and thin
+          c.Rect(t.X - 75, t.Y - 5, 150, 10, color)
+          continue
+        if t.Kind = 3 then
+          // as large as a rock, but with much ground between
+          for(var i := 0; i < 81; i += 1) do c.Rect(Round(t.X) - 18 + (i % 9) * 4, Round(t.Y) - 18 + (i div 9) * 4, 2, 2, color)
+          continue
+        var p := new TPath()
+        for(var i := 0; i < 7; i += 1) do
+          var a := t.Turn + i * 0.8976
+          var r := 17 + 4 * Sin(i * 2.3)
+          if i = 0 then p.MoveTo(t.X + Cos(a) * r, t.Y + Sin(a) * r * 0.85)
+          else p.LineTo(t.X + Cos(a) * r, t.Y + Sin(a) * r * 0.85)
+        p.Close()
+        c.Path(p, color, $3A2417, 2)
+        c.Circle(t.X + Cos(t.Turn) * 6, t.Y + Sin(t.Turn) * 6, 5, ((192 + light) shl 16) or ((112 + light) shl 8) or (78 + light))
+        // a goblin has ears
+        if t.Kind = 1 then c.Circle(t.X, t.Y - 20, 4, $3FA05A)
+      // in the top left it says what the mouse is on
+      if over = nil then Write_(c, 'Walk here', '')
+      else Write_(c, DOES[over.Kind] + ' ', NAMES[over.Kind])
+    @override
+    func Input(e: TInputEvent)
+      ref things, at_, log, path
+      if e.Kind = EEvent.MouseMove then at_ := e.Pos
+      if e.Kind != EEvent.MouseDown then return
+      at_ := e.Pos
+      for var t in things do
+        if (t.Gone > MarkTime()) or (Abs(t.X - at_.x) >= 17) or (Abs(t.Y - at_.y) >= 15) then continue
+        log += ['rock', 'goblin', 'fence', 'gravel'][t.Kind] + Chr(10)
+        WriteFile(path, log)
+        if t.Kind = 0 then
+          Put(t)
+          t.Gone := MarkTime() + 1500
+        break
+
+var view := new TGround()
+win.Content(Column([view.Grow()]).Style('full').Css('align: stretch'))
+win.Every(33, lambda()
+  ref things, last
+  var now := MarkTime()
+  var s := Min((now - last) / 1000, 0.1)
+  last := now
+  for var t in things do
+    t.X += t.VX * s
+    t.Y += t.VY * s
+    t.Turn += s * 0.7
+    if (t.X < 40) or (t.X > 600) then t.VX := -t.VX
+    if (t.Y < 40) or (t.Y > 440) then t.VY := -t.VY
+  view.Repaint())
+win.Run()

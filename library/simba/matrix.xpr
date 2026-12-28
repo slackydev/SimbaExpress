@@ -4,7 +4,7 @@
   Matrices: arrays of rows, m[y][x]. What MatchTemplate, MatchColor and
   DistanceTransform give, and what is done with it.
 *)
-unit SimbaMatrix
+unit Matrix
 
 interface
 {$hints off}

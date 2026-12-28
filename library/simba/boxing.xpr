@@ -1,0 +1,205 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What belongs to a click: a button, a word, an icon. From the place that was clicked a
+  box grows until there is nothing but calm around it. The recorder and the picker of
+  the chart editor use it, on pixels that are $RRGGBB, one row after the other.
+*)
+unit Boxing
+
+interface
+{$hints off}
+{$jit max}
+
+type
+  TBoxed = record
+    L, T, R, B: Int
+    Calm: Bool                  // nothing touches its sides. If not, it was cut off
+
+  TPixelsIn = record
+    Pixels: array of UInt32
+    Width, Height: Int
+
+func PixelsIn(pixels: array of UInt32; width, height: Int): TPixelsIn
+// False if there is nothing to be seen near this place
+func BoxAround(ref p: TPixelsIn; x, y: Int; ref box: TBoxed): Bool
+// How many pixels are another colour than the one at their right or below them
+func Edges(ref p: TPixelsIn; l, t, r, b: Int): Int
+// The next larger one that is calm, for a thing that is there more than once
+func Wider(ref p: TPixelsIn; ref box: TBoxed; most: Int = 420): Bool
+// Without those that got in by chance. The shades of a thing are neighbours, a chain from its
+// dark side to its lit one, and what is left of the ground or of an outline is a small group
+// of its own. The first ones count the most
+func MainColors(colors: array of UInt32): array of UInt32
+// Colours that are on a thing and not beside it: $RRGGBB, for BestColor. Those at the place
+// itself come first
+func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60; share: Int = 150): array of UInt32
+
+implementation
+{$hints off}
+{$jit max}
+
+// gaps that are bridged between two words, and between two lines of a text
+const WIDE_GAP := 7
+const HIGH_GAP := 3
+const EDGE   := 20
+
+func PixelsIn(pixels: array of UInt32; width, height: Int): TPixelsIn
+  Result.Pixels := pixels
+  Result.Width := width
+  Result.Height := height
+
+func Differ(a, b: UInt32; most: Int): Bool
+  return (Abs(Int((a shr 16) and 255) - Int((b shr 16) and 255)) > most) or
+         (Abs(Int((a shr 8) and 255) - Int((b shr 8) and 255)) > most) or
+         (Abs(Int(a and 255) - Int(b and 255)) > most)
+
+func Edges(ref p: TPixelsIn; l, t, r, b: Int): Int
+  l := Max(l, 0)
+  t := Max(t, 0)
+  r := Min(r, p.Width - 2)
+  b := Min(b, p.Height - 2)
+  for(var y := t; y <= b; y += 1) do
+    var i := y * p.Width + l
+    for(var x := l; x <= r; x += 1) do
+      if Differ(p.Pixels[i], p.Pixels[i + 1], EDGE) or Differ(p.Pixels[i], p.Pixels[i + p.Width], EDGE) then Result += 1
+      i += 1
+
+// Goes on until all four sides are calm. False if it gets larger than that
+func Grow(ref p: TPixelsIn; ref box: TBoxed; wide, high: Int; gap: Int = WIDE_GAP; down: Int = HIGH_GAP): Bool
+  var moved := True
+  while moved do
+    moved := False
+    if (box.L > 0) and (Edges(p, box.L - gap, box.T, box.L - 1, box.B) > 0) then
+      box.L -= 1
+      moved := True
+    if (box.R < p.Width - 1) and (Edges(p, box.R + 1, box.T, box.R + gap, box.B) > 0) then
+      box.R += 1
+      moved := True
+    if (box.T > 0) and (Edges(p, box.L, box.T - down, box.R, box.T - 1) > 0) then
+      box.T -= 1
+      moved := True
+    if (box.B < p.Height - 1) and (Edges(p, box.L, box.B + 1, box.R, box.B + down) > 0) then
+      box.B += 1
+      moved := True
+    if (box.R - box.L >= wide) or (box.B - box.T >= high) then return False
+  return True
+
+// Without what is empty at its sides, and then a little of it
+func Trim_(ref p: TPixelsIn; ref box: TBoxed)
+  while (box.L < box.R - 8) and (Edges(p, box.L, box.T, box.L, box.B) = 0) do box.L += 1
+  while (box.R > box.L + 8) and (Edges(p, box.R, box.T, box.R, box.B) = 0) do box.R -= 1
+  while (box.T < box.B - 8) and (Edges(p, box.L, box.T, box.R, box.T) = 0) do box.T += 1
+  while (box.B > box.T + 8) and (Edges(p, box.L, box.B, box.R, box.B) = 0) do box.B -= 1
+  box.L := Max(box.L - 2, 0)
+  box.T := Max(box.T - 2, 0)
+  box.R := Min(box.R + 3, p.Width - 1)
+  box.B := Min(box.B + 3, p.Height - 1)
+
+func Around_(ref p: TPixelsIn; x, y, dx, dy: Int): TBoxed
+  Result.L := Max(x - dx, 0)
+  Result.T := Max(y - dy, 0)
+  Result.R := Min(x + dx, p.Width - 1)
+  Result.B := Min(y + dy, p.Height - 1)
+
+func BoxAround(ref p: TPixelsIn; x, y: Int; ref box: TBoxed): Bool
+  var reach := 2
+  while True do
+    box := Around_(p, x, y, reach, reach)
+    if Edges(p, box.L, box.T, box.R, box.B) >= 10 then break
+    reach += 1
+    if reach > 40 then return False
+  // things can stand so near to each other that they would all be one
+  var first := box
+  box.Calm := Grow(p, box, 300, 160)
+  if not box.Calm then
+    box := first
+    box.Calm := Grow(p, box, 300, 160, 3, 2)
+  if box.Calm then
+    Trim_(p, box)
+  else
+    // a photo, a map, a game: a piece of it
+    box := Around_(p, x, y, 26, 20)
+    box.Calm := False
+  return True
+
+func Wider(ref p: TPixelsIn; ref box: TBoxed; most: Int = 420): Bool
+  var calm := box.Calm
+  box.L := Max(box.L - 8, 0)
+  box.T := Max(box.T - 5, 0)
+  box.R := Min(box.R + 8, p.Width - 1)
+  box.B := Min(box.B + 5, p.Height - 1)
+  if not calm then return (box.R - box.L < 160) and (box.B - box.T < 160)
+  var was := Edges(p, box.L, box.T, box.R, box.B)
+  while Edges(p, box.L, box.T, box.R, box.B) < was + 10 do
+    box.L := Max(box.L - 2, 0)
+    box.T := Max(box.T - 2, 0)
+    box.R := Min(box.R + 2, p.Width - 1)
+    box.B := Min(box.B + 2, p.Height - 1)
+    if (box.R - box.L > most) or (box.B - box.T > most) then return False
+  if not Grow(p, box, most, most) then return False
+  Trim_(p, box)
+  return True
+
+func MainColors(colors: array of UInt32): array of UInt32
+  // cells of 16 x 16 x 16, and the weight of what is in each
+  var keys: array of Int
+  var weight: array of Double
+  var cell: array of Int
+  for(var n := 0; n < colors.Len(); n += 1) do
+    var c := colors[n]
+    var key := Int(((c shr 12) and $F00) or ((c shr 8) and $F0) or ((c shr 4) and $F))
+    var k := 0
+    while (k < keys.Len()) and (keys[k] != key) do k += 1
+    if k = keys.Len() then
+      keys.Append(key)
+      weight.Append(0.0)
+    weight[k] += 1 / (1 + Double(n) * 3 / colors.Len())
+    cell.Append(k)
+  // which cells touch each other
+  var group: array of Int
+  for(var i := 0; i < keys.Len(); i += 1) do group.Append(-1)
+  var worth: array of Double
+  for(var i := 0; i < keys.Len(); i += 1) do
+    if group[i] >= 0 then continue
+    var todo: array of Int := [i]
+    group[i] := worth.Len()
+    worth.Append(0.0)
+    for(var t := 0; t < todo.Len(); t += 1) do
+      var a := keys[todo[t]]
+      worth[worth.High()] += weight[todo[t]]
+      for(var k := 0; k < keys.Len(); k += 1) do
+        if (group[k] >= 0) or (Abs((a shr 8) - (keys[k] shr 8)) > 1) or (Abs(((a shr 4) and 15) - ((keys[k] shr 4) and 15)) > 1) or (Abs((a and 15) - (keys[k] and 15)) > 1) then continue
+        group[k] := group[i]
+        todo.Append(k)
+  var most := 0.0
+  for var w in worth do most := Max(most, w)
+  for(var n := 0; n < colors.Len(); n += 1) do
+    if worth[group[cell[n]]] >= most * 0.2 then Result.Append(colors[n])
+
+func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60; share: Int = 150): array of UInt32
+  // the colours near the place, and how often each is far from it, in 12 bits
+  var often: array of Int
+  often.SetLen(4096)
+  func Key(c: UInt32): Int
+    return Int(((c shr 12) and $F00) or ((c shr 8) and $F0) or ((c shr 4) and $F))
+  var here := 0
+  var all := 0
+  var a := Around_(p, x, y, around, around)
+  for(var j := a.T; j <= a.B; j += 1) do
+    for(var i := a.L; i <= a.R; i += 1) do
+      if (Abs(i - x) <= around div 3) and (Abs(j - y) <= around div 3) then continue
+      often[Key(p.Pixels[j * p.Width + i])] += 1
+      all += 1
+  var b := Around_(p, x, y, 5, 5)
+  var list, rest: array of UInt32
+  for(var far := 0; far <= 5; far += 1) do
+    for(var j := b.T; j <= b.B; j += 1) do
+      for(var i := b.L; i <= b.R; i += 1) do
+        if Max(Abs(i - x), Abs(j - y)) != far then continue
+        var c := p.Pixels[j * p.Width + i] and $FFFFFF
+        if often[Key(c)] * share < all then list.Append(c)
+        rest.Append(c)
+  // what is everywhere has no colour of its own
+  if list.Len() * 4 < rest.Len() then list := []
+  return MainColors(list)

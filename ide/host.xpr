@@ -76,6 +76,18 @@ func MousePlace(): TPlace
 
 @native('!host::LoadPicture')
 func LoadShot(path: String): TShot
+// a picture as a text, as it is in a .flow file
+@native('!host::PictureFromString')
+func ShotFromText(s: String): TShot
+@native('!host::PictureToString')
+func TextOfShot(ref p: TShot): String
+// F8 in any program, also in one that keeps the keys to itself. Pressed since it was asked last?
+@native('!host::WatchStopKey')
+func WatchStopKey(yes: Bool)
+@native('!host::StopKeyPressed')
+func StopKeyPressed(): Bool
+@native('!host::KeyIsDown')
+func KeyIsDown(code: Int32): Bool
 @native('!host::BestColor')
 func BestMatch(space: ESpace; colors: array of Int32): TMatch
 @native('!host::FindColor')
@@ -84,6 +96,7 @@ func FindMatch(ref v: TSight; m: TMatch): array of TPlace
 // The whole of a window, or the screen
 func ShotOf(w: TWindowId): TShot
 func TShot.ToImage(): TImage
+func TShot.Part(a: TArea): TShot
 func TShot.Pixel(x, y: Int): Int32         // $BBGGRR
 func SwapRed(color: Int): Int           // $BBGGRR to $RRGGBB and back
 func HexText(n, digits: Int): String
@@ -101,6 +114,16 @@ func ShotOf(w: TWindowId): TShot
 func TShot.ToImage(): TImage
   if self.Pixels.Len() = 0 then return new TImage(1, 1)
   return ImageFromRaw(Pointer(addr(self.Pixels[0])), self.Width, self.Height, 'bgrx')
+
+func TShot.Part(a: TArea): TShot
+  a := [Max(a.X1, 0), Max(a.Y1, 0), Min(a.X2, self.Width - 1), Min(a.Y2, self.Height - 1)]
+  if (a.X2 < a.X1) or (a.Y2 < a.Y1) then return Result
+  Result.Width  := a.X2 - a.X1 + 1
+  Result.Height := a.Y2 - a.Y1 + 1
+  Result.Pixels.SetLen(Int(Result.Width) * Result.Height)
+  for(var y := 0; y < Result.Height; y += 1) do
+    for(var x := 0; x < Result.Width; x += 1) do
+      Result.Pixels[y * Result.Width + x] := self.Pixels[(y + a.Y1) * self.Width + x + a.X1] or $FF000000
 
 func SwapRed(color: Int): Int
   return ((color and 255) shl 16) or (color and $FF00) or ((color shr 16) and 255)

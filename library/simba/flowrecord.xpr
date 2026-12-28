@@ -1,0 +1,1942 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Makes a flowchart of what the user does. Pictures of the screen are taken all the
+  time, and the ones from around a click tell a lot about it:
+
+    before, with the mouse elsewhere   how the thing looks when it is looked for, how
+                                       large it is, and what is around it
+    just before, with the mouse on it  how it looks then, and the tooltip that came
+    after                              if it went away, or if anything else happened
+
+  The X of a window turns red when the mouse is on it, so the picture from the time of
+  the click is not the one to look for. The newest one from before the mouse came is, if
+  what is around it was the same then.
+
+  A click becomes a look for the thing that was clicked. If more things look like it, its
+  place in its window and what is around it say which one it was. In a game,
+  where nothing looks the same twice, it becomes a look for the colours that are on the
+  thing and not beside it, and for its shape. What was done over and over becomes a loop.
+
+  Many programs and games say in one place what the mouse is on. Where that is, is learned
+  while it records: what is new on the screen as the mouse moves is read, and a place that
+  says something else each time is a focus area. The editor shows them, live. A step that
+  looks for a colour then reads there if it is on the right thing, before it clicks.
+
+    SimbaExpress --run new.flow --record [--game]     until F8 is pressed
+*)
+unit FlowRecord
+
+interface
+{$hints off}
+import 'simba/flowchart.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/boxing.xpr' as *
+import 'simba/regions.xpr' as *
+import 'simba/reading.xpr' as *
+import 'simba/misc.xpr' as *
+{$jit max}
+
+type
+  TFrame = class
+    var Time: Double
+    var Till: Double                // it takes a while, and a click can come in between
+    var Image: TImage
+    var Mouse: TPoint
+    var Title: String               // of the window that the mouse was on
+    var Window: TBox
+
+  // What changed on the screen from one picture to the next
+  TStir = class
+    var From, Time: Double
+    var Count: Int                  // pixels
+    var Box: TBox
+    var Mouse: TPoint
+    var Middle: Double              // how much of the middle of the window changed, in %
+
+  // Something the user did
+  TDeed = class
+    var Kind: String                // click, drag, type, press, copy or scroll
+    var Time, Stop: Double
+    var From, Into: TPoint
+    var Button, Clicks: Int
+    var Text: String                // that was typed, or the keys
+    var Hold: Double
+    var Turns: Int                  // of the wheel, more than 0 is down
+    var Rest, Seen, Prior, After_: TFrame
+    var Gap: Double                 // seconds since the last one
+    var Since: Double               // when that was
+    var Title: String               // of its window, which can be gone when this is looked at
+    var Window: TBox
+    var Alike: Bool                 // there was more than one that looks like it
+    var Travel: Double              // seconds that the mouse was on its way to it
+    var Stirs: array of TStir       // what happened until the next one
+    var Restless: Bool              // things moved before it as well: a game, or a film
+    var Next: TDeed
+    var Spot: TPoint                // where it was clicked, from the middle of the thing or the corner of its window
+    var Waited: Double              // seconds of the gap before it that a step of its own waits for
+    var Land: TFrame                // from just before the mouse came to its place
+    var Landed: Double              // so many milliseconds it was there before the click
+    var Side: String                // if it was the topmost or the leftmost of them
+
+  // The pictures from before and with the mouse on it, of a step that looks for a colour
+  TGlance = class
+    var Step: TFlowStep
+    var Rest, Seen: TFrame
+    var Land: TFrame                // from when the mouse came to its place
+    var Landed: Double
+    var Own: TColorArray            // the colours of the thing
+    var Heard: String               // what was written where the program tells what the mouse is on
+    var Sure: Bool                  // and it was not from the place where the mouse was before
+
+  // A place where a text shows up as the mouse moves
+  TFocus = class
+    var Box: TBox                   // counted from the corner of the window, or from the mouse
+    var AtMouse: Bool
+    var Title: String               // of the window
+    var Texts: array of String      // that were there, the newest at the end
+    var Says: String                // what is there now, or ''
+    var Moves, Rests: Int           // times it changed after the mouse moved, and while it stood still
+    var Exact: Bool                 // in the letters of a game
+    var Learned: Bool
+    var FOther: TBox        // where it is as long as it was seen only once: from the mouse
+    var FMouse: TPoint
+    func Sure(): Bool
+      if (self.Moves >= 2) and (self.Moves * 2 >= self.Rests) and ((self.Texts.Len() >= 2) or (self.Moves >= 3)) then self.Learned := True
+      // once it is known it stays so, though things also move under a mouse that stands still
+      return self.Learned
+
+  TFlowRecorder = class
+    var Chart: TFlowChart
+    var Game: Bool                  // things move and turn: colours are looked for first
+    var Deeds: array of TDeed
+    var Stopped: Bool
+    var Focuses: array of TFocus
+    private var FScanned: array of TImage     // what each part of the window looked like when it was read
+    private var FScannedAt: TBox
+    private var FPart: Int                    // the one that is next
+    private var FLooked: TFrame               // the last one that was read
+    private var FMovedAt: TPoint              // where the mouse was when a text changed
+    private var FShown: String
+    private var FFlow: TFlow
+    var FFrames: array of TFrame    // the pictures that are kept, the newest at the end
+    private var FSteps: array of TFlowStep
+    private var FOf: array of TDeed // what each step was made of
+    private var FGlances: array of TGlance
+    private var FOwn: TColorArray
+    private var FMade: Int          // so many deeds are steps now
+    private var FDown: array of Int // keys
+    private var FKeyFrom: Double
+    private var FHeld: TDeed        // a button is down
+    private var FHidden: Int32      // the editor: what is done there is not recorded
+    private var FLast: Double
+    private var FTitle: String      // of the target
+    private var FStirs: array of TStir
+    private var FAll: array of TDeed          // what each step was made of, by its number
+    private var FMouseAt, FMovedFrom: TPoint  // the way that the mouse is on, or was on the last time
+    private var FMoveStart, FMoveEnd, FSampled: Double
+    private var FSpeeds, FSways: array of Double   // of the mouse, as TTargetOptions counts them
+    private var FWay: TPointArray             // that the mouse took
+    private var FChars, FShifted, FAlted: array of String   // what a key types
+
+    constructor Create(game: Bool = False)
+      self.Chart := new TFlowChart()
+      self.Game := game
+      self.FFlow := new TFlow(self.Chart)
+      self.FHidden := Int32(HiddenProcess())
+      self.KnowKeys()
+
+func TFlowRecorder.KnowKeys()
+func TFlowRecorder.Shoot()
+// What is another in the new picture
+func TFlowRecorder.Stir()
+// Where the mouse is, as often as there is time for it
+func TFlowRecorder.Track(now: Double)
+// A click ends the way of the mouse to it. The seconds that it took
+func TFlowRecorder.TravelTo(place: TPoint; since: Double): Double
+// Keeps what happened after the deed until that time
+func TFlowRecorder.Settled(d: TDeed; till: Double)
+// What the rounds have to say about the time that things take
+func TFlowRecorder.LearnTimes()
+// What a deed made happen: when it began and how long it went on, in milliseconds
+func TFlowRecorder.Aftermath(d: TDeed; ref delay, length: Double; ref area: TBox): Bool
+func TFlowRecorder.WaitAfter(s: TFlowStep; deeds: array of TDeed)
+// More than this and something is going on in the middle. 0 if that cannot be told
+func TFlowRecorder.BusyLevel(): Double
+// Something went on in the middle after it, and the user went on when it was over
+func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Double): Bool
+func TFlowRecorder.WaitUntilDone(s: TFlowStep; deeds: array of TDeed; level: Double): Bool
+// The newest picture from before that time. away: with the mouse not near this place
+func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]; reach: Double = 90): TFrame
+// Reads what is new in the newest picture, and learns from it where texts show up
+func TFlowRecorder.LearnFocus()
+func TFlowRecorder.Noticed(l: TReadLine; f: TFrame)
+// Tells the editor where they are now
+func TFlowRecorder.ShowFocus(f: TFrame)
+// What the focus areas say in this picture, in the letters of a game
+func TFlowRecorder.FocusText(f: TFrame; ref area: TBox): String
+// The newest one from before the mouse came to the thing at this place
+func TFlowRecorder.FrameOfRest(seen: TFrame; place: TPoint; since: Double): TFrame
+// The thing looks the same in the picture before it, or in the one after it
+func TFlowRecorder.IsWhole(at_: Int; thing: TBox): Bool
+// Not more frames than needed: those where the mouse stood still go first
+func TFlowRecorder.Thin()
+// Whether it was the same thing then, and only the mouse on it changed how it looks
+func TFlowRecorder.WasSame(rest, seen: TFrame; thing: TBox; since: Double): Bool
+// What is around the thing, as far as it takes to know it from the others
+func TFlowRecorder.AroundOf(d: TDeed; s: TFlowStep; img: TImage; thing: TBox; look: TLook)
+// It is done in another window than the target, so it is no part of the chart
+func TFlowRecorder.IsOutside(w: TWindowHandle): Bool
+// e as NextInput gives it
+func TFlowRecorder.Took(e: array of Int32; now: Double)
+func TFlowRecorder.KeyDown_(code: Int; time: Double)
+func TFlowRecorder.KeyUp_(code: Int; time: Double)
+  if not (code in self.FDown) then return
+func TFlowRecorder.Begin_(kind: String; time: Double): TDeed
+func TFlowRecorder.Last(): TDeed
+func TFlowRecorder.Make(d: TDeed)
+// How the thing looks that this deed is about
+func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
+func TFlowRecorder.ColorFor(d: TDeed; s: TFlowStep): Bool
+func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
+func TFlowRecorder.TipsOfGame(alike: TSameStep)
+func TFlowRecorder.TipLike(g: TGlance; others: array of TGlance): Bool
+func TFlowRecorder.SeenTwice(alike: TSameStep)
+func TFlowRecorder.AgreeOnText(same: array of TGlance): String
+func TFlowRecorder.Agree(steps: array of TFlowStep; kinds: array of Int): Int
+func TFlowRecorder.LooksLike(a, b: TFlowStep): Bool
+func TFlowRecorder.KeepForms(steps: array of TFlowStep; kinds: array of Int; all: array of TGlance; best: TFlowStep): Int
+// True if the text is about where the mouse is now, and not from before it came there
+func TFlowRecorder.IsFresh(text: String; land, seen: TFrame; ms: Double): Bool
+func VoteSaying(texts: array of String; sure: array of Bool): String
+// How far from the middle of the thing it was clicked, in all of the rounds
+func TFlowRecorder.LearnSpread(same: array of TGlance; color: TColorTolerance)
+func TFlowRecorder.LearnSpot(s: TFlowStep; deeds: array of TDeed)
+func TFlowRecorder.Effect(d: TDeed; s: TFlowStep)
+func TFlowRecorder.Run()
+func TFlowRecorder.Finish()
+
+func RecordFlow(path: String)
+
+@native('!host::WatchInput')
+func __WatchInput(yes: Bool)
+@native('!host::NextInput')
+func __NextInput(): array of Int32
+
+implementation
+{$hints off}
+{$jit max}
+
+const F8 := 119
+const LAG := 700.0                      // so long a text can be from before: a game draws it in its next turn
+const SHOTS := 110.0             // a picture so often, in milliseconds
+const NO_BOX: TBox := [0, 0, -1, -1]
+
+// -- keys -------------------------------------------------------------------------------
+
+func TFlowRecorder.KnowKeys()
+  self.FChars.SetLen(512)
+  self.FShifted.SetLen(512)
+  self.FAlted.SetLen(512)
+  for(var c := 255; c >= 32; c -= 1) do
+    if (c >= 127) and (c < 161) then continue
+    var k := Int(__KeyOfChar(Chr(c)))
+    if k < 0 then continue
+    var code := k and $FFFF
+    if code > 511 then continue
+    // the text is UTF-8
+    var text := if(c < 128) '' + Chr(c) else Chr($C0 or (c shr 6)) + Chr($80 or (c and 63))
+    switch (k shr 16) and 7 of
+      case 0: self.FChars[code] := text
+      case 1: self.FShifted[code] := text
+      case 6: self.FAlted[code] := text
+
+func NameOfKey(code: Int): String
+  const NAMES := ['Enter', 'Tab', 'Escape', 'Space', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown', 'Left', 'Right', 'Up', 'Down']
+  const CODES: array of Int := [13, 9, 27, 32, 8, 46, 45, 36, 35, 33, 34, 37, 39, 38, 40]
+  for(var i := 0; i < CODES.Len(); i += 1) do
+    if CODES[i] = code then return NAMES[i]
+  if (code >= 112) and (code <= 135) then return 'F' + (code - 111).ToStr()
+  if ((code >= 48) and (code <= 57)) or ((code >= 65) and (code <= 90)) then return '' + Chr(code)
+  return ''
+
+func IsModifier(code: Int): Bool
+  return code in [16, 17, 18, 20, 91, 92, 144, 160, 161, 162, 163, 164, 165]
+
+// -- pictures of the screen ----------------------------------------------------------------
+
+func TFlowRecorder.Shoot()
+  var f := new TFrame()
+  f.Mouse := __MousePosition()
+  f.Time := MarkTime()
+  f.Image := self.FFlow.See(NO_BOX, True).Image
+  f.Till := MarkTime()
+  var w := __RootWindow(__WindowAt(f.Mouse, self.FHidden))
+  f.Title := __WindowTitle(w)
+  f.Window := __WindowBounds(w)
+  self.FFrames += f
+  self.Stir()
+  if self.FFrames.Len() > 20 then self.Thin()
+
+func TFlowRecorder.Stir()
+  if self.FFrames.Len() < 2 then return
+  var f := self.FFrames[self.FFrames.High()]
+  var last := self.FFrames[self.FFrames.High() - 1]
+  var s := new TStir()
+  s.From := last.Time
+  s.Time := f.Time
+  s.Mouse := f.Mouse
+  s.Box := NO_BOX
+  var a := last.Image.P
+  var b := f.Image.P
+  if (a.Width = b.Width) and (a.Height = b.Height) then
+    // each second pixel of each second line is enough
+    var x1: Int := b.Width
+    var y1 := -1
+    var x2 := 0
+    var y2 := 0
+    var n := 0
+    for(var y := 0; y < b.Height; y += 2) do
+      var row := y * b.Width
+      for(var x := 0; x < b.Width; x += 2) do
+        if ((a.Pixels[row + x] xor b.Pixels[row + x]) and $F0F0F0) = 0 then continue
+        n += 1
+        if y1 < 0 then y1 := y
+        y2 := y
+        if x < x1 then x1 := x
+        if x > x2 then x2 := x
+    s.Count := n * 4
+    if n > 0 then s.Box := [Int32(x1), Int32(y1), Int32(x2), Int32(y2)]
+    var window := if(self.FFlow.IsAimed() and self.FFlow.Only.IsValid()) __WindowBounds(self.FFlow.Only) else f.Window
+    var middle := Box(window.Center, 60, 60).Clip(f.Image.Bounds())
+    if (middle.Width > 40) and (middle.Height > 40) then s.Middle := Bustle(last.Image.Copy(middle), f.Image.Copy(middle))
+  self.FStirs.Append(s)
+  if self.FStirs.Len() > 700 then self.FStirs.Delete(0)
+
+func TFlowRecorder.Track(now: Double)
+  var p := __MousePosition()
+  if p != self.FMouseAt then
+    if now - self.FMoveEnd > 130 then
+      self.FMovedFrom := self.FMouseAt
+      self.FWay := []
+      // a picture was taken just now: then it is not known when it began
+      self.FMoveStart := if(now - self.FSampled > 70) 0.0 else self.FSampled
+    self.FMouseAt := p
+    self.FWay += p
+    self.FMoveEnd := now
+  self.FSampled := now
+
+func TFlowRecorder.TravelTo(place: TPoint; since: Double): Double
+  if (self.FMoveStart = 0) or (self.FMoveStart < since) or (self.FMoveEnd <= self.FMoveStart) then return 0
+  var took := self.FMoveEnd - self.FMoveStart
+  Result := took / 1000
+  var far := Hypot(Double(place.X - self.FMovedFrom.X), Double(place.Y - self.FMovedFrom.Y))
+  // so long it takes with the usual speed, which is 10. A look around on the way is no speed
+  if (far < 80) or (took < 40) or (took > 2500) then return Result
+  self.FSpeeds += (30 + far * 0.67) / took * 10
+  // how far it was from the straight line. A wind of 1 is about 2 % of the distance
+  if (far < 150) or (self.FWay.Len() < 6) then return Result
+  var off := 0.0
+  for var p in self.FWay do off := Max(off, DistToLine(p, self.FMovedFrom, place))
+  self.FSways += off / far * 100 / 1.9
+
+func TFlowRecorder.Settled(d: TDeed; till: Double)
+  d.Stirs := []
+  for var s in self.FStirs do
+    if (s.Time > d.Stop) and (s.From < till) then d.Stirs.Append(s)
+  if d.Stirs.Len() > 400 then d.Stirs.SetLen(400)
+
+func TFlowRecorder.Thin()
+  // somebody can look at a button for a while before they click it. The picture from
+  // before the mouse came is needed then
+  for(var i := 1; i < self.FFrames.Len() - 9; i += 1) do
+    var a := self.FFrames[i - 1].Mouse
+    var b := self.FFrames[i].Mouse
+    var c := self.FFrames[i + 1].Mouse
+    if (Abs(a.X - b.X) + Abs(a.Y - b.Y) > 6) or (Abs(c.X - b.X) + Abs(c.Y - b.Y) > 6) then continue
+    self.FFrames.Delete(i)
+    return
+  self.FFrames.Delete(0)
+
+// -- where texts show up ---------------------------------------------------------------------
+
+const PARTS := 160                   // a window is read in parts so high, some in each picture
+const READING := 25.0                // milliseconds for one picture
+
+func Near_(a, b: Int32; reach: Int): Bool
+  return Abs(a - b) <= reach
+
+// The same line, whatever is written there: it begins there, or it has its middle there
+func SameSpot(a, b: TBox; reach: Int): Bool
+  if not Near_(a.Y1, b.Y1, reach + 3) and not Near_(a.Y2, b.Y2, reach + 3) then return False
+  return Near_(a.X1, b.X1, reach) or Near_(a.X1 + a.X2, b.X1 + b.X2, reach * 2)
+
+// 'Attack Goblin (level-2) / 3 more options' is 'Attack Goblin (level-2)'
+func BareText(s: String): String
+  var i := s.IndexOf(' / ')
+  return if(i > 0) s[0..i] else s
+
+func TFlowRecorder.Noticed(l: TReadLine; f: TFrame)
+  var corner := f.Window.TopLeft
+  var inWindow := l.Bounds.Offset(-corner.X, -corner.Y)
+  var fromMouse := l.Bounds.Offset(-f.Mouse.X, -f.Mouse.Y)
+  var text := BareText(l.Text)
+  var moved := Hypot(Double(f.Mouse.X - self.FMovedAt.X), Double(f.Mouse.Y - self.FMovedAt.Y)) > 5
+  for var o in self.Focuses do
+    if (o.Title != f.Title) or (o.Exact != l.Exact) then continue
+    var far := Hypot(Double(f.Mouse.X - o.FMouse.X), Double(f.Mouse.Y - o.FMouse.Y)) > 25
+    if o.Texts.Len() + o.Moves + o.Rests <= 1 then
+      // seen once: it is not known yet if it goes with the mouse
+      if SameSpot(inWindow, o.Box, 4) then
+        if text = o.Says then return
+      elif far and SameSpot(fromMouse, o.FOther, 9) then
+        o.AtMouse := True
+        o.Box := o.FOther
+      else continue
+    elif not SameSpot(if(o.AtMouse) fromMouse else inWindow, o.Box, if(o.AtMouse) 9 else 4) then continue
+    var known := o.Box
+    o.Box := known.Combine(if(o.AtMouse) fromMouse else inWindow)
+    if o.Says != text then
+      if moved then o.Moves += 1
+      else o.Rests += 1
+      self.FMovedAt := f.Mouse
+    o.Says := text
+    o.FMouse := f.Mouse
+    if not (text in o.Texts) then
+      o.Texts += text
+      if o.Texts.Len() > 12 then o.Texts.Delete(0)
+    return
+  var o := new TFocus()
+  o.Title := f.Title
+  o.Exact := l.Exact
+  o.Box := inWindow
+  o.FOther := fromMouse
+  o.FMouse := f.Mouse
+  o.Says := text
+  o.Texts := [text]
+  self.FMovedAt := f.Mouse
+  self.Focuses.Append(o)
+  // those that were seen once, long ago, are not one
+  if self.Focuses.Len() > 40 then
+    for(var i := 0; i < self.Focuses.Len(); i += 1) do
+      if self.Focuses[i].Sure() then continue
+      self.Focuses.Delete(i)
+      break
+
+func TFlowRecorder.LearnFocus()
+  var f := self.FFrames[self.FFrames.High()]
+  var last := self.FLooked
+  if f = last then return
+  self.FLooked := f
+  var start := MarkTime()
+  var reader := self.FFlow.Reader
+  var all := f.Image.Bounds()
+  var window := f.Window.Clip(all)
+  if (window.Width < 60) or (window.Height < 40) then return
+
+  // the places that are known first, as they can change at any time
+  var watched := 0
+  for var o in self.Focuses do
+    if (o.Title != f.Title) or not o.Exact then continue
+    if not o.Sure() then
+      watched += 1
+      if watched > 5 then continue
+    var place := self.PlaceOf(o, f)
+    if (place.Width < 20) or (place.Height < 8) then continue
+    var lines := reader.ReadGame(f.Image.Copy(place))
+    if (lines.Len() = 0) and (o.Says != '') then
+      o.Says := ''
+      self.FMovedAt := f.Mouse
+    for var l in lines do
+      l.Bounds := l.Bounds.Offset(place.TopLeft)
+      self.Noticed(l, f)
+
+  // then what is new in the rest of the window, as far as there is time
+  if window != self.FScannedAt then
+    self.FScannedAt := window
+    self.FScanned := []
+    self.FScanned.SetLen((window.Height + PARTS - 1) div PARTS)
+    self.FPart := 0
+  for(var i := 0; i < self.FScanned.Len(); i += 1) do
+    if MarkTime() - start > READING then break
+    var k := self.FPart
+    self.FPart := (k + 1) % self.FScanned.Len()
+    // a line can be on the border of two parts
+    var part: TBox := [window.X1, Int32(window.Y1 + k * PARTS), window.X2, Int32(window.Y1 + (k + 1) * PARTS + 20)]
+    part := part.Clip(window)
+    if part.Height < 12 then continue
+    var img := f.Image.Copy(part)
+    for var l in reader.ReadGame(img, __ALL, self.FScanned[k]) do
+      l.Bounds := l.Bounds.Offset(part.TopLeft)
+      self.Noticed(l, f)
+    self.FScanned[k] := img
+
+  // smooth letters look like anything else, so they are read only where but little changed,
+  // and when the mouse stands still
+  if (last != nil) and (last.Mouse = f.Mouse) and (MarkTime() - start < READING) then self.ReadNew(last, f, window)
+  self.ShowFocus(f)
+
+// where it is on the screen, with room for a longer text
+func TFlowRecorder.PlaceOf(o: TFocus; f: TFrame): TBox
+  var place := o.Box.Offset(if(o.AtMouse) f.Mouse else f.Window.TopLeft).Expand(5)
+  place.X2 := Max(place.X2, place.X1 + 420)
+  return place.Clip(f.Window).Clip(f.Image.Bounds())
+
+// A tooltip, or the line at the bottom of a program
+func TFlowRecorder.ReadNew(last, f: TFrame; window: TBox)
+  if last.Image.Bounds() != f.Image.Bounds() then return
+  var w := f.Image.Width
+  var changed: TPointArray
+  for(var y: Int := window.Y1; y <= window.Y2; y += 1) do
+    for(var x: Int := window.X1; x <= window.X2; x += 1) do
+      if ((last.Image.P.Pixels[y * w + x] xor f.Image.P.Pixels[y * w + x]) and $E0E0E0) = 0 then continue
+      changed += Point(Int32(x), Int32(y))
+      if changed.Len() > 12000 then return
+  if changed.Len() < 40 then return
+  for var g in changed.Cluster(12, 4) do
+    var b := g.Bounds()
+    if (b.Height < 7) or (b.Height > 44) or (b.Width < 24) or (b.Width > 560) or (b.Width < b.Height) or b.Expand(4).Contains(f.Mouse) then continue
+    var place := b.Expand(4).Clip(f.Image.Bounds())
+    // nothing is seen of the screen in the meantime
+    self.FFlow.Reader.Hurry(100)
+    self.FFlow.Reader.Read(f.Image.Copy(place))
+    self.FFlow.Reader.Hurry(0)
+    for var l in self.FFlow.Reader.Lines do
+      if l.Exact or (l.Doubt > 0.7) or not __IsWords(l.Text) then continue
+      l.Bounds := l.Bounds.Offset(place.TopLeft)
+      self.Noticed(l, f)
+    return                          // one in each picture: reading takes a while
+
+func TFlowRecorder.ShowFocus(f: TFrame)
+  var places := ''
+  var says := ''
+  for var o in self.Focuses do
+    if (o.Title != f.Title) or not o.Sure() then continue
+    if o.Says != '' then says := o.Says
+    // a frame at the mouse would be on what is clicked
+    if o.AtMouse then continue
+    var b := o.Box.Offset(f.Window.TopLeft)
+    places += (if(places = '') '' else ' ') + TextOfBox(b)
+  var now := places + '|' + says
+  if now = self.FShown then return
+  self.FShown := now
+  __Tell('flow', 'focus ' + now)
+
+func TFlowRecorder.FocusText(f: TFrame; ref area: TBox): String
+  for var o in self.Focuses do
+    if (o.Title != f.Title) or not o.Exact or not o.Sure() then continue
+    var place := self.PlaceOf(o, f)
+    if (place.Width < 20) or (place.Height < 8) then continue
+    var lines := self.FFlow.Reader.ReadGame(f.Image.Copy(place))
+    if lines.Len() = 0 then continue
+    // at the mouse it is looked for around it
+    area := if(o.AtMouse) NO_BOX else place.Offset(-f.Window.X1, -f.Window.Y1)
+    return BareText(lines[0].Text)
+  return ''
+
+// The thing that is there: a button with its fill, or else a word or an icon that stands
+// on a page or a bar
+func ThingAt(img: TImage; ref pixels: TPixelsIn; place: TPoint; ref b: TBoxed; quick: Bool = False): Bool
+  Result := BoxAround(pixels, place.X, place.Y, b)
+  var o: TBox
+  if not ObjectAt(img, place, o, quick) then return Result
+  // a bar with a little X on it is not the X
+  if Result and b.Calm and ((o.Width > (b.R - b.L) * 3 + 60) or (o.Height > (b.B - b.T) * 3 + 24)) then return True
+  b.L := o.X1
+  b.T := o.Y1
+  b.R := o.X2
+  b.B := o.Y2
+  b.Calm := True
+  return True
+
+func TFlowRecorder.FrameOfRest(seen: TFrame; place: TPoint; since: Double): TFrame
+  if seen = nil then return nil
+  var pixels := PixelsIn(seen.Image.P.Pixels, seen.Image.Width, seen.Image.Height)
+  var thing: TBox := Box(place, 16, 16)
+  var b: TBoxed
+  if ThingAt(seen.Image, pixels, place, b, True) and b.Calm then
+    thing := [Min(thing.X1, Int32(b.L)), Min(thing.Y1, Int32(b.T)), Max(thing.X2, Int32(b.R)), Max(thing.Y2, Int32(b.B))]
+  thing := thing.Expand(3)
+  // it can take a moment to look calm again after the mouse was on it, so not one from
+  // right after that
+  var first: TFrame
+  for(var i := self.FFrames.High(); i >= 0; i -= 1) do
+    var f := self.FFrames[i]
+    if (f.Time > seen.Time) or thing.Contains(f.Mouse) then continue
+    if first = nil then first := f
+    var calm := True
+    for(var k := i - 1; k >= 0; k -= 1) do
+      if self.FFrames[k].Time < f.Time - 350 then break
+      if thing.Contains(self.FFrames[k].Mouse) then calm := False
+    if not calm then continue
+    // as it was before the last click is of no use, if there is another
+    if (f.Time < since) and (first.Time > since) then return first
+    // it can be taken while the thing was being drawn: a button without its text yet. One that
+    // looks the same in the picture before or after it was not
+    if self.IsWhole(i, thing) then return f
+    for(var k := i - 1; k >= 0; k -= 1) do
+      var g := self.FFrames[k]
+      if (g.Time < since) and (f.Time > since) then break
+      if thing.Contains(g.Mouse) or not self.IsWhole(k, thing) then continue
+      if self.WasSame(g, seen, thing.Clip(seen.Image.Bounds()), since) then return g
+      break
+    return f
+  return first
+
+func TFlowRecorder.IsWhole(at_: Int; thing: TBox): Bool
+  var a := self.FFrames[at_]
+  for(var k := at_ - 1; k <= at_ + 1; k += 2) do
+    if (k < 0) or (k > self.FFrames.High()) then continue
+    var b := self.FFrames[k]
+    if thing.Contains(b.Mouse) or (a.Image.Bounds() != b.Image.Bounds()) then continue
+    var area := thing.Clip(a.Image.Bounds())
+    var others := 0
+    for(var y: Int := area.Y1; y <= area.Y2; y += 1) do
+      for(var x: Int := area.X1; x <= area.X2; x += 1) do
+        var i := y * a.Image.Width + x
+        if ((a.Image.P.Pixels[i] xor b.Image.P.Pixels[i]) and $F0F0F0) != 0 then others += 1
+    if others * 200 <= area.Area then return True
+  return False
+
+func TFlowRecorder.WasSame(rest, seen: TFrame; thing: TBox; since: Double): Bool
+  var a := rest.Image
+  var b := seen.Image
+  if a.Bounds() != b.Bounds() then return False
+  var place := thing.Expand(140, 40).Clip(a.Bounds())
+  var around := Likeness(b, place.TopLeft, a.Copy(place), thing.Offset(-place.X1, -place.Y1))
+  // the same shape, also if light and dark changed places
+  var n := 0
+  var ma := 0.0
+  var mb := 0.0
+  for(var y: Int := thing.Y1; y <= thing.Y2; y += 1) do
+    for(var x: Int := thing.X1; x <= thing.X2; x += 1) do
+      ma += a.Grey(Int32(y * a.Width + x))
+      mb += b.Grey(Int32(y * a.Width + x))
+      n += 1
+  ma /= n
+  mb /= n
+  var aa := 0.0
+  var bb := 0.0
+  var ab := 0.0
+  for(var y: Int := thing.Y1; y <= thing.Y2; y += 1) do
+    for(var x: Int := thing.X1; x <= thing.X2; x += 1) do
+      var u := a.Grey(Int32(y * a.Width + x)) - ma
+      var v := b.Grey(Int32(y * a.Width + x)) - mb
+      aa += u * u
+      bb += v * v
+      ab += u * v
+  var shape := if((aa < n) or (bb < n)) 0.0 else Abs(ab) / Sqrt(aa * bb)
+  // nothing was clicked since: it is the mouse that changed it
+  if rest.Time > since + 300 then return (shape > 0.5) or (around > (if(seen.Time - rest.Time < 1500) 0.55 else 0.75))
+  return (shape > 0.7) and (around > 0.5)
+
+func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]; reach: Double = 90): TFrame
+  for(var i := self.FFrames.High(); i >= 0; i -= 1) do
+    var f := self.FFrames[i]
+    if f.Till >= time then continue
+    if away and (Hypot(Double(f.Mouse.X - place.X), Double(f.Mouse.Y - place.Y)) < reach) then continue
+    return f
+  return nil
+
+// So many pixels are others, without those around the mouse
+func Changed_(a, b: TFrame; without: TPoint; reach: Int; only: TBox = [0, 0, 99999, 99999]): Int
+  if (a = nil) or (b = nil) or (a.Image.Width != b.Image.Width) or (a.Image.Height != b.Image.Height) then return 0
+  var w := a.Image.Width
+  for(var i := 0; i < a.Image.P.Pixels.Len(); i += 1) do
+    if ((a.Image.P.Pixels[i] xor b.Image.P.Pixels[i]) and $F0F0F0) = 0 then continue
+    if not only.Contains([Int32(i % w), Int32(i div w)]) then continue
+    if (Abs(i % w - without.X) < reach) and (Abs(i div w - without.Y) < reach) then continue
+    Result += 1
+
+// -- what happens -----------------------------------------------------------------------------
+
+func TFlowRecorder.Last(): TDeed
+  return if(self.Deeds.Len() = 0) nil else self.Deeds[self.Deeds.High()]
+
+func TFlowRecorder.Begin_(kind: String; time: Double): TDeed
+  var last := self.Last()
+  if last != nil then
+    if last.After_ = nil then
+      var f := self.FrameBefore(time)
+      if (f != nil) and (f.Time > last.Stop + 60) then last.After_ := f
+  Result := new TDeed()
+  Result.Kind := kind
+  Result.Time := time
+  Result.Stop := time
+  Result.Clicks := 1
+  var often := 0
+  for(var i := self.FStirs.High(); i >= 0; i -= 1) do
+    if self.FStirs[i].Time > time then continue
+    if self.FStirs[i].Time < time - 900 then break
+    if self.FStirs[i].Count > 800 then often += 1
+  Result.Restless := often > 3
+  if last != nil then
+    self.Settled(last, time)
+    last.Next := Result
+    Result.Gap := (time - last.Stop) / 1000
+    Result.Since := last.Stop
+  self.Deeds += Result
+
+func TFlowRecorder.KeyDown_(code: Int; time: Double)
+  if code in self.FDown then return
+  self.FDown += code
+  self.FKeyFrom := time
+  if IsModifier(code) then return
+  var shift := (160 in self.FDown) or (161 in self.FDown)
+  var ctrl := (162 in self.FDown) or (163 in self.FDown)
+  var alt := 164 in self.FDown
+  var altGr := 165 in self.FDown
+  var win := (91 in self.FDown) or (92 in self.FDown)
+  var last := self.Last()
+  var typed := ''
+  if altGr and (self.FAlted[code] != '') then typed := self.FAlted[code]
+  elif not (ctrl or alt or win) then typed := if(shift) self.FShifted[code] else self.FChars[code]
+  if (code = 32) and (typed = '') and not (ctrl or alt) then typed := ' '
+  if (typed != '') and not (code in [8, 9, 13, 27]) then
+    if (last = nil) or (last.Kind != 'type') then last := self.Begin_('type', time)
+    last.Text += typed
+    last.Stop := time
+    last.After_ := nil
+    return
+  if (code = 8) and (last != nil) and (last.Kind = 'type') and (last.Text != '') then
+    var n := last.Text.Len() - 1
+    while (n > 0) and ((Ord(last.Text[n]) and $C0) = $80) do n -= 1
+    last.Text := last.Text[0..n]
+    if last.Text = '' then self.Deeds.Delete(self.Deeds.High())
+    return
+  var name := NameOfKey(code)
+  if name = '' then return
+  if alt then name := 'Alt+' + name
+  if shift then name := 'Shift+' + name
+  if ctrl then name := 'Ctrl+' + name
+  if win then name := 'Win+' + name
+  // to another program, and what is done there is not recorded
+  if self.FFlow.IsAimed() and ((name = 'Alt+Tab') or (name = 'Shift+Alt+Tab') or win) then return
+  if (name = 'Ctrl+C') and (last != nil) then
+    if (last.Kind = 'click') and (last.Clicks > 1) and (last.Button = 0) then
+      last.Kind := 'copy'
+      last.Text := if(last.Clicks = 2) 'two clicks, a word' else 'three clicks, a line'
+      return
+    if (last.Kind = 'press') and (last.Text = 'Ctrl+A') then
+      last.Kind := 'copy'
+      last.Text := 'Ctrl+A, all of it'
+      return
+    var c := self.Begin_('copy', time)
+    c.Text := 'nothing, it is selected'
+    return
+  self.Begin_('press', time).Text := name
+
+func TFlowRecorder.KeyUp_(code: Int; time: Double)
+  if not (code in self.FDown) then return
+  for(var i := self.FDown.High(); i >= 0; i -= 1) do
+    if self.FDown[i] = code then self.FDown.Delete(i)
+  if IsModifier(code) then return
+  // held down, as one walks in a game
+  var last := self.Last()
+  if (last = nil) or (time - self.FKeyFrom < 450) then return
+  var held := (time - self.FKeyFrom) / 1000
+  if (last.Kind = 'press') and (last.Time = self.FKeyFrom) then last.Hold := held
+  elif (last.Kind = 'type') and (last.Stop = self.FKeyFrom) and (NameOfKey(code) != '') then
+    last.Text := last.Text[0..last.Text.Len() - 1]
+    if last.Text = '' then self.Deeds.Delete(self.Deeds.High())
+    var d := self.Begin_('press', self.FKeyFrom)
+    d.Text := NameOfKey(code)
+    d.Hold := held
+  if self.Last() != nil then self.Last().Stop := time
+
+func TFlowRecorder.IsOutside(w: TWindowHandle): Bool
+  if self.FFlow.IsMine(w) then return False
+  __Tell('flow', 'outside ' + __WindowTitle(__RootWindow(w)))
+  return True
+
+func TFlowRecorder.Took(e: array of Int32; now: Double)
+  var time := now - e[0]
+  var place: TPoint := [e[3], e[4]]
+  self.FLast := now
+  switch e[1] of
+    case 1:
+      if (self.FHidden != 0) and (__WindowPID(__WindowAt(place, 0)) = self.FHidden) then return
+      if self.FHeld != nil then return
+      if self.IsOutside(__WindowAt(place, self.FHidden)) then return
+      var last := self.Last()
+      if (last != nil) and (last.Kind = 'click') and (last.Button = e[2]) and (time - last.Stop < 420) and
+         (Abs(place.X - last.From.X) < 6) and (Abs(place.Y - last.From.Y) < 6) then
+        last.Clicks += 1
+        self.FHeld := last
+        return
+      var seen := self.FrameBefore(time)
+      var d := self.Begin_('click', time)
+      d.Button := e[2]
+      d.From := place
+      d.Travel := self.TravelTo(place, d.Since)
+      d.Seen := seen
+      if seen != nil then d.Prior := self.FrameBefore(seen.Time)
+      d.Rest := self.FrameOfRest(seen, place, d.Since)
+      // since when it is there: the hand is never quite still, so a little on the thing is no move
+      d.Land := self.FrameBefore(time, True, place, 25)
+      d.Landed := 1e9
+      if d.Land != nil then d.Landed := time - d.Land.Till
+      if (seen != nil) and seen.Window.Contains(place) then
+        d.Title := seen.Title
+        d.Window := seen.Window
+      else
+        var w := __RootWindow(__WindowAt(place, self.FHidden))
+        d.Title := __WindowTitle(w)
+        d.Window := __WindowBounds(w)
+      self.FHeld := d
+    case 2:
+      var d := self.FHeld
+      if (d = nil) or (d.Button != e[2]) then return
+      self.FHeld := nil
+      d.Stop := time
+      d.After_ := nil
+      d.Into := place
+      if Hypot(Double(place.X - d.From.X), Double(place.Y - d.From.Y)) > 14 then d.Kind := 'drag'
+      else __Tell('flow', 'deed ' + self.Deeds.Len().ToStr())
+    case 3:
+      if e[2] = F8 then self.Stopped := True
+      elif self.FFlow.IsAimed() and self.IsOutside(GetActiveWindow()) then return
+      else
+        self.KeyDown_(e[2], time)
+        __Tell('flow', 'deed ' + self.Deeds.Len().ToStr())
+    case 4: self.KeyUp_(e[2], time)
+    case 5:
+      if (self.FHidden != 0) and (__WindowPID(__WindowAt(place, 0)) = self.FHidden) then return
+      if self.FHeld != nil then return
+      if self.IsOutside(__WindowAt(place, self.FHidden)) then return
+      var last := self.Last()
+      // the same finger on the wheel, as long as nothing else is done
+      if (last != nil) and (last.Kind = 'scroll') and (time - last.Stop < 4000) and (Abs(place.X - last.From.X) + Abs(place.Y - last.From.Y) < 120) then
+        last.Turns += e[2]
+        last.Stop := time
+        last.After_ := nil
+        return
+      var d := self.Begin_('scroll', time)
+      d.Travel := self.TravelTo(place, d.Since)
+      d.From := place
+      d.Turns := e[2]
+      var w := __RootWindow(__WindowAt(place, self.FHidden))
+      d.Title := __WindowTitle(w)
+      d.Window := __WindowBounds(w)
+      __Tell('flow', 'deed ' + self.Deeds.Len().ToStr())
+
+// -- a deed as a step ------------------------------------------------------------------------------
+
+func Number(x: Double): String
+  return FlowText(x)
+
+func TextOfBox(b: TBox): String
+  return b.X1.ToStr() + ',' + b.Y1.ToStr() + ',' + b.X2.ToStr() + ',' + b.Y2.ToStr()
+
+func TFlowRecorder.ColorFor(d: TDeed; s: TFlowStep): Bool
+  var img := d.Seen.Image
+  var pixels := PixelsIn(img.P.Pixels, img.Width, img.Height)
+  // the click was a little beside it, or it moved on
+  const BESIDE: array of TPoint := [[0, 0], [-5, 0], [5, 0], [0, -5], [0, 5], [-9, 0], [9, 0], [0, -9], [0, 9]]
+  for var off in BESIDE do
+    // If another one of the same kind is right beside it, the colour is not rare there. Then
+    // it has to be rare in a wider part of the picture. That comes before a place beside it,
+    // where there may be only its outline
+    if self.ColorFrom(d, s, OwnColors(pixels, d.From.X + off.X, d.From.Y + off.Y)) then return True
+    if self.ColorFrom(d, s, OwnColors(pixels, d.From.X + off.X, d.From.Y + off.Y, 300, 30)) then return True
+  return False
+
+func TFlowRecorder.ColorFrom(d: TDeed; s: TFlowStep; seen: array of UInt32): Bool
+  if seen.Len() < 12 then return False
+  var img := d.Seen.Image
+  var own: TColorArray
+  for var c in seen do
+    own += TColor(Int(((c and 255) shl 16) or (c and $FF00) or ((c shr 16) and 255)))
+  self.FOwn := own
+  var best := __BestColor(EColorSpace.HSL, own)
+  // a little more than what was seen: the light changes
+  best.Tolerance := Single(best.Tolerance * 1.15 + 0.5)
+  var all := img.Finder.FindColor(best)
+  if (all.Len() < 12) or (all.Len() > img.Width * img.Height div 25) then return False
+  var groups := all.Cluster(4)
+  var size := 0
+  var others := 0
+  var middle: TPoint := [img.Width div 2, img.Height div 2]
+  var mine := 1e9
+  var nearest := 1e9
+  for var g in groups do
+    var p := g.NearestPoint(d.From)
+    if Hypot(Double(p.X - d.From.X), Double(p.Y - d.From.Y)) < 12 then
+      size := Max(size, g.Len())
+      mine := g.Mean().DistanceTo(middle)
+  if size < 12 then return False
+  for var g in groups do
+    if g.Len() < Max(12, size div 4) then continue
+    others += 1
+    nearest := Min(nearest, g.Mean().DistanceTo(middle))
+  if others > 60 then return False
+  s['look.kind'] := 'colour'
+  var color: Int := best.Color
+  s['look.color'] := color.ToStr()
+  s['look.tolerance'] := Number(best.Tolerance)
+  s['look.mods'] := Number(best.Multipliers[0]) + ',' + Number(best.Multipliers[1]) + ',' + Number(best.Multipliers[2])
+  s['look.gap'] := '4'
+  SetShape(s, [ShapeAt(img, best, d.From, 4)])
+  s['look.least'] := Max(12, size div 4).ToStr()
+  s['look.pick'] := if(mine < nearest + 60) 'nearest to the middle' else 'any of them'
+  return True
+
+// What the program itself says that the mouse is on. False if it is not known where it does
+func TFlowRecorder.SayOf(s: TFlowStep; f: TFrame): Bool
+  var area: TBox
+  var text := self.FocusText(f, area)
+  if text = '' then return False
+  s['look.says'] := text
+  s['look.saysin'] := if(area.X2 > 0) TextOfBox(area) else ''
+  for var name in ['look.sign', 'clue.picture', 'clue.text', 'clue.area'] do s[name] := ''
+  return True
+
+// Without what can be another each time: the level of a monster
+func SameSaying(a, b: String): String
+  if a = b then return a
+  func Base(s: String): String
+    var i := s.IndexOf(' (')
+    return if(i > 0) s[0..i] else s
+  a := Base(a)
+  b := Base(b)
+  return if(a.Equals(b, False)) a else ''
+
+// What most of the rounds say: the longest text that six of ten begin with. Only those count
+// that are sure. '' if they do not agree
+func VoteSaying(texts: array of String; sure: array of Bool): String
+  Result := ''
+  var votes: array of String
+  for(var i := 0; i < texts.Len(); i += 1) do
+    if not sure[i] or (texts[i] = '') then continue
+    var k := texts[i].IndexOf(' (')
+    votes += if(k > 0) texts[i][0..k] else texts[i]
+  for var t in votes do
+    if t.Len() <= Result.Len() then continue
+    var many := 0
+    for var o in votes do
+      if (o.Len() >= t.Len()) and o[0..t.Len()].Equals(t, False) then many += 1
+    if many * 10 >= votes.Len() * 6 then Result := t
+
+type
+  TShape = record
+    Size: Int
+    Dense, Short, Long: Double
+
+// The shape of what has this colour at that place
+func ShapeAt(img: TImage; color: TColorTolerance; place: TPoint; gap: Single): TShape
+  var look := new TLook()
+  look.Color := color
+  return ShapeAt(img, look, place, gap)
+
+func ShapeAt(img: TImage; look: TLook; place: TPoint; gap: Single): TShape
+  var near := look.Points(img, Box(place, 160, 160).Clip(img.Bounds()))
+  if (near.Len() < 12) or (near.Len() > 40000) then return Result
+  for var g in near.Cluster(gap) do
+    if (g.Len() <= Result.Size) or (g.NearestPoint(place).DistanceTo(place) > 7) then continue
+    Result.Size := g.Len()
+    Result.Dense := g.Density()
+    SidesOf(g, Result.Short, Result.Long)
+
+// It turns, it is nearer or further away, and something can stand before it
+func SetShape(s: TFlowStep; shapes: array of TShape)
+  var least := shapes[0]
+  var most := shapes[0]
+  for var x in shapes do
+    if x.Size = 0 then return
+    least := [Min(least.Size, x.Size), Min(least.Dense, x.Dense), Min(least.Short, x.Short), Min(least.Long, x.Long)]
+    most := [Max(most.Size, x.Size), Max(most.Dense, x.Dense), Max(most.Short, x.Short), Max(most.Long, x.Long)]
+  // the more often it was seen, the better it is known
+  var slack := if(shapes.Len() = 1) 1.7 else if(shapes.Len() = 2) 1.5 else 1.35
+  s['look.short'] := ReachText(least.Short / slack - 1, most.Short * slack + 1)
+  s['look.long'] := ReachText(least.Long / slack - 1, most.Long * slack + 1)
+  s['look.dense'] := ReachText(least.Dense / slack * 100, Min(100.0, most.Dense * slack * 100))
+
+// What became different when the mouse came, if it is a thing of its own around that
+// place: the X of a window, a button, a line of a menu
+func BodyOf(ref rest, seen: TPixelsIn; place: TPoint): TBox
+  const REACH := 320
+  func Other(x, y: Int): Bool
+    var a := rest.Pixels[y * rest.Width + x]
+    var b := seen.Pixels[y * rest.Width + x]
+    return Abs(Int((a shr 16) and 255) - Int((b shr 16) and 255)) + Abs(Int((a shr 8) and 255) - Int((b shr 8) and 255)) + Abs(Int(a and 255) - Int(b and 255)) > 9
+  Result := NO_BOX
+  var l := Max(place.X - REACH, 0)
+  var t := Max(place.Y - REACH, 0)
+  var r := Min(place.X + REACH, rest.Width - 1)
+  var b := Min(place.Y + REACH, rest.Height - 1)
+  var w := r - l + 1
+  // from the nearest one
+  var start := -1
+  var near := 50
+  for(var y := Max(t, place.Y - 6); y <= Min(b, place.Y + 6); y += 1) do
+    for(var x := Max(l, place.X - 6); x <= Min(r, place.X + 6); x += 1) do
+      var far := (x - place.X) * (x - place.X) + (y - place.Y) * (y - place.Y)
+      if (far < near) and Other(x, y) then
+        near := far
+        start := (y - t) * w + x - l
+  if start < 0 then return Result
+  var done: array of UInt8
+  done.SetLen(w * (b - t + 1))
+  done[start] := 1
+  var todo: array of Int := [start]
+  var many := 0
+  var x1 := place.X
+  var y1 := place.Y
+  var x2 := place.X
+  var y2 := place.Y
+  while many < todo.Len() do
+    var x := todo[many] % w + l
+    var y := todo[many] div w + t
+    many += 1
+    x1 := Min(x1, x)
+    y1 := Min(y1, y)
+    x2 := Max(x2, x)
+    y2 := Max(y2, y)
+    for(var k := 0; k < 4; k += 1) do
+      var i := x + (if(k = 0) -1 else if(k = 1) 1 else 0)
+      var j := y + (if(k = 2) -1 else if(k = 3) 1 else 0)
+      if (i < l) or (j < t) or (i > r) or (j > b) then continue
+      var n := (j - t) * w + i - l
+      if (done[n] = 1) or not Other(i, j) then continue
+      done[n] := 1
+      todo.Append(n)
+  var wide := x2 - x1 + 1
+  var high := y2 - y1 + 1
+  if (wide < 12) or (high < 10) or (wide > 420) or (high > 130) or (many * 10 < wide * high * 6) then return Result
+  return [Int32(x1), Int32(y1), Int32(x2), Int32(y2)]
+
+func TFlowRecorder.AroundOf(d: TDeed; s: TFlowStep; img: TImage; thing: TBox; look: TLook)
+  var bounds := img.Bounds()
+  if (d.Window.X2 > d.Window.X1) and d.Window.Contains(d.From) then bounds := d.Window.Clip(bounds)
+  bounds := [Min(bounds.X1, thing.X1), Min(bounds.Y1, thing.Y1), Max(bounds.X2, thing.X2), Max(bounds.Y2, thing.Y2)]
+  var window := bounds
+  const WIDE: array of Int32 := [90, 200, 900, 900]
+  const HIGH: array of Int32 := [30, 40, 50, 160]
+  // what it lies on moves with it: a line of a list, a dialog
+  var ground: TBox
+  if GroundOf(img, thing, ground) then bounds := ground.Clip(bounds)
+  var sight := new TSight(img, [0, 0])
+  var place: TBox
+  // if there are more of them, what is at the other end of the line tells which one it is
+  for(var i := if(d.Alike) 2 else 0; i < 4; i += 1) do
+    place := thing.Expand(WIDE[i], HIGH[i]).Clip(bounds)
+    look.Around := img.Copy(place)
+    look.Hole := thing.Offset(-place.X1, -place.Y1)
+    if not d.Alike then break
+    var next := 0.0
+    for var f in look.Matches(sight, False) do
+      if f.Box.Contains(thing.Center) then continue
+      look.Fits(sight, f)
+      next := Max(next, look.Trust)
+    if next < 0.7 then break
+    // not enough: more than what it lies on
+    if place = bounds then bounds := window
+  s['look.around'] := self.Chart.AddPicture('around', look.Around.SaveToString())
+  s['look.hole'] := TextOfBox(look.Hole)
+
+func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
+  if d.Seen = nil then d.Seen := d.After_
+  if d.Seen = nil then
+    s['look.kind'] := 'place'
+    s['look.x'] := d.From.X.ToStr()
+    s['look.y'] := d.From.Y.ToStr()
+    return
+  if self.Game and self.ColorFor(d, s) then
+    self.TipOf(d, s, Box(d.From, 18, 18))
+    return
+  var img := d.Seen.Image
+  var pixels := PixelsIn(img.P.Pixels, img.Width, img.Height)
+  var b: TBoxed
+  var there := ThingAt(img, pixels, d.From, b)
+  if there and (not b.Calm) and self.ColorFor(d, s) then
+    self.TipOf(d, s, Box(d.From, 18, 18))
+    return
+  // as it is when the mouse is elsewhere, if it was there then: so it is looked for later
+  var over := True
+  var body := NO_BOX
+  if (d.Rest != nil) and (d.Rest.Image.Bounds() = img.Bounds()) then
+    var calm := PixelsIn(d.Rest.Image.P.Pixels, d.Rest.Image.Width, d.Rest.Image.Height)
+    var c: TBoxed
+    // what the mouse changes is the thing, to its sides
+    body := BodyOf(calm, pixels, d.From)
+    // the line of a list can be lit up with the button that is on it
+    // and the item of a menu that was lit up before it lies next to it
+    var lit: TBox
+    if (body.X2 > 0) and FillAt(img, d.From, lit) and body.Expand(3).Contains(lit.TopLeft) and body.Expand(3).Contains(lit.BottomRight) and (body.Area * 10 > lit.Area * 13) then body := lit.Expand(-3)
+    if (body.X2 > 0) and ThingAt(d.Rest.Image, calm, d.From, c) and c.Calm then
+      if (body.Width > (c.R - c.L) * 3 + 60) or (body.Height > (c.B - c.T) * 3 + 24) then body := NO_BOX
+    if body.X2 > 0 then
+      c.L := body.X1
+      c.T := body.Y1
+      c.R := body.X2
+      c.B := body.Y2
+      c.Calm := True
+    if ((body.X2 > 0) and (Edges(calm, c.L, c.T, c.R, c.B) >= 10)) or ((body.X2 < 0) and ThingAt(d.Rest.Image, calm, d.From, c)) then
+      if self.WasSame(d.Rest, d.Seen, [Int32(c.L), Int32(c.T), Int32(c.R), Int32(c.B)], d.Since) then
+        img := d.Rest.Image
+        b := c
+        over := False
+        there := True
+  if over and (body.X2 > 0) then
+    // it is only there when the mouse is, or was something else before
+    b.L := body.X1
+    b.T := body.Y1
+    b.R := body.X2
+    b.B := body.Y2
+    there := True
+  if not there then
+    // nothing to be seen: so far from the corner of its window
+    s['look.kind'] := 'place'
+    s['look.window'] := d.Title
+    var corner := if(d.Title = '') Point(0, 0) else d.Window.TopLeft
+    s['look.x'] := (d.From.X - corner.X).ToStr()
+    s['look.y'] := (d.From.Y - corner.Y).ToStr()
+    return
+
+  var thing: TBox := [Int32(b.L), Int32(b.T), Int32(b.R), Int32(b.B)]
+  var now := img.Copy(thing)
+  // are there others?
+  var look := new TLook()
+  look.Kind := 'picture'
+  look.Pictures := [now]
+  look.Past := True
+  var top := True
+  var left := True
+  for var f in look.Matches(new TSight(img, [0, 0]), False) do
+    if f.Box.Contains(thing.Center) then continue
+    d.Alike := True
+    if f.Box.Y1 < thing.Y1 - 3 then top := False
+    if f.Box.X1 < thing.X1 - 3 then left := False
+  if d.Alike then d.Side := if(top) 'the topmost' else if(left) 'the leftmost' else ''
+  // with the mouse on it there is no picture of now to compare with, or it is the same one
+  if over and (d.Rest != nil) and (Changed_(d.Rest, d.Seen, [-1000, -1000], 0, thing) * 20 < thing.Area) then over := False
+  if over then s['look.over'] := 'yes'
+  self.AroundOf(d, s, img, thing, look)
+  s['look.title'] := d.Title
+  if d.Window.X2 > d.Window.X1 then
+    s['look.was'] := (d.From.X - d.Window.X1).ToStr() + ',' + (d.From.Y - d.Window.Y1).ToStr() + ',' + d.Window.Width.ToStr() + ',' + d.Window.Height.ToStr()
+
+  var names := self.Chart.AddPicture('picture', now.SaveToString())
+  // and with the mouse on it, if that is another look
+  if Changed_(d.Rest, d.Seen, [-1000, -1000], 0, thing) * 5 > thing.Area then
+    var second := self.Chart.AddPicture('picture', d.Seen.Image.Copy(thing).SaveToString())
+    if second != names then names += '|' + second
+  s['look.picture'] := names
+  s['look.dx'] := (d.From.X - (thing.X1 + thing.X2 + 1) div 2).ToStr()
+  s['look.dy'] := (d.From.Y - (thing.Y1 + thing.Y2 + 1) div 2).ToStr()
+  self.TipOf(d, s, thing)
+
+  // what is written on it is its name
+  if (thing.Height <= 60) and (thing.Width <= 260) then
+    var text := self.FFlow.Reader.Read(now).Trim()
+    var fine := (text.Len() >= 2) and (text.Len() <= 30)
+    for var c in text do
+      if not (c in ['a'..'z', 'A'..'Z', '0'..'9', ' ', '-', '.', ',', '&', '!']) then fine := False
+    for var l in self.FFlow.Reader.Lines do
+      if l.Doubt > 0.7 then fine := False
+    // the step is named after it, and it can be looked for instead
+    if fine then s['look.text'] := text
+
+// A text that came when the mouse went there. It moves with the mouse, or it is at a
+// fixed place of the window
+func TFlowRecorder.IsFresh(text: String; land, seen: TFrame; ms: Double): Bool
+  if (ms > LAG) or (land = nil) or (land = seen) then return True
+  var area: TBox
+  return self.FocusText(land, area) != text
+
+func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
+  var heard := ''
+  var sure := True
+  if (s['look.kind'] = 'colour') and (d.Seen != nil) and self.SayOf(s, d.Seen) then
+    // many programs need a while to see where the mouse is now, and until then say what it was on
+    // before. The user can be faster than that
+    heard := s['look.says']
+    sure := self.IsFresh(heard, d.Land, d.Seen, d.Landed)
+    if not sure then
+      s['look.says'] := ''
+      s['look.saysin'] := ''
+  if (d.Rest = nil) or (d.Seen = nil) or (d.Rest.Image.Width != d.Seen.Image.Width) then return
+  if (s['look.kind'] = 'colour') and (self.FGlances.Len() < 150) then
+    var g := new TGlance()
+    g.Step := s
+    g.Own := self.FOwn
+    g.Heard := heard
+    g.Sure := sure
+    if self.FGlances.Len() < 9 then
+      g.Rest := d.Rest
+      g.Seen := d.Seen
+      g.Land := d.Land
+      g.Landed := d.Landed
+    else
+      // of many rounds only the thing itself is kept
+      var part := Box(d.From, 160, 160).Clip(d.Seen.Image.Bounds())
+      g.Seen := new TFrame()
+      g.Seen.Image := d.Seen.Image.Copy(part)
+      g.Seen.Mouse := d.From - part.TopLeft
+    self.FGlances.Append(g)
+  // what came because of the last click is no tooltip
+  if d.Rest.Time < d.Since + 300 then return
+  var a := d.Rest.Image
+  var b := d.Seen.Image
+  var w := b.Width
+  var changed: TPointArray
+  var skip := thing.Expand(5)
+  var before := PixelsIn(a.P.Pixels, a.Width, a.Height)
+  var after := PixelsIn(b.P.Pixels, b.Width, b.Height)
+  for(var i := 0; i < b.P.Pixels.Len(); i += 1) do
+    if ((a.P.Pixels[i] xor b.P.Pixels[i]) and $E0E0E0) = 0 then continue
+    var p: TPoint := [Int32(i % w), Int32(i div w)]
+    if skip.Contains(p) then continue
+    changed += p
+    if changed.Len() > 60000 then return        // all of the screen moves
+  if changed.Len() < 40 then return
+  var bounds := b.Bounds()
+  var near: TBox := [d.Seen.Mouse.X - 280, d.Seen.Mouse.Y - 110, d.Seen.Mouse.X + 280, d.Seen.Mouse.Y + 130]
+  var found := NO_BOX
+  var most := 0
+  var size := 0
+  for var g in changed.Cluster(12, 4) do
+    var o := g.Bounds()
+    // as a line of text, or a few
+    if (o.X1 <= skip.X2) and (o.X2 >= skip.X1) and (o.Y1 <= skip.Y2) and (o.Y2 >= skip.Y1) then continue           // the thing itself has another look
+    if (o.Height < 7) or (o.Height > 110) or (o.Width < 20) or (o.Width > 560) or (o.Width < o.Height) then continue
+    var worth := g.Len() + (if(near.Contains(o.Center)) 100000 else 0)
+    if worth > most then
+      // the line that the button is on, lit up: nothing new is written there
+      var here := o.Expand(1).Clip(b.Bounds())
+      var inkWas := Edges(before, here.X1, here.Y1, here.X2, here.Y2)
+      var ink := Edges(after, here.X1, here.Y1, here.X2, here.Y2)
+      if ink < inkWas + 12 + inkWas div 5 then continue
+      // the same shape in other colours: a button that was lit up before
+      var was := new TLook()
+      was.Kind := 'picture'
+      was.Match := 0.6
+      was.Pictures := [a.Copy(o.Clip(b.Bounds()))]
+      if was.Matches(new TSight(b.Copy(o.Clip(b.Bounds())), [0, 0]), False).Len() > 0 then continue
+      most := worth
+      found := o
+      size := g.Len()
+  // if it is but a part of what changed, then it only moves with the rest
+  if (most = 0) or (size * 2 < changed.Len()) then return
+  var crop := b.Copy(found.Expand(3).Clip(bounds))
+  s['clue.picture'] := self.Chart.AddPicture('clue', crop.SaveToString())
+  s['clue.text'] := self.FFlow.Reader.Read(crop).Trim()
+  if not near.Contains(found.Center) then
+    var corner := d.Window.TopLeft
+    s['clue.area'] := TextOfBox(found.Expand(12).Offset([-corner.X, -corner.Y]))
+
+// The pixel is the same in all of them, counted from the mouse or from the corner
+func Same(g: TGlance; others: array of TGlance; fixed: Bool; x, y: Int): Bool
+  var img := g.Seen.Image
+  for var o in others do
+    var ox := x
+    var oy := y
+    if not fixed then
+      ox += o.Seen.Mouse.X - g.Seen.Mouse.X
+      oy += o.Seen.Mouse.Y - g.Seen.Mouse.Y
+    if (ox < 0) or (oy < 0) or (ox >= img.Width) or (oy >= img.Height) then return False
+    if ((o.Seen.Image.P.Pixels[oy * img.Width + ox] xor img.P.Pixels[y * img.Width + x]) and $FFFFFF) != 0 then return False
+  return True
+
+// It looked so before the mouse came
+func WasThere(g: TGlance; others: array of TGlance; fixed: Bool; x, y: Int): Bool
+  var i := y * g.Seen.Image.Width + x
+  var p := g.Seen.Image.P.Pixels[i] and $FFFFFF
+  if (g.Rest.Image.P.Pixels[i] and $FFFFFF) = p then return True
+  if fixed then
+    for var o in others do
+      if (o.Rest.Image.P.Pixels[i] and $FFFFFF) = p then return True
+  return False
+
+// The same words for all of them
+func TFlowRecorder.AgreeOnText(same: array of TGlance): String
+  var texts: array of String
+  var sure: array of Bool
+  var area := ''
+  for var o in same do
+    texts += if(o.Step['look.says'] != '') o.Step['look.says'] else o.Heard
+    sure += o.Sure and (o.Step['look.says'] != '')
+    if o.Step['look.saysin'] != '' then area := o.Step['look.saysin']
+  Result := VoteSaying(texts, sure)
+  if Result = '' then return ''
+  for var o in same do
+    o.Step['look.says'] := Result
+    o.Step['look.saysin'] := area
+    for var name in ['look.sign', 'clue.picture', 'clue.text', 'clue.area'] do o.Step[name] := ''
+
+// Another look in some of the rounds is kept as one more that the thing can have, and is marked
+// to be asked about. Tells how many could not be kept
+func TFlowRecorder.KeepForms(steps: array of TFlowStep; kinds: array of Int; all: array of TGlance; best: TFlowStep): Int
+  const MOST := 6
+  func GlanceOf(s: TFlowStep): TGlance
+    for var g in all do
+      if g.Step = s then return g
+  // how it looked around the mouse, for the user to see
+  func Crop(s: TFlowStep): String
+    if s['look.kind'] = 'picture' then return FlowParts(s['look.picture'], '|')[0]
+    var g := GlanceOf(s)
+    if g = nil then return ''
+    return self.Chart.AddPicture('form', g.Seen.Image.Copy(Box(g.Seen.Mouse, 26, 26).Clip(g.Seen.Image.Bounds())).SaveToString())
+  var usual := LookFrom(self.Chart, best, 'look', nil)
+  // the usual look is there as well, behind something that was before it
+  func Covered(s: TFlowStep): Bool
+    if s['look.kind'] != best['look.kind'] then return False
+    if s['look.kind'] = 'picture' then return self.LooksLike(best, s)
+    if s['look.kind'] != 'colour' then return True
+    var g := GlanceOf(s)
+    if g = nil then return AlikeColor(s['look.color'].ToInt(0), best['look.color'].ToInt(0))
+    return usual.Points(g.Seen.Image, Box(g.Seen.Mouse, 12, 12).Clip(g.Seen.Image.Bounds())).Len() >= 12
+  Result := 0
+  var fits := 0
+  var groups: array of Int
+  var firsts: array of TFlowStep
+  var many: array of Int
+  for(var i := 0; i < steps.Len(); i += 1) do
+    var s := steps[i]
+    if (s = best) or Covered(s) then
+      fits += 1
+      continue
+    var k := 0
+    while (k < groups.Len()) and (groups[k] != kinds[i]) do k += 1
+    if k = groups.Len() then
+      groups += kinds[i]
+      firsts += s
+      many += 0
+    many[k] += 1
+  var of_ := ' of ' + steps.Len().ToStr()
+  var shades: array of String
+  for(var k := 0; k < groups.Len(); k += 1) do
+    var s := firsts[k]
+    var colour := s['look.kind'] = 'colour'
+    var fine := (s['look.kind'] = best['look.kind']) and (k < MOST)
+    if fine and colour then
+      // it is not the ground
+      var g := GlanceOf(s)
+      var look := LookFrom(self.Chart, s, 'look', nil)
+      fine := (g = nil) or (g.Seen.Image.Finder.FindColor(look.Color).Len() * 10 < g.Seen.Image.Width * g.Seen.Image.Height)
+    if not fine then
+      Result += many[k]
+      continue
+    var own := if(colour) s['look.color'] + ',' + s['look.tolerance'] + ',' + s['look.mods'] else ''
+    if colour then best['look.least'] := Number(Min(FlowNumber(best['look.least'], 20), FlowNumber(s['look.least'], 20)))
+    if colour and AlikeColor(s['look.color'].ToInt(0), best['look.color'].ToInt(0)) then
+      // a shade of it is the same thing without a question
+      fits += many[k]
+      shades += own
+      continue
+    if best['look.forms'] = '' then best['look.forms'] := Crop(best)
+    var picture := Crop(s)
+    if not colour then best['look.picture'] := best['look.picture'] + '|' + picture
+    AddForm(best, own, picture, many[k].ToStr() + of_)
+    best['look.ask'] := 'yes'
+  for var one in shades do best['look.also'] := (if(best['look.also'] = '') '' else best['look.also'] + '|') + one
+  if best['look.ask'] != '' then
+    var seen := FlowParts(best['look.seen'], '|')
+    seen[0] := fits.ToStr() + of_
+    best['look.seen'] := seen.Join('|')
+
+// These are the same step in rounds that vary. Each look is tried on the pictures of all rounds:
+// the one that is at the mouse in the most of them is it, and what one round alone has seen, such
+// as something that flew by, is not
+func TFlowRecorder.Agree(steps: array of TFlowStep; kinds: array of Int): Int
+  var all: array of TGlance
+  for var g in self.FGlances do
+    if g.Step in steps then all += g
+  var best := steps[0]
+  var most := -1.0
+  var tried: array of String
+  for var s in steps do
+    if (s['look.kind'] != 'colour') or (all.Len() = 0) then
+      // the look that others have too
+      var votes := 0.0
+      for var o in steps do
+        if (o['look.kind'] = s['look.kind']) and ((s['look.kind'] != 'picture') or self.LooksLike(s, o)) then votes += 1
+      if votes > most then
+        most := votes
+        best := s
+      continue
+    var name := s['look.color'] + ' ' + s['look.tolerance']
+    if name in tried then continue
+    tried += name
+    var look := LookFrom(self.Chart, s, 'look', nil)
+    var votes := 0.0
+    var elsewhere := 0.0
+    for var g in all do
+      var img := g.Seen.Image
+      if img.Finder.FindColor(look.Color, Box(g.Seen.Mouse, 12, 12).Clip(img.Bounds())).Len() < 12 then continue
+      votes += 1
+      elsewhere += Double(img.Finder.FindColor(look.Color).Len()) / (img.Width * img.Height)
+    // the ground is at the mouse in all of them as well
+    if (votes > 0) and (elsewhere / votes > 0.1) then votes := 0
+    if votes > most then
+      most := votes
+      best := s
+  Result := self.KeepForms(steps, kinds, all, best)
+  var shapes: array of TShape
+  if best['look.kind'] = 'colour' then
+    var look := LookFrom(self.Chart, best, 'look', nil)
+    for var g in all do
+      var shape := ShapeAt(g.Seen.Image, look, g.Seen.Mouse, 4)
+      if shape.Size > 0 then shapes += shape
+  self.AgreeOnText(all)
+  var says := best['look.says']
+  if (all.Len() > 0) and (VoteSaying([for var g in all do (if(g.Step['look.says'] = '') g.Heard else g.Step['look.says'])], [for var g in all do g.Sure]) = '') then says := ''
+  if shapes.Len() > 1 then SetShape(best, shapes)
+  for var s in steps do
+    if s != best then
+      for(var i := s.Names.High(); i >= 0; i -= 1) do
+        if s.Names[i].StartsWith('look.') or s.Names[i].StartsWith('clue.') then s.Forget(s.Names[i])
+      for(var i := 0; i < best.Names.Len(); i += 1) do
+        if best.Names[i].StartsWith('look.') or best.Names[i].StartsWith('clue.') then s[best.Names[i]] := best.Values[i]
+    s['look.says'] := says
+
+func TFlowRecorder.LooksLike(a, b: TFlowStep): Bool
+  for var p in LookFrom(self.Chart, a, 'look', nil).Pictures do
+    // without its edge, as another round can have taken a little more or less of it
+    var look := new TLook()
+    look.Kind := 'picture'
+    look.Match := 0.8
+    look.Pictures := [p.Copy(p.Bounds().Expand(if(Min(p.Width, p.Height) > 24) -5 else -2))]
+    for var q in LookFrom(self.Chart, b, 'look', nil).Pictures do
+      if look.Matches(new TSight(q, [0, 0]), False).Len() > 0 then return True
+  return False
+
+// The colour of a thing that was clicked more than once is made of all the times, as the
+// light was another each time
+func TFlowRecorder.SeenTwice(alike: TSameStep)
+  var done: array of TFlowStep
+  for var g in self.FGlances do
+    if g.Step in done then continue
+    var same: array of TGlance := [g]
+    var own := g.Own[0..g.Own.Len()]
+    var most := FlowNumber(g.Step['look.tolerance'], 0)
+    // the light changes from one round to the next, so the last one of them need not be like
+    // the first one, but like one of those between
+    for var o in self.FGlances do
+      if (o = g) or (o.Step in done) then continue
+      var fits := alike(g.Step, o.Step)
+      for(var k := same.High(); not fits and (k >= Max(1, same.Len() - 4)); k -= 1) do fits := alike(same[k].Step, o.Step)
+      if not fits then continue
+      same.Append(o)
+      own += o.Own
+      most := Max(most, FlowNumber(o.Step['look.tolerance'], 0))
+    if same.Len() = 1 then continue
+    // the same words for all of them
+    var says := self.AgreeOnText(same)
+    for var o in same do
+      if says != '' then break
+      if (g.Step['look.sign'] != '') or (o.Step['look.sign'] = '') then continue
+      for var name in ['look.sign', 'look.saysin', 'clue.picture', 'clue.text', 'clue.area'] do g.Step[name] := o.Step[name]
+    var best := __BestColor(EColorSpace.HSL, own)
+    best.Tolerance := Single(best.Tolerance * 1.15 + 0.5)
+    var color: Int := best.Color
+    var shapes := [for var o in same do ShapeAt(o.Seen.Image, best, o.Seen.Mouse, 4)]
+    // all shades are one colour, unless that is everywhere
+    var tooWide := False
+    if best.Tolerance > most * 2.5 + 1 then
+      for var o in same do
+        if o.Rest = nil then continue
+        tooWide := tooWide or (o.Seen.Image.Finder.FindColor(best).Len() > o.Seen.Image.Width * o.Seen.Image.Height div 40)
+    if not tooWide then self.LearnSpread(same, best)
+    for var o in same do
+      done.Append(o.Step)
+      if tooWide then continue
+      o.Step['look.color'] := color.ToStr()
+      o.Step['look.tolerance'] := Number(best.Tolerance)
+      o.Step['look.mods'] := Number(best.Multipliers[0]) + ',' + Number(best.Multipliers[1]) + ',' + Number(best.Multipliers[2])
+      SetShape(o.Step, shapes)
+
+// Without those that have no neighbours, which are there by chance
+func Solid(points: TPointArray; w, h: Int): TPointArray
+  var there: array of UInt8
+  there.SetLen((w + 2) * (h + 2))
+  for var p in points do there[(p.Y + 1) * (w + 2) + p.X + 1] := 1
+  for var p in points do
+    var i := (p.Y + 1) * (w + 2) + p.X + 1
+    var near := 0
+    for(var dy := -1; dy <= 1; dy += 1) do
+      for(var dx := -1; dx <= 1; dx += 1) do near += there[i + dy * (w + 2) + dx]
+    if near > 2 then Result += p
+
+// When all of the picture moves, one look does not tell what the tooltip is. But two do:
+// it is what was not there before, and is the same to the pixel both times, seen from the
+// mouse or from the corner of the screen. That holds for a text one can see through too,
+// and then only the letters are left
+func TFlowRecorder.TipsOfGame(alike: TSameStep)
+  // where it says so was not known yet when the first ones were done
+  for var g in self.FGlances do
+    if (g.Rest = nil) or (g.Step['look.says'] != '') or (g.Heard != '') or not self.SayOf(g.Step, g.Seen) then continue
+    g.Heard := g.Step['look.says']
+    g.Sure := self.IsFresh(g.Heard, g.Land, g.Seen, g.Landed)
+    if g.Sure then continue
+    g.Step['look.says'] := ''
+    g.Step['look.saysin'] := ''
+  for var g in self.FGlances do
+    if (g.Rest = nil) or (g.Step['look.says'] != '') then continue
+    var all: array of TGlance
+    for var o in self.FGlances do
+      if (o = g) or (o.Rest = nil) or (o.Seen.Image.Bounds() != g.Seen.Image.Bounds()) then continue
+      var far := Hypot(Double(o.Seen.Mouse.X - g.Seen.Mouse.X), Double(o.Seen.Mouse.Y - g.Seen.Mouse.Y))
+      if (far > 6) and alike(g.Step, o.Step) then all.Append(o)
+    // two others tell more than one, but one of them can be from before the tooltip came
+    var two: array of TGlance
+    for(var i := 0; i < Min(all.Len(), 2); i += 1) do two.Append(all[i])
+    if (two.Len() = 2) and self.TipLike(g, two) then continue
+    for var o in all do
+      var one: array of TGlance := [o]
+      if self.TipLike(g, one) then break
+
+// What is new in the picture and the same in all of the others
+func TFlowRecorder.TipLike(g: TGlance; others: array of TGlance): Bool
+  var img := g.Seen.Image
+  var w := img.Width
+  var h := img.Height
+  for(var fixed := 0; fixed < 2; fixed += 1) do
+    var at_ := g.Seen.Mouse
+    var area := if(fixed = 1) img.Bounds() else Box(at_, 1, 1).Expand(280, 120).Clip(img.Bounds())
+    var fresh: TPointArray
+    for(var y: Int := area.Y1; y <= area.Y2; y += 1) do
+      for(var x: Int := area.X1; x <= area.X2; x += 1) do
+        if Same(g, others, fixed = 1, x, y) and not WasThere(g, others, fixed = 1, x, y) then fresh += [Int32(x), Int32(y)]
+    if fresh.Len() > 60000 then continue
+    fresh := Solid(fresh, w, h)
+    var most := 40
+    var found := NO_BOX
+    for var c in fresh.Cluster(7) do
+      var o := c.Bounds()
+      if (c.Len() < most) or (o.Height < 6) or (o.Height > 110) or (o.Width < 20) or (o.Width > 560) or (o.Width < o.Height) then continue
+      if o.Expand(3).Contains(at_) then continue      // the thing itself
+      // what is the same by chance is thin
+      if c.Len() * 12 < o.Area then continue
+      most := c.Len()
+      found := o
+    if found.X2 < 0 then continue
+    var crop := img.Copy(found)
+    var sign := img.Copy(found)
+    // what shines through goes
+    var light := 0.0
+    var many := 0
+    for(var y: Int := found.Y1; y <= found.Y2; y += 1) do
+      for(var x: Int := found.X1; x <= found.X2; x += 1) do
+        if not Same(g, others, fixed = 1, x, y) then
+          sign.P.Pixels[(y - found.Y1) * sign.Width + x - found.X1] := ANYTHING
+          continue
+        var p := img.P.Pixels[y * w + x]
+        light += (p and 255) + ((p shr 8) and 255) + ((p shr 16) and 255)
+        many += 1
+    if many * 5 < found.Area * 4 then
+      var blank: UInt32 := if(light / Max(many, 1) > 380) $FF000000 else $FFFFFFFF
+      for(var y: Int := found.Y1; y <= found.Y2; y += 1) do
+        for(var x: Int := found.X1; x <= found.X2; x += 1) do
+          if not Same(g, others, fixed = 1, x, y) then crop.P.Pixels[(y - found.Y1) * crop.Width + x - found.X1] := blank
+    g.Step['look.sign'] := self.Chart.AddPicture('sign', sign.SaveToString())
+    g.Step['clue.picture'] := self.Chart.AddPicture('clue', crop.SaveToString())
+    g.Step['clue.text'] := self.FFlow.Reader.Read(crop).Trim()
+    if fixed = 1 then
+      var corner := g.Seen.Window.TopLeft
+      g.Step['clue.area'] := TextOfBox(found.Expand(12).Offset([-corner.X, -corner.Y]))
+      g.Step['look.saysin'] := g.Step['clue.area']
+    return True
+  return False
+
+func TFlowRecorder.LearnSpread(same: array of TGlance; color: TColorTolerance)
+  var far: array of Double
+  for var o in same do
+    var img := o.Seen.Image
+    var near := img.Finder.FindColor(color, Box(o.Seen.Mouse, 80, 80).Clip(img.Bounds()))
+    if (near.Len() < 12) or (near.Len() > 20000) then continue
+    for var g in near.Cluster(4) do
+      if (g.Len() < 12) or (g.NearestPoint(o.Seen.Mouse).DistanceTo(o.Seen.Mouse) > 7) then continue
+      far += g.NearestPoint(g.Mean()).DistanceTo(o.Seen.Mouse)
+      break
+  if far.Len() < 2 then return
+  far.Sort()
+  var spread := Max(2, Min(10, Round(far[far.Len() div 2])))
+  for var o in same do o.Step['look.spread'] := spread.ToStr()
+
+func TFlowRecorder.LearnSpot(s: TFlowStep; deeds: array of TDeed)
+  if (deeds.Len() < 2) or not (s['look.kind'] in ['picture', 'place']) then return
+  var picture := s['look.kind'] = 'picture'
+  var x := 0.0
+  var y := 0.0
+  for var d in deeds do
+    x += d.Spot.X
+    y += d.Spot.Y
+  x /= deeds.Len()
+  y /= deeds.Len()
+  var far: array of Double
+  for var d in deeds do far += Hypot(d.Spot.X - x, d.Spot.Y - y)
+  far.Sort()
+  // the places of a round that is about something else say nothing
+  if far[far.High()] > 40 then return
+  s[if(picture) 'look.dx' else 'look.x'] := Round(x).ToStr()
+  s[if(picture) 'look.dy' else 'look.y'] := Round(y).ToStr()
+  s['look.spread'] := Max(1, Min(10, Round(far[far.Len() div 2]))).ToStr()
+
+func TFlowRecorder.Effect(d: TDeed; s: TFlowStep)
+  if (d.Seen = nil) or (d.After_ = nil) then return
+  // is it a picture that moves all the time?
+  var restless := Changed_(d.Prior, d.Seen, d.From, 60) > 800
+  if s['look.kind'] = 'picture' then
+    var look := self.FFlow.LookOf(s)
+    var place: TBox := Box(d.From, 1, 1).Expand(Int32(look.Pictures[0].Width), Int32(look.Pictures[0].Height)).Clip(d.After_.Image.Bounds())
+    var found := look.Matches(new TSight(d.After_.Image.Copy(place), place.TopLeft), False)
+    var gone := found.Len() = 0
+    if not gone and (look.Around != nil) then
+      // the same X, of a window that was behind it
+      gone := True
+      look.Past := True
+      for var f in found do
+        look.Fits(new TSight(d.After_.Image, [0, 0]), f)
+        if look.Trust > 0.4 then gone := False
+      look.Past := False
+    if gone then
+      s['expect.kind'] := 'it goes away'
+      return
+  if not restless and (Changed_(d.Seen, d.After_, d.From, 40) > 1500) then s['expect.kind'] := 'the screen changes'
+
+func TFlowRecorder.Make(d: TDeed)
+  var s := self.Chart.Add(d.Kind, 0, 0)
+  self.FSteps += s
+  self.FOf += d
+  switch d.Kind of
+    case 'type': s['text'] := d.Text
+    case 'press':
+      s['keys'] := d.Text
+      if d.Hold > 0 then s['hold'] := Number(d.Hold)
+    case 'copy':
+      s['select'] := d.Text
+      var n := 0
+      for var o in self.FSteps do
+        if o.Kind.Name = 'copy' then n += 1
+      if n > 1 then s['name'] := 'text' + n.ToStr()
+      if d.Text.StartsWith('t') then self.LookFor(d, s)
+    case 'scroll':
+      s['steps'] := d.Turns.ToStr()
+      s['until'] := 'go on scrolling'
+      s['look.kind'] := 'place'
+      s['look.window'] := d.Title
+      var corner := if(d.Title = '') Point(0, 0) else d.Window.TopLeft
+      s['look.x'] := (d.From.X - corner.X).ToStr()
+      s['look.y'] := (d.From.Y - corner.Y).ToStr()
+    case 'click':
+      s['button'] := ['left', 'right', 'middle'][d.Button]
+      if (d.Clicks > 1) and (d.Button = 0) then s['button'] := 'double'
+      self.LookFor(d, s)
+      var name := if(s['look.kind'] = 'place') ['look.x', 'look.y'] else ['look.dx', 'look.dy']
+      d.Spot := [Int32(s[name[0]].ToInt(0)), Int32(s[name[1]].ToInt(0))]
+      self.Effect(d, s)
+    case 'drag':
+      self.LookFor(d, s)
+      s['dx'] := (d.Into.X - d.From.X).ToStr()
+      s['dy'] := (d.Into.Y - d.From.Y).ToStr()
+  d.Rest := nil
+  d.Land := nil
+  d.Seen := nil
+  d.Prior := nil
+  d.After_ := nil
+
+// -- all of it -----------------------------------------------------------------------------------------
+
+func TFlowRecorder.Run()
+  // the letters are made ready now, as there is no time for it later
+  self.FFlow.Reader.Read(new TImage(60, 20))
+  if self.FFlow.IsAimed() and (self.FFlow.Only = 0) then
+    // a chart that was made for a window that is closed now, or has another name
+    __Tell('flow', 'lost ' + self.FFlow.OnlyTitle)
+    self.FFlow.OnlyTitle := ''
+  self.FFlow.Focus()
+  if self.FFlow.IsAimed() then self.FTitle := __WindowTitle(__RootWindow(self.FFlow.Only))
+  __WatchInput(True)
+  self.Shoot()
+  __Tell('flow', 'recording')
+  try
+    while not self.Stopped do
+      var now := MarkTime()
+      self.Track(now)
+      var word := __EditorWord()
+      if word in ['done', 'stop'] then break
+      var e := __NextInput()
+      while e.Len() > 0 do
+        self.Took(e, now)
+        e := __NextInput()
+      var last := self.Last()
+      if (last != nil) and (last.After_ = nil) and (self.FHeld = nil) and (now - last.Stop > 1200) then
+        // not one from before it: there may have been no time for another yet
+        var newest := self.FrameBefore(now + 1)
+        if (newest != nil) and (newest.Time > last.Stop) then last.After_ := newest
+      if now - self.FFrames[self.FFrames.High()].Time >= SHOTS then
+        self.Shoot()
+        if self.FHeld = nil then self.LearnFocus()
+      elif (self.FMade < self.Deeds.Len() - 2) and ((now - self.FLast > 700) or (self.Deeds.Len() - self.FMade > 7)) then
+        // time to think
+        self.FMade += 1
+        self.FFlow.Reader.Hurry(300)
+        self.Make(self.Deeds[self.FMade - 1])
+        self.FFlow.Reader.Hurry(0)
+      else Sleep(6)
+  finally
+    __WatchInput(False)
+  if (self.Last() != nil) and (self.Last().After_ = nil) then
+    self.Shoot()
+    self.Last().After_ := self.FFrames[self.FFrames.High()]
+  self.Finish()
+
+func TFlowRecorder.Finish()
+  __Tell('flow', 'thinking')
+  if self.Last() != nil then self.Settled(self.Last(), MarkTime())
+  while self.FMade < self.Deeds.Len() do
+    self.FMade += 1
+    self.FFlow.Reader.Hurry(1500)
+    self.Make(self.Deeds[self.FMade - 1])
+  self.FFlow.Reader.Hurry(0)
+  self.FFrames := []
+  // up and down again is nothing
+  for(var i := self.FSteps.High(); i >= 0; i -= 1) do
+    if (self.FOf[i].Kind = 'scroll') and (self.FOf[i].Turns = 0) then
+      self.FSteps.Delete(i)
+      self.FOf.Delete(i)
+  var start := self.Chart.Add('start', 0, 0)
+  if self.FFlow.IsAimed() then start['window'] := self.FTitle
+  if self.FSpeeds.Len() > 0 then
+    self.FSpeeds.Sort()
+    var speed := Max(2.0, Min(40.0, self.FSpeeds[self.FSpeeds.Len() div 2]))
+    start['mouse'] := Round(speed).ToStr()
+  if self.FSways.Len() > 0 then
+    self.FSways.Sort()
+    start['sway'] := Tenth(Min(8.0, self.FSways[self.FSways.Len() div 2]))
+  var last := start
+  for var s in self.FSteps do
+    last.Yes := s.Id
+    last := s
+
+  var s_: array of TDeed
+  for(var i := 0; i < self.FSteps.Len(); i += 1) do
+    if s_.Len() <= self.FSteps[i].Id then s_.SetLen(self.FSteps[i].Id + 1)
+    s_[self.FSteps[i].Id] := self.FOf[i]
+  func Alike(a, b: TFlowStep): Bool
+    if a['look.kind'] != b['look.kind'] then return False
+    switch a['look.kind'] of
+      case 'colour':
+        // a goblin is no rock, whatever its colour is
+        if (a['look.says'] != '') and (b['look.says'] != '') and (SameSaying(a['look.says'], b['look.says']) = '') then return False
+        return AlikeColor(a['look.color'].ToInt(0), b['look.color'].ToInt(0))
+      case 'place':
+        return (Abs(FlowNumber(a['look.x'], 0) - FlowNumber(b['look.x'], 0)) < 14) and (Abs(FlowNumber(a['look.y'], 0) - FlowNumber(b['look.y'], 0)) < 14)
+    var p := LookFrom(self.Chart, a, 'look', nil)
+    var q := LookFrom(self.Chart, b, 'look', nil)
+    // one of many like it: only the same one is the same
+    if (s_[a.Id].Alike or s_[b.Id].Alike) and not SamePlace(p, q) and not SameAround(p, q) then return False
+    for var p in LookFrom(self.Chart, a, 'look', nil).Pictures do
+      for var q in LookFrom(self.Chart, b, 'look', nil).Pictures do
+        if (Abs(p.Width - q.Width) > 8) or (Abs(p.Height - q.Height) > 8) then continue
+        var look := new TLook()
+        look.Kind := 'picture'
+        look.Match := 0.85
+        look.Pictures := [p.Copy(p.Bounds().Expand(if(Min(p.Width, p.Height) > 24) -5 else -2))]
+        if look.Matches(new TSight(q, [0, 0]), False).Len() > 0 then return True
+    return False
+  self.TipsOfGame(lambda(a, b: TFlowStep): Bool
+    return Alike(a, b))
+  self.SeenTwice(lambda(a, b: TFlowStep): Bool
+    return Alike(a, b))
+  // the first line of a list, again and again: each time something else is around it
+  for(var i := 0; i < self.FSteps.Len(); i += 1) do
+    var a := self.FSteps[i]
+    if self.FOf[i].Side = '' then continue
+    for(var k := 0; k < self.FSteps.Len(); k += 1) do
+      var b := self.FSteps[k]
+      if (k = i) or (b['look.kind'] != a['look.kind']) or not Alike(a, b) then continue
+      if SameAround(LookFrom(self.Chart, a, 'look', nil), LookFrom(self.Chart, b, 'look', nil)) then continue
+      a['look.pick'] := self.FOf[i].Side
+  // where and in which window it was done says more than how it looked that time. What is clicked
+  // at the same place again and again is not the same as what is somewhere else each time
+  func Near(a, b: TFlowStep): Bool
+    var p := s_[a.Id]
+    var q := s_[b.Id]
+    if (p.Kind != q.Kind) or (AlikeTitle(p.Title, q.Title) = 0) then return False
+    var x := (p.From - p.Window.TopLeft) - (q.From - q.Window.TopLeft)
+    return Hypot(Double(x.X), Double(x.Y)) < 14
+  var near_: array of Int
+  near_.SetLen(s_.Len())
+  var most := 0
+  for var a in self.FSteps do
+    for var b in self.FSteps do
+      if Near(a, b) then near_[a.Id] += 1
+    most := Max(most, near_[a.Id])
+  func Kin(a, b: TFlowStep): Bool
+    var p := s_[a.Id]
+    var q := s_[b.Id]
+    if (p.Kind != q.Kind) or (AlikeTitle(p.Title, q.Title) = 0) then return False
+    if Near(a, b) then return True
+    return (a['look.kind'] = 'colour') and (b['look.kind'] = 'colour') and (Max(near_[a.Id], near_[b.Id]) < Max(3.0, most * 0.6))
+  var same: TSameStep := lambda(a, b: TFlowStep): Bool
+    return Alike(a, b)
+  var akin: TSameStep := lambda(a, b: TFlowStep): Bool
+    return Kin(a, b)
+  var agree: TAgree := lambda(steps: array of TFlowStep; kinds: array of Int): Int
+    return self.Agree(steps, kinds)
+  FoldLoops(self.Chart, same, akin, agree)
+  self.FGlances := []
+  self.FAll := s_
+  self.LearnTimes()
+  Arrange(self.Chart)
+
+// -- how long things take --------------------------------------------------------------------------------
+
+func TFlowRecorder.Aftermath(d: TDeed; ref delay, length: Double; ref area: TBox): Bool
+  var first, last: TStir
+  var most := 0
+  for var s in d.Stirs do
+    if s.Count < 150 then continue
+    var small := (s.Count < 2500) or (s.Box.Width * s.Box.Height < 20000)
+    // what is lit up under the mouse on its way to the next thing
+    if small and (Hypot(Double(s.Mouse.X - d.Into.X), Double(s.Mouse.Y - d.Into.Y)) > 25) then continue
+    // a button that goes down and up again is not what the click was for, if more comes later
+    if (first != nil) and (s.From - last.Time > 350) then
+      if small or (most > 2500) then break
+      first := nil
+    if first = nil then
+      first := s
+      area := s.Box
+      most := 0
+    most := Max(most, s.Count)
+    last := s
+    area := area.Combine(s.Box)
+  if first = nil then return False
+  delay := Max(0.0, first.From - d.Stop)
+  length := last.From - first.Time
+  return True
+
+func TFlowRecorder.WaitAfter(s: TFlowStep; deeds: array of TDeed)
+  var late := 0.0
+  var long := 0.0
+  var all := NO_BOX
+  var blind := False
+  for var d in deeds do
+    var delay, length: Double
+    var area: TBox
+    if d.Restless or not self.Aftermath(d, delay, length, area) then return
+    if d.Next != nil then d.Next.Waited := (delay + Max(0.0, length)) / 1000
+    late := Max(late, delay)
+    long := Max(long, length)
+    var at_ := if(d.Into.X + d.Into.Y = 0) __MousePosition() else d.Into
+    area := area.Offset(-at_.X, -at_.Y)
+    all := if(all.X2 < all.X1) area else all.Combine(area)
+    // what comes next does not look for anything
+    if (d.Next != nil) and (d.Next.Kind in ['type', 'press']) then blind := True
+  if (late < 400) and (long < 350) and not (blind and (all.Width * all.Height > 20000)) then
+    for var d in deeds do
+      if d.Next != nil then d.Next.Waited := 0
+    return
+  if late > 1600 then s['expect.wait'] := Ceil(late * 3 / 1000).ToStr()
+  var next := self.Chart.Step(s.Yes)
+  if next = nil then return
+  var w := self.Chart.Add('change', 0, 0)
+  w['wait'] := Max(5, Ceil(late * 3 / 1000)).ToStr()
+  if (all.Width < 700) and (all.Height < 500) and (s.Kind.Name = 'click') then
+    w['where'] := 'in one place'
+    w['place'] := TextOfBox(all.Expand(12))
+  w.Yes := s.Yes
+  s.Yes := w.Id
+
+func TFlowRecorder.BusyLevel(): Double
+  var all: array of Double
+  for var d in self.Deeds do
+    for var s in d.Stirs do all += s.Middle
+  if all.Len() < 15 then return 0
+  all.Sort()
+  // where the two groups are the furthest apart
+  var sum := 0.0
+  for var x in all do sum += x
+  var low := 0.0
+  var best := 0.0
+  for(var i := 1; i < all.Len(); i += 1) do
+    low += all[i - 1]
+    var a := low / i
+    var b := (sum - low) / (all.Len() - i)
+    var worth := (b - a) * (b - a) * i * (all.Len() - i)
+    if (worth <= best) or (i < 4) or (all.Len() - i < 4) then continue
+    best := worth
+    Result := if(b < a * 2 + 1.5) 0.0 else a + (b - a) * 0.4
+
+func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Double): Bool
+  var n := 0
+  var last := 0.0
+  if d.Next = nil then return False
+  for var s in d.Stirs do
+    if s.Middle < level then continue
+    n += 1
+    if n = 1 then began := Max(began, s.From - d.Stop)
+    else pause := Max(pause, s.From - last)
+    last := s.Time
+  till := last - d.Stop
+  return (n > 3) and (d.Next.Time - last > 200)
+
+func TFlowRecorder.WaitUntilDone(s: TFlowStep; deeds: array of TDeed; level: Double): Bool
+  var began, pause, till: Double
+  var n := 0
+  var all := 0
+  for var d in deeds do
+    // how long the last one took is not known
+    if d.Next = nil then continue
+    all += 1
+    var over := 0.0
+    if not self.WasBusy(d, level, began, pause, over) then continue
+    n += 1
+    till := Max(till, over)
+    d.Next.Waited := over / 1000
+  if (n = 0) or (n * 10 < all * 6) or (s.Yes = 0) then return False
+  var w := self.Chart.Add('busy', 0, 0)
+  w['level'] := Tenth(level)
+  w['quiet'] := Tenth(Max(0.8, pause * 1.5 / 1000))
+  w['begin'] := Tenth(Max(2.0, began * 2 / 1000))
+  w['wait'] := Ceil(Max(20.0, till * 3 / 1000)).ToStr()
+  w.Yes := s.Yes
+  s.Yes := w.Id
+  return True
+
+func TFlowRecorder.LearnTimes()
+  var level := if(self.Game) self.BusyLevel() else 0.0
+  // the steps that wait are added on the way
+  var steps := self.Chart.Steps[0..self.Chart.Steps.Len()]
+  func DeedsOf(s: TFlowStep): array of TDeed
+    if (s.Id >= self.FAll.Len()) or (self.FAll[s.Id] = nil) then return Result
+    Result.Append(self.FAll[s.Id])
+    for var id in s.Also do Result.Append(self.FAll[id])
+  for var s in steps do
+    var deeds := DeedsOf(s)
+    if deeds.Len() = 0 then continue
+    if s.Kind.Name = 'click' then self.LearnSpot(s, deeds)
+    if (level > 0) and (s.Kind.Name = 'click') and self.WaitUntilDone(s, deeds, level) then continue
+    if s.Kind.Name in ['click', 'press', 'drag'] then self.WaitAfter(s, deeds)
+  for var s in steps do
+    var pauses: array of Double
+    var longest := 0.0
+    for var d in DeedsOf(s) do
+      if d.Gap <= 0 then continue
+      pauses += Max(0.0, d.Gap - d.Travel - d.Waited)
+      longest := Max(longest, d.Gap)
+    if s.Kind.Name != 'copy' then s['pause'] := UsualPause(pauses)
+    // the user waited for it
+    if s.Kind.Has('look') and (longest > 7) then s['wait'] := Min(300, Round(longest * 1.5) + 5).ToStr()
+
+func SamePlace(p, q: TLook): Bool
+  return (p.WasIn.X > 0) and (Abs(p.Was.X - q.Was.X) < 14) and (Abs(p.Was.Y - q.Was.Y) < 14) and (AlikeTitle(p.Title, q.Title) != 0)
+
+func SameAround(p, q: TLook): Bool
+  if (p.Around = nil) or (q.Around = nil) then return False
+  return Likeness(q.Around, q.Hole.Center - p.Hole.Center, p.Around, p.Hole) > 0.55
+
+func RecordFlow(path: String)
+  var game := False
+  for(var i := 1; i <= __ArgCount(); i += 1) do
+    if __Arg(i) = '--game' then game := True
+  var r := new TFlowRecorder(game)
+  if not __InEditor() then print 'Recording. Press F8 to stop'
+  r.Run()
+  FileWrite(path, r.Chart.Save())
+  if r.Chart.LeftOut > 0 then __Tell('flow', 'left ' + r.Chart.LeftOut.ToStr())
+  if r.Chart.Varied > 0 then __Tell('flow', 'varied ' + r.Chart.Varied.ToStr())
+  __Tell('flow', 'recorded ' + path)
+  if not __InEditor() then print r.Deeds.Len(), 'things were done, in', path

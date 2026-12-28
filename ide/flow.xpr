@@ -1,0 +1,18 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The editor for flowcharts on its own: SimbaExpress --flow [file]
+*)
+import 'system/ui.xpr' as *
+import 'ide/host.xpr' as *
+import 'ide/look.xpr' as *
+import 'ide/settings.xpr' as *
+import 'ide/tune.xpr' as *
+import 'ide/flowedit.xpr' as *
+{$hints off}
+
+var path := if(__ArgCount() >= 2) __Arg(2) else ''
+var settings := new TSettings()
+var editor := new TFlowEditor(path, settings, FolderOf(ThisProgram()))
+UseTheme(if(settings.IsOn('dark')) 'dark' else 'light')
+editor.win.Run()

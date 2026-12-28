@@ -15,7 +15,8 @@ interface
 { What the program exits with. With Check the script is only compiled }
 function RunScript(const FileName: string; Check: Boolean): Int32;
 { The editor, which is a script too }
-function RunEditor: Int32;
+{ main.xpr is the editor for scripts, flow.xpr that for flowcharts. }
+function RunEditor(const Name: string): Int32;
 
 { library/, ide/ and Express's system/ are found from here }
 function HomeDir: string;
@@ -144,6 +145,7 @@ begin
             end;
             Express.Stop;
           end;
+        else if Copy(Line, 1, 5) = 'word ' then AddEditorWord(Copy(Line, 6));
       end;
       Line := '';
     end;
@@ -173,9 +175,22 @@ end;
 
 // The editor runs what is not saved: the text of the script is in another file then
 function TextOf(const FileName: string): string;
-var i: Int32;
+var
+  i: Int32;
+  Name: string;
 begin
   Result := FileName;
+  // a flowchart is walked by simba/flow.xpr, made by simba/flowrecord.xpr with --record,
+  // and with --try=N only the thing that step N looks for is found
+  if LowerCase(ExtractFileExt(FileName)) = '.flow' then
+  begin
+    Name := '''' + StringReplace(ExpandFileName(FileName), '''', '''''', [rfReplaceAll]) + '''';
+    for i := 3 to ParamCount do
+      if ParamStr(i) = '--record' then Exit('import ''simba/flowrecord.xpr'' as *; RecordFlow(' + Name + ')')
+      else if Copy(ParamStr(i), 1, 6) = '--try=' then
+        Exit('import ''simba/flow.xpr'' as *; TryStep(' + Name + ', ' + IntToStr(StrToIntDef(Copy(ParamStr(i), 7, MaxInt), 0)) + ')');
+    Exit('import ''simba/flow.xpr'' as *; RunFlow(' + Name + ')');
+  end;
   for i := 3 to ParamCount do
     if Copy(ParamStr(i), 1, 9) = '--source=' then Result := Copy(ParamStr(i), 10, MaxInt);
   Result := ReadFile(Result);
@@ -213,7 +228,10 @@ var
 begin
   Result := 1;
   Output := TOutput.Create;
-  Output.IsPascal := LowerCase(ExtractFileExt(FileName)) <> '.xpr';
+  case LowerCase(ExtractFileExt(FileName)) of
+    '.xpr', '.flow': Output.IsPascal := False;
+    else Output.IsPascal := True;
+  end;
   X := nil;
   try
     try
@@ -244,14 +262,14 @@ begin
   end;
 end;
 
-function RunEditor: Int32;
+function RunEditor(const Name: string): Int32;
 var X: TExpress;
 begin
   Result := 1;
   X := nil;
   try
     X := Prepare;
-    X.CompileFile(HomeDir + 'ide' + PathDelim + 'main.xpr');
+    X.CompileFile(HomeDir + 'ide' + PathDelim + Name);
     X.Run;
     Result := 0;
   except

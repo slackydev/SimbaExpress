@@ -3,7 +3,7 @@
 
   TPointArray and T2DPointArray: what is done with the points that a finder found.
 *)
-unit SimbaPoints
+unit Points
 
 interface
 {$hints off}

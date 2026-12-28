@@ -18,7 +18,11 @@ type
   // A frame on the screen that the mouse goes through: four thin windows, as not
   // every desktop can show one with a hole in it
   TScreenFrame = class
+    var Color: TColor
     private var FSides: array of TWindow
+
+    constructor Create(color: TColor = $FF4030)
+      self.Color := color
 
     func Around(a: TArea)
       const THICK := 3
@@ -31,7 +35,7 @@ type
       for(var i := 0; i < 4; i += 1) do
         if new_ then
           var side := Overlay(10, 10)
-          side.Background := $FF4030
+          side.Background := self.Color
           self.FSides.Append(side)
         var s := self.FSides[i]
         var scale := Max(s.Scale, 0.1)

@@ -68,6 +68,22 @@ begin
     end;
 end;
 
+function ClicksPass(W: TWindowId): Boolean;
+const BOTH = WS_EX_TRANSPARENT or WS_EX_LAYERED;
+begin
+  Result := GetWindowLong(W, GWL_EXSTYLE) and BOTH = BOTH;
+end;
+
+// the top window that gets a click there, or 0 if that is not known
+function HitWindow(P: se.types.TPoint): TWindowId;
+var At: Windows.TPoint;
+begin
+  At.X := P.X;
+  At.Y := P.Y;
+  Result := WindowFromPoint(At);
+  if Result <> 0 then Result := RootWindow(Result);
+end;
+
 function WindowTitle(W: TWindowId): string;
 var Buf: array[0..1023] of WideChar;
 begin
@@ -249,6 +265,14 @@ end;
 function KeyIsDown(Code: Int32): Boolean;
 begin
   Result := GetAsyncKeyState(Code) < 0;
+end;
+
+procedure DownKeys(out Down: TDownKeys);
+var Code: Int32;
+begin
+  Down := Default(TDownKeys);
+  for Code := 8 to 254 do
+    if not (Code in [16..18]) then Down[Code] := GetAsyncKeyState(Code) < 0;
 end;
 
 function KeyOfChar(C: Char; out Code, Shift: Int32): Boolean;

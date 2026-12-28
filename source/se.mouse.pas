@@ -62,6 +62,7 @@ var
   At, Last, Goal: se.types.TPoint;
   X, Y, VX, VY, WX, WY, Far, Left, Step, Speed: Double;
   Deadline, Started: QWord;
+  Due: Double; // when the next step is to be made
 
   // False when this move is over. The rest of the thread never holds the lock
   function Look: Boolean;
@@ -92,12 +93,14 @@ begin
   Far := 1;
   if Look then Far := Max(Left, 1);
   Started := GetTickCount64;
+  Due := Started;
   while Look do
   begin
     if HoldMouse then
     begin
       Sleep(10);
       Inc(Started, 10);
+      Due := GetTickCount64;
       Continue;
     end;
     if Left <= Max(M.Accuracy, 0.5) then
@@ -135,7 +138,9 @@ begin
     At.X := Round(X); At.Y := Round(Y);
     if (At.X <> Last.X) or (At.Y <> Last.Y) then MoveMouse(At);
     Last := At;
-    Sleep(Round((4 + Random * 6) * 10 / Max(M.Speed, 0.1)));
+    // some systems sleep for 16 ms at least: more steps are made at once then, for the same speed
+    Due := Max(Due + (4 + Random * 6) * 10 / Max(M.Speed, 0.1), GetTickCount64 - 40.0);
+    if Due > GetTickCount64 then Sleep(Max(1, Round(Due - GetTickCount64)));
   end;
 end;
 

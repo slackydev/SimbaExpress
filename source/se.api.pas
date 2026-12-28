@@ -15,12 +15,14 @@ uses
   xpr.Express;
 
 procedure AddNatives(Express: TExpress);
+{ An answer of the editor, for the script that asked }
+procedure AddEditorWord(const S: string);
 
 implementation
 
 uses
-  SysUtils, Process, xpr.Types,
-  se.types, se.color, se.finder, se.template, se.image, se.window, se.mouse, se.process;
+  SysUtils, Classes, Process, xpr.Types,
+  se.types, se.color, se.finder, se.template, se.image, se.window, se.mouse, se.process, se.recording;
 
 type
   PStr = ^string;
@@ -33,6 +35,7 @@ type
   PIntMatrix = ^TInt32Matrix;
   PDoubles = ^TDoubleArray;
   PSingles = ^TSingleArray;
+  PInts = ^TInt32Array;
   PPicture = ^TPicture;
   PWindowId = ^TWindowId;
   PWindows = ^TWindowArray;
@@ -238,6 +241,35 @@ procedure ProcessResult_ NATIVE;  begin PI32(Result)^ := ProcessResult(PProcess(
 procedure StopProcess_ NATIVE;    begin PProcess(Params^[0])^.Terminate(1); end;
 procedure FreeProcess_ NATIVE;    begin PProcess(Params^[0])^.Free; end;
 
+var
+  Words: TStringList;
+  WordsLock: TRTLCriticalSection;
+
+procedure AddEditorWord(const S: string);
+begin
+  EnterCriticalSection(WordsLock);
+  Words.Add(S);
+  LeaveCriticalSection(WordsLock);
+end;
+
+// the first that was not read yet, or ''
+procedure EditorWord_ NATIVE;
+begin
+  EnterCriticalSection(WordsLock);
+  if Words.Count > 0 then
+  begin
+    PStr(Result)^ := Words[0];
+    Words.Delete(0);
+  end else
+    PStr(Result)^ := '';
+  LeaveCriticalSection(WordsLock);
+end;
+
+procedure WatchInput_ NATIVE;     begin WatchInput(PBool(Params^[0])^); end;
+procedure WatchStopKey_ NATIVE;   begin WatchStopKey(PBool(Params^[0])^); end;
+procedure StopKeyPressed_ NATIVE; begin PBool(Result)^ := StopKeyPressed; end;
+procedure NextInput_ NATIVE;      begin PInts(Result)^ := NextInput; end;
+
 procedure AddNatives(Express: TExpress);
   procedure Add(const Name: string; P: Pointer);
   begin
@@ -303,6 +335,18 @@ begin
   Add('ProcessResult', @ProcessResult_);
   Add('StopProcess', @StopProcess_);
   Add('FreeProcess', @FreeProcess_);
+  Add('EditorWord', @EditorWord_);
+  Add('WatchInput', @WatchInput_);
+  Add('NextInput', @NextInput_);
+  Add('WatchStopKey', @WatchStopKey_);
+  Add('StopKeyPressed', @StopKeyPressed_);
 end;
+
+initialization
+  InitCriticalSection(WordsLock);
+  Words := TStringList.Create;
+finalization
+  Words.Free;
+  DoneCriticalSection(WordsLock);
 
 end.

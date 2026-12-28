@@ -1,0 +1,159 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  Finds the grid of an inventory, a bank or a menu of icons. After an idea of Jarl's: take
+  the background, invert it and cluster what is left. If the boxes of that fall into rows
+  and columns, one in each, there is a grid, and only then it is worth something.
+
+  A tolerance that is too low or too high leaves noise, or few boxes, so more are tried
+  and the one with the clearest grid is taken.
+
+    import 'simba/grids.xpr' as *
+    var grid: TGrid
+    if GridAt(img, [600, 300], grid) then
+      for var b in grid.Boxes do print grid.CellOf(b.Center), b
+*)
+unit Grids
+
+interface
+{$hints off}
+import 'simba/regions.xpr' as *
+import 'simba/image.xpr' as *
+{$jit max}
+
+type
+  // Lines at the same distance from each other
+  TPitch = record
+    Score, Step, First: Double      // First is the middle of a cell
+
+  TGrid = record
+    Score: Double                   // 0..1, how clear it is
+    X, Y: TPitch
+    Boxes: array of TBox            // what lies in it
+    Tolerance: Single
+
+// The column and the row of the cell at a place. They can be below zero
+func TGrid.CellOf(p: TPoint): TPoint
+func TGrid.Cell(p: TPoint): TBox
+// The thing in the same cell. False if it is empty
+func TGrid.ThingAt(p: TPoint; ref box: TBox): Bool
+// The clearest grid around a place
+func FindGrid(img: TImage; part: TBox): TGrid
+// False if there is none that is clear
+func GridAt(img: TImage; p: TPoint; ref grid: TGrid): Bool
+
+implementation
+{$hints off}
+{$jit max}
+
+const CLEAR := 0.6
+const LEAST := 26.0                 // between two cells
+const MOST := 90.0
+const TOLERANCES: array of Single := [1.6, 2.6, 3.9, 5.5, 7.3, 9.8, 13]
+
+func TGrid.CellOf(p: TPoint): TPoint
+  return [Int32(Round((p.X - self.X.First) / self.X.Step)), Int32(Round((p.Y - self.Y.First) / self.Y.Step))]
+
+func TGrid.Cell(p: TPoint): TBox
+  var c := self.CellOf(p)
+  var x := self.X.First + c.X * self.X.Step
+  var y := self.Y.First + c.Y * self.Y.Step
+  return [Int32(Round(x - self.X.Step / 2)), Int32(Round(y - self.Y.Step / 2)), Int32(Round(x + self.X.Step / 2)) - 1, Int32(Round(y + self.Y.Step / 2)) - 1]
+
+func TGrid.ThingAt(p: TPoint; ref box: TBox): Bool
+  for var b in self.Boxes do
+    if self.CellOf(b.Center) != self.CellOf(p) then continue
+    box := b
+    return True
+  return False
+
+func MiddleOf(list: array of Double): Double
+  for(var i := 1; i < list.Len(); i += 1) do
+    var v := list[i]
+    var k := i
+    while (k > 0) and (list[k - 1] > v) do
+      list[k] := list[k - 1]
+      k -= 1
+    list[k] := v
+  return list[list.Len() div 2]
+
+// The distance at which the most of them are in line, by more than there would be by chance
+func PitchOf(middles: array of Double; size: Double): TPitch
+  var n := middles.Len()
+  var best := 0.0
+  for(var step := LEAST; step < MOST; step += 0.25) do
+    var re := 0.0
+    var im := 0.0
+    for var c in middles do
+      re += Cos(c * 6.283185307 / step)
+      im += Sin(c * 6.283185307 / step)
+    var first := ArcTan2(im, re) / 6.283185307 * step
+    var reach := Max(3.0, step * 0.12)
+    var hits := 0
+    for var c in middles do
+      var off := (c - first) / step
+      if Abs(off - Round(off)) * step <= reach then hits += 1
+    var chance := 2 * reach / step
+    var score := (Double(hits) / n - chance) / (1 - chance)
+    // more than one line through each of them
+    if step < size * 0.8 then score -= 0.5
+    // of steps that are all near enough, the one where they are the best in line. A step and
+    // half of it are as good, and then it is the larger one
+    var worth := score + Hypot(re, im) / n * 0.5
+    if (score <= 0) or (worth < best) then continue
+    best := worth
+    Result := [score, step, first]
+
+// Slots with a frame of their own: the outermost regions, if most have one size
+func SlotsOf(all: TRegions): array of TBox
+  var found: array of TBox
+  for var o in all.Items do
+    var b := o.Box
+    if (b.Width < 20) or (b.Height < 20) or (b.Width > 110) or (b.Height > 110) then continue
+    var inside := False
+    for var other in all.Items do
+      var c := other.Box
+      if (c.Width > 110) or (c.Height > 110) or (c.Area <= b.Area) then continue
+      if c.Contains(b.Center) then inside := True
+    if not inside then found += b
+  if found.Len() < 6 then return Result
+  var w := MiddleOf([for var b in found do Double(b.Width)])
+  var h := MiddleOf([for var b in found do Double(b.Height)])
+  for var b in found do
+    if (Abs(b.Width - w) <= 3) and (Abs(b.Height - h) <= 3) then Result += b
+  if Result.Len() * 10 < found.Len() * 6 then Result := []
+
+func Try_(boxes: array of TBox; tolerance: Single; ref best: TGrid)
+  if (boxes.Len() < 6) or (boxes.Len() > 400) then return
+  var g: TGrid
+  g.X := PitchOf([for var b in boxes do (b.X1 + b.X2) / 2.0], MiddleOf([for var b in boxes do Double(b.Width)]))
+  g.Y := PitchOf([for var b in boxes do (b.Y1 + b.Y2) / 2.0], MiddleOf([for var b in boxes do Double(b.Height)]))
+  if (g.X.Step = 0) or (g.Y.Step = 0) then return
+  var cells: TPointArray
+  for var b in boxes do
+    var c := g.CellOf(b.Center)
+    if not (c in cells) then cells += c
+  var all := cells.Bounds()
+  var columns, rows: array of Int32
+  for var c in cells do
+    if not (c.X in columns) then columns += c.X
+    if not (c.Y in rows) then rows += c.Y
+  if (columns.Len() < 3) or (rows.Len() < 2) then return
+  // each alone in its cell, and most cells have one. A few prove little
+  var full := Double(cells.Len()) / all.Area
+  g.Score := Min(g.X.Score, g.Y.Score) * cells.Len() / boxes.Len() * Min(1.0, full / 0.6) * Min(1.0, boxes.Len() / 10.0)
+  if g.Score <= best.Score then return
+  g.Boxes := boxes
+  g.Tolerance := tolerance
+  best := g
+
+func FindGrid(img: TImage; part: TBox): TGrid
+  for var tolerance in TOLERANCES do
+    var all := new TRegions(img, tolerance, part)
+    Try_(all.Groups(10, 110), tolerance, Result)
+    Try_(SlotsOf(all), tolerance, Result)
+    if Result.Score > 0.95 then break
+
+func GridAt(img: TImage; p: TPoint; ref grid: TGrid): Bool
+  grid := FindGrid(img, Box(p, 200, 150))
+  return grid.Score >= CLEAR

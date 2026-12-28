@@ -12,7 +12,7 @@
   A font is a folder of images, 32.bmp to 126.bmp by the code of the letter: white is
   the letter, and red its shadow.
 *)
-unit SimbaOCR
+unit OCR
 
 interface
 {$hints off}
@@ -28,12 +28,25 @@ type
     var Bounds: TBox                    // of the letter and its shadow
     var Best: Int32                     // the hits of a perfect match
     var P, S, A: TIntegerArray          // the same, as places in the pixels of an image
+    var Corner: TPoint                  // a point of it with its shadow right below, near to its left
+    var Bold: Bool                      // and it is the same for the point beside that one
+    var FarP, FarS: Int32               // of P and S, those that are the furthest from it
+
+  // The letters that have the same corner
+  __TCorner = class
+    var Place: TPoint
+    var At_: Int32                      // the same, as a place in the pixels of an image
+    var Bold: Bool
+    var Glyphs: array of Int32
 
   TPixelFont = class
     var Glyphs: array of TPixelGlyph
     var SpaceWidth: Int32
     var Reach: TBox                     // all that any letter looks at
     var HasShadow: Bool
+    var Corners: Int32                  // how far from the left they are, or -1 if a letter has none
+    var Bold: Bool                      // most letters are
+    var ByCorner: array of __TCorner
     private var Stride: Int32
 
     func Find(c: Char): TPixelGlyph
@@ -45,12 +58,31 @@ type
       if self.Glyphs.Len() = 0 then raise new Exception('The font is empty')
       if width = self.Stride then return
       self.Stride := width
-      for var g in self.Glyphs do
+      self.ByCorner := []
+      var bold := 0
+      for var g in self.Glyphs do bold += if(g.Bold) 1 else -1
+      self.Bold := bold > self.Glyphs.Len() div 2
+      for(var i := 0; i < self.Glyphs.Len(); i += 1) do
+        var g := self.Glyphs[i]
         g.P := [for var p in g.Points do p.Y * width + p.X]
         g.S := [for var p in g.Shadow do p.Y * width + p.X]
         g.A := [for var p in g.Around do p.Y * width + p.X]
+        if g.P.Len() = 0 then continue
+        g.FarP := g.P[g.Points.IndexOf(g.Points.FurthestPoint(g.Corner))]
+        if g.S.Len() > 0 then g.FarS := g.S[g.Shadow.IndexOf(g.Shadow.FurthestPoint(g.Corner))]
+        var same: __TCorner
+        for var c in self.ByCorner do
+          if (c.Place = g.Corner) and (c.Bold = g.Bold) then same := c
+        if same = nil then
+          same := new __TCorner()
+          same.Place := g.Corner
+          same.Bold := g.Bold
+          same.At_ := g.Corner.Y * width + g.Corner.X
+          self.ByCorner.Append(same)
+        same.Glyphs += Int32(i)
 
     func Add(c: Char; image: TImage)
+      self.Stride := 0
       var g := new TPixelGlyph()
       g.Value := c
       g.Width := image.Width
@@ -64,8 +96,18 @@ type
         if g.Shadow.Len() > 0 then
           self.HasShadow := True
           g.Bounds := g.Bounds.Combine(g.Shadow.Bounds())
+          g.Corner := [999, 0]
+          for var p in g.Points do
+            if not (Point(p.X + 1, p.Y + 1) in g.Shadow) then continue
+            var bold := (Point(p.X + 1, p.Y) in g.Points) and (Point(p.X + 2, p.Y + 1) in g.Shadow)
+            if (bold and not g.Bold) or ((bold = g.Bold) and (p.X < g.Corner.X)) then
+              g.Corner := p
+              g.Bold := bold
+          if (self.Corners < 0) or (g.Corner.X = 999) then self.Corners := -1
+          else self.Corners := Max(self.Corners, g.Corner.X)
         else
           g.Around := g.Points.Invert(g.Bounds.Expand(1))
+          self.Corners := -1
         g.Best := g.Points.Len() + g.Shadow.Len() + g.Around.Len()
         self.Reach := self.Reach.Combine(g.Bounds.Expand(1))
       self.Glyphs += g
@@ -84,6 +126,7 @@ type
     Text: String
     Hits: Int32
     Bounds: TBox
+    Lefts: TIntegerArray                // where each letter of the text begins
 
   TPixelOCR = record
     Tolerance: Single                   // between the pixels of one letter
@@ -174,6 +217,13 @@ type
     var ShadowTol: Int32
     var Hits: Int32
     var Any: Bool
+    // Where something light has its shadow right below. There are few such places, and a
+    // letter has one near to its left, so a whole window is searched in no time
+    var Corners: array of UInt8         // 1, or 2 if the letter is bold there
+    var Shades: array of UInt8          // 1 can be a shadow, 2 can be a letter
+    var InColumn: array of Int32        // so many of them in the rows of this line
+    var Row_: Int32                     // that these are of
+    var News: array of Int32            // so many that are new, in all the rows above
 
     constructor Create(image: TImage; font: TPixelFont; ref ocr: TPixelOCR)
       self.Pixels := image.P.Pixels
@@ -191,6 +241,56 @@ type
           break
       self.Tol := if(self.White) 0.0 else Sqr(ocr.Tolerance / 100 * 441.6729559300637)
       self.ShadowTol := if(self.White) 0 else ocr.ShadowTolerance
+      if font.HasShadow and (font.Corners >= 0) then self.FindCorners()
+
+    func FindCorners()
+      self.Corners.SetLen(self.Pixels.Len())
+      self.Shades.SetLen(self.Pixels.Len())
+      self.InColumn.SetLen(self.W)
+      self.Row_ := -10000
+      // its colour can be a little darker than that of the letter's first point
+      var light: Int32 := Trunc(Max(Double(self.ShadowTol), self.ShadowTol * 2 - Sqrt(self.Tol)))
+      for(var i := 0; i < self.Pixels.Len(); i += 1) do
+        var c := self.Pixels[i]
+        self.Shades[i] := if(__Dark(c, self.ShadowTol)) 1 else if(__Dark(c, light)) 0 else 2
+      for(var i := 0; i < self.Pixels.Len() - self.W - 2; i += 1) do
+        if (self.Shades[i] != 2) or (self.Shades[i + self.W + 1] != 1) then continue
+        self.Corners[i] := 1
+        if self.Shades[i + self.W + 2] != 1 then continue
+        // both are near to the colour of the letter, so they can be twice as far from each other
+        if __Same(self.Pixels[i], self.Pixels[i + 1], self.Tol * 4) then self.Corners[i] := 2
+
+    // what a line has to have, so that it is looked at
+    func Counts(corner: UInt8): Int32
+      return if(corner = 2) 1 else if((corner = 1) and not self.Font.Bold) 1 else 0
+
+    // Only what is new since that picture is read
+    func Since(before: TImage)
+      if (self.Corners.Len() = 0) or (before.Width != self.W) or (before.Height != self.H) then return
+      self.News.SetLen(self.H + 1)
+      var n := 0
+      for(var y := 0; y < self.H; y += 1) do
+        for(var x := 0; x < self.W; x += 1) do
+          var i := y * self.W + x
+          if (self.Counts(self.Corners[i]) = 1) and (((self.Pixels[i] xor before.P.Pixels[i]) and $FFFFFF) != 0) then n += 1
+        self.News[y + 1] := n
+
+    // the rows that a letter of this line looks at. False if there is nothing in them
+    func ToRow(y: Int32): Bool
+      var a := Max(0, y + self.Font.Reach.Y1)
+      var b := Min(self.H - 1, y + self.Font.Reach.Y2)
+      if (self.News.Len() > 0) and (self.News[b + 1] = self.News[a]) then return False
+      func Add_(row: Int32; by: Int32)
+        if (row < 0) or (row >= self.H) then return
+        for(var x := 0; x < self.W; x += 1) do self.InColumn[x] := self.InColumn[x] + by * self.Counts(self.Corners[row * self.W + x])
+      if y = self.Row_ + 1 then
+        Add_(y + self.Font.Reach.Y1 - 1, -1)
+        Add_(y + self.Font.Reach.Y2, 1)
+      elif y != self.Row_ then
+        for(var x := 0; x < self.W; x += 1) do self.InColumn[x] := 0
+        for(var k := a; k <= b; k += 1) do Add_(k, 1)
+      self.Row_ := y
+      return True
 
     // how well a letter fits, -1 if it does not
     func Compare(g: TPixelGlyph; from: Int32): Int32
@@ -215,6 +315,23 @@ type
     func Match(x, y: Int32): TPixelGlyph
       Result := nil
       var room := if(self.Font.HasShadow) 0 else 1
+      if self.Corners.Len() > 0 then
+        var from := y * self.W + x
+        var which := -1
+        for var c in self.Font.ByCorner do
+          if (y + c.Place.Y < 0) or (y + c.Place.Y >= self.H) or (x + c.Place.X >= self.W) or (self.Corners[from + c.At_] < (if(c.Bold) 2 else 1)) then continue
+          for var i in c.Glyphs do
+            var g := self.Font.Glyphs[i]
+            if (g.Best < self.Hits) or ((g.Best = self.Hits) and (i >= which)) then continue
+            if (x + g.Bounds.X1 < 0) or (y + g.Bounds.Y1 < 0) or (x + g.Bounds.X2 >= self.W) or (y + g.Bounds.Y2 >= self.H) then continue
+            if (self.Shades[from + g.FarP] != 2) or (self.Shades[from + g.FarS] != 1) then continue
+            var n := self.Compare(g, from)
+            // of two that fit as well the first one, whatever their corners are
+            if (n > self.Hits) or ((n = self.Hits) and (i < which)) then
+              self.Hits := n
+              which := i
+              Result := g
+        return Result
       for var g in self.Font.Glyphs do
         if g.Best <= self.Hits then continue
         if (x + g.Bounds.X1 < room) or (y + g.Bounds.Y1 < room) or (x + g.Bounds.X2 + room >= self.W) or (y + g.Bounds.Y2 + room >= self.H) then continue
@@ -226,6 +343,13 @@ type
     // the columns where no letter can start: all that it would look at is one colour
     func PlainColumns(y: Int32): TBooleanArray
       Result.SetLen(self.W)
+      if self.Corners.Len() > 0 then
+        var near := 0
+        for(var x := 0; x < self.W; x += 1) do
+          near := 0
+          for(var k := x; k <= Min(x + self.Font.Corners, self.W - 1); k += 1) do near += self.InColumn[k]
+          Result[x] := near = 0
+        return Result
       var r := self.Font.Reach
       var y1 := Max(0, y + r.Y1)
       var y2 := Min(self.H - 1, y + r.Y2)
@@ -243,6 +367,7 @@ type
 
     func Row(ref ocr: TPixelOCR; x, y, maxX: Int32; whole: Bool): TPixelOCRMatch
       if (self.W = 0) or (self.H = 0) or (y < -self.Font.Reach.Y2) or (y >= self.H) then return Result
+      if (self.Corners.Len() > 0) and not self.ToRow(y) then return Result
       x := Max(x, 0)
       maxX := Min(maxX, self.W - 1)
       var plain := self.PlainColumns(y)
@@ -252,7 +377,8 @@ type
           if (ocr.MaxWalk != 0) and (space >= ocr.MaxWalk) then break
           if (ocr.MaxLen != 0) and (Result.Text.Len() >= ocr.MaxLen) then break
         self.Hits := 0
-        var g := if(plain[x]) nil else self.Match(x, y)
+        // right after a letter there can be one that is not bold, such as '
+        var g := if(plain[x] and ((Result.Text = '') or (space > 6) or (self.Corners.Len() = 0))) nil else self.Match(x, y)
         if g = nil then
           space += 1
           x += 1
@@ -274,8 +400,11 @@ type
             Result.Bounds := b
           else
             Result.Bounds := Result.Bounds.Combine(b)
-            if space >= self.Font.SpaceWidth then Result.Text += ' '
+            if space >= self.Font.SpaceWidth then
+              Result.Text += ' '
+              Result.Lefts += x - space
           Result.Text += g.Value
+          Result.Lefts += x
           Result.Hits += self.Hits
         space := 0
         x += g.Bounds.Width
@@ -313,8 +442,10 @@ func __LooksLikeText(s: String): Bool
     if c.IsAlphaNum or '%&#$[]{}@!?'.Contains('' + c) then n += 1
   return (n > 0) and (n >= s.Len() div 2)
 
-func TPixelOCR.RecognizeLines(image: TImage; font: TPixelFont; bounds: TBox = __ALL): TStringArray
+// before: only the lines where something is another than in that picture. For letters with a shadow
+func TPixelOCR.RecognizeLines(image: TImage; font: TPixelFont; bounds: TBox = __ALL; before: TImage = nil): TStringArray
   var r := new __TReading(image, font, self)
+  if before != nil then r.Since(before)
   self.Matches := nil
   var rows := r.Rows(self, bounds, True)
   for(var i := 0; i < rows.Len(); i += 1) do

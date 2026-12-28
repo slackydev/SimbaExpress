@@ -38,6 +38,10 @@ function ActivateWindow(W: TWindowId): Boolean;
   the frame that is dragged about to pick a window is one too. }
 function WindowAt(P: TPoint; NotOf: Int32): TWindowId;
 
+{ Clicks on it go to what is behind it, as with the overlays that graphics drivers and
+  chat programs lay over the whole screen. }
+function ClicksPass(W: TWindowId): Boolean;
+
 { The pixels of a box that is inside of the window, from its top left corner.
   False if the system would not say. }
 function CaptureWindow(W: TWindowId; const B: TBox; Dest: PPixel): Boolean;
@@ -48,6 +52,11 @@ procedure MouseButton(Button: EMouseButton; Down: Boolean);
 function MouseIsDown(Button: EMouseButton): Boolean;
 procedure Key(Code: Int32; Down: Boolean);
 function KeyIsDown(Code: Int32): Boolean;
+type
+  TDownKeys = array[0..511] of Boolean;
+{ All keys that are down now, by their codes, as KeyOfChar has them. Shift, control and
+  alt are those of the left (160, 162, 164) and the right (161, 163, 165). }
+procedure DownKeys(out Down: TDownKeys);
 { The key that types a character, and whether shift (1), control (2) or alt (4)
   are held for it. False if the layout has none. }
 function KeyOfChar(C: Char; out Code, Shift: Int32): Boolean;
@@ -69,7 +78,7 @@ function WindowAt(P: se.types.TPoint; NotOf: Int32): TWindowId;
   function Holds(W: TWindowId): Boolean;
   var B: TBox;
   begin
-    if not WindowIs(W, EWindowInfo.VISIBLE) then Exit(False);
+    if not WindowIs(W, EWindowInfo.VISIBLE) or ClicksPass(W) then Exit(False);
     B := WindowBounds(W);
     Result := (P.X >= B.X1) and (P.X <= B.X2) and (P.Y >= B.Y1) and (P.Y <= B.Y2);
   end;
@@ -78,9 +87,14 @@ var
   All: TWindowArray;
   i: Int32;
   Deeper: Boolean;
+  Hit: TWindowId;
 begin
   Result := DesktopWindow;
-  All := TopWindows;
+  All := nil;
+  // the system knows best which one a click goes to
+  Hit := HitWindow(P);
+  if (Hit <> 0) and ((NotOf = 0) or (WindowPID(Hit) <> NotOf)) then Result := Hit
+  else All := TopWindows;
   for i := High(All) downto 0 do
     if Holds(All[i]) and ((NotOf = 0) or (WindowPID(All[i]) <> NotOf)) then
     begin

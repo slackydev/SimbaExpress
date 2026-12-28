@@ -1,0 +1,113 @@
+// The target: two programs that look the same, and only one of them is to be used. Another
+// window lies in front of it, and what is done elsewhere is not recorded
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-target-' + GetProcessID().ToStr() + '.log'])
+const CHART := LOG + '.flow'
+var desk := new TTarget()
+
+func Papers(names, log: String): TRunningProcess
+  FileWrite(log, '')
+  Result := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/papers.xpr', log, names])
+  var w: TWindowHandle
+  for var name in names.Split(',') do
+    Check(WaitUntil(lambda(): Bool => FindWindow(name, w), 50, 60000), name + ' opens')
+    w.Activate()
+  Sleep(500)
+
+func Named(name: String): TWindowHandle
+  FindWindow(name, Result)
+
+// a place in a window, without the title and the frame that it has in Windows
+func In_(name: String; x, y: Int32): TPoint
+  var b := Named(name).GetBounds()
+  var frame := Int32(Max(0, Int(b.Width) - 380) div 2)
+  return [b.X1 + frame + x, b.Y2 - frame - 219 + y]
+
+func Told(log: String): String
+  return FileRead(log).Trim().Replace(#10, ' | ')
+
+func ClickAt(p: TPoint)
+  ref desk
+  desk.MouseTeleport([1000, 700])
+  Sleep(500)
+  desk.MouseTeleport(p)
+  Sleep(300)
+  desk.MouseClick()
+  Sleep(600)
+
+var ours := Papers('Letter,Memo,Report', LOG)
+var others := Papers('Diary,Sketch,Notes', LOG + '2')
+var letter := Named('Letter')
+Check(letter != 0, 'the letter is there')
+
+// recorded in one of them: what is clicked in another program is not in the chart
+desk.MouseTeleport([1000, 700])
+var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record', '--target=' + letter.ToStr()])
+var said := ''
+func Started(): Bool
+  ref said
+  said += recorder.ReadString()
+  return said.Contains('flow recording')
+Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
+Sleep(400)
+var paper: TPoint := In_('Notes', 200, 120)
+ClickAt(paper)
+Named('Letter').Activate()
+Sleep(400)
+ClickAt(In_('Letter', 338, 38))
+__Key(119, True)
+Sleep(60)
+__Key(119, False)
+Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 30000), 'the recording ends')
+Check(Told(LOG) = 'closed Letter', 'what was done: ' + Told(LOG))
+var c := new TFlowChart()
+c.Load(FileRead(CHART))
+var clicks := 0
+for var s in c.Steps do
+  if s.Kind.Name = 'click' then clicks += 1
+Check(clicks = 1, 'only what was done in the target is recorded, these many clicks: ' + clicks.ToStr())
+Check(c.Start()['window'] = 'Letter', 'the chart knows its window: ' + c.Start()['window'])
+ours.Terminate()
+others.Terminate()
+
+// what looks the same in another program is not found, though it is on the screen
+others := Papers('Diary,Sketch,Notes', LOG + '2')
+ours := Papers('Invoice,Memo,Report', LOG)
+c := new TFlowChart()
+c.Add('start', 0, 0)
+var click := c.Add('click', 0, 0)
+c.Start().Yes := click.Id
+var from := In_('Sketch', 326, 30)
+var x: TBox := [from.X, from.Y, from.X + 26, from.Y + 18]
+click['look.picture'] := c.AddPicture('x', desk.GetImage(x).SaveToString())
+click['look.pick'] := 'the leftmost'
+click['wait'] := '3'
+c.Start()['window'] := 'Sketch'
+Named('Memo').Activate()
+Sleep(400)
+var flow := new TFlow(c)
+flow.Log := False
+var sight := flow.See([0, 0, -1, -1])
+Check(sight != nil, 'it sees something')
+Check(flow.IsMine(Named('Sketch')) and not flow.IsMine(Named('Memo')), 'which windows are its own')
+Check(flow.Run(), 'it runs')
+Sleep(500)
+Check(Told(LOG) = '', 'nothing was done in the other program: ' + Told(LOG))
+Check(Told(LOG + '2').StartsWith('closed '), 'and it was in this one: ' + Told(LOG + '2'))
+
+c.Start()['window'] := 'A window that is not there'
+click['wait'] := '0.3'
+flow := new TFlow(c)
+flow.Log := False
+said := ''
+try
+  flow.Run()
+except on e: Exception do said := e.Message
+Check(said.Contains('is not open'), 'it says that the window is not there: ' + said)
+ours.Terminate()
+others.Terminate()
+Done()
