@@ -73,6 +73,7 @@ type
     var Stirs: array of TStir       // what happened until the next one
     var Restless: Bool              // things moved before it as well: a game, or a film
     var Next: TDeed
+    var Spot: TPoint                // where it was clicked, from the middle of the thing or the corner of its window
     var Waited: Double              // seconds of the gap before it that a step of its own waits for
     var Side: String                // if it was the topmost or the leftmost of them
 
@@ -128,7 +129,8 @@ type
     private var FAll: array of TDeed          // what each step was made of, by its number
     private var FMouseAt, FMovedFrom: TPoint  // the way that the mouse is on, or was on the last time
     private var FMoveStart, FMoveEnd, FSampled: Double
-    private var FSpeeds: array of Double      // of the mouse, as TTargetOptions counts it
+    private var FSpeeds, FSways: array of Double   // of the mouse, as TTargetOptions counts them
+    private var FWay: TPointArray             // that the mouse took
     private var FChars, FShifted, FAlted: array of String   // what a key types
 
     constructor Create(game: Bool = False)
@@ -155,7 +157,7 @@ func TFlowRecorder.Aftermath(d: TDeed; ref delay, length: Double; ref area: TBox
 func TFlowRecorder.WaitAfter(s: TFlowStep; deeds: array of TDeed)
 // Seconds as '0.3 - 0.5 - 1.2', without the breaks that the user made
 func UsualPause(all: array of Double): String
-// More than this and the character is doing something. 0 if that cannot be told
+// More than this and something is going on in the middle. 0 if that cannot be told
 func TFlowRecorder.BusyLevel(): Double
 // Something went on in the middle after it, and the user went on when it was over
 func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Double): Bool
@@ -196,6 +198,9 @@ func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
 func TFlowRecorder.TipsOfGame(alike: TSameStep)
 func TFlowRecorder.TipLike(g: TGlance; others: array of TGlance): Bool
 func TFlowRecorder.SeenTwice(alike: TSameStep)
+// How far from the middle of the thing it was clicked, in all of the rounds
+func TFlowRecorder.LearnSpread(same: array of TGlance; color: TColorTolerance)
+func TFlowRecorder.LearnSpot(s: TFlowStep; deeds: array of TDeed)
 func TFlowRecorder.Effect(d: TDeed; s: TFlowStep)
 func TFlowRecorder.Run()
 func TFlowRecorder.Finish()
@@ -301,9 +306,11 @@ func TFlowRecorder.Track(now: Double)
   if p != self.FMouseAt then
     if now - self.FMoveEnd > 130 then
       self.FMovedFrom := self.FMouseAt
+      self.FWay := []
       // a picture was taken just now: then it is not known when it began
       self.FMoveStart := if(now - self.FSampled > 70) 0.0 else self.FSampled
     self.FMouseAt := p
+    self.FWay += p
     self.FMoveEnd := now
   self.FSampled := now
 
@@ -315,6 +322,11 @@ func TFlowRecorder.TravelTo(place: TPoint; since: Double): Double
   // so long it takes with the usual speed, which is 10. A look around on the way is no speed
   if (far < 80) or (took < 40) or (took > 2500) then return Result
   self.FSpeeds += (30 + far * 0.67) / took * 10
+  // how far it was from the straight line. A wind of 1 is about 2 % of the distance
+  if (far < 150) or (self.FWay.Len() < 6) then return Result
+  var off := 0.0
+  for var p in self.FWay do off := Max(off, DistToLine(p, self.FMovedFrom, place))
+  self.FSways += off / far * 100 / 1.9
 
 func TFlowRecorder.Settled(d: TDeed; till: Double)
   d.Stirs := []
@@ -1090,12 +1102,19 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
 func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
   if (s['look.kind'] = 'colour') and (d.Seen != nil) then self.SayOf(s, d.Seen)
   if (d.Rest = nil) or (d.Seen = nil) or (d.Rest.Image.Width != d.Seen.Image.Width) then return
-  if (s['look.kind'] = 'colour') and (self.FGlances.Len() < 9) then
+  if (s['look.kind'] = 'colour') and (self.FGlances.Len() < 150) then
     var g := new TGlance()
     g.Step := s
-    g.Rest := d.Rest
-    g.Seen := d.Seen
     g.Own := self.FOwn
+    if self.FGlances.Len() < 9 then
+      g.Rest := d.Rest
+      g.Seen := d.Seen
+    else
+      // of many rounds only the thing itself is kept
+      var part := Box(d.From, 160, 160).Clip(d.Seen.Image.Bounds())
+      g.Seen := new TFrame()
+      g.Seen.Image := d.Seen.Image.Copy(part)
+      g.Seen.Mouse := d.From - part.TopLeft
     self.FGlances.Append(g)
   // what came because of the last click is no tooltip
   if d.Rest.Time < d.Since + 300 then return
@@ -1180,8 +1199,13 @@ func TFlowRecorder.SeenTwice(alike: TSameStep)
     var same: array of TGlance := [g]
     var own := g.Own[0..g.Own.Len()]
     var most := FlowNumber(g.Step['look.tolerance'], 0)
+    // the light changes from one round to the next, so the last one of them need not be like
+    // the first one, but like one of those between
     for var o in self.FGlances do
-      if (o = g) or (o.Step in done) or not alike(g.Step, o.Step) then continue
+      if (o = g) or (o.Step in done) then continue
+      var fits := alike(g.Step, o.Step)
+      for(var k := same.High(); not fits and (k >= Max(1, same.Len() - 4)); k -= 1) do fits := alike(same[k].Step, o.Step)
+      if not fits then continue
       same.Append(o)
       own += o.Own
       most := Max(most, FlowNumber(o.Step['look.tolerance'], 0))
@@ -1207,9 +1231,16 @@ func TFlowRecorder.SeenTwice(alike: TSameStep)
     best.Tolerance := Single(best.Tolerance * 1.15 + 0.5)
     var color: Int := best.Color
     var shapes := [for var o in same do ShapeAt(o.Seen.Image, best, o.Seen.Mouse, 4)]
+    // all shades are one colour, unless that is everywhere
+    var tooWide := False
+    if best.Tolerance > most * 2.5 + 1 then
+      for var o in same do
+        if o.Rest = nil then continue
+        tooWide := tooWide or (o.Seen.Image.Finder.FindColor(best).Len() > o.Seen.Image.Width * o.Seen.Image.Height div 40)
+    if not tooWide then self.LearnSpread(same, best)
     for var o in same do
       done.Append(o.Step)
-      if best.Tolerance > most * 2.5 + 1 then continue
+      if tooWide then continue
       o.Step['look.color'] := color.ToStr()
       o.Step['look.tolerance'] := Number(best.Tolerance)
       o.Step['look.mods'] := Number(best.Multipliers[0]) + ',' + Number(best.Multipliers[1]) + ',' + Number(best.Multipliers[2])
@@ -1234,12 +1265,12 @@ func Solid(points: TPointArray; w, h: Int): TPointArray
 func TFlowRecorder.TipsOfGame(alike: TSameStep)
   // where it says so was not known yet when the first ones were done
   for var g in self.FGlances do
-    if g.Step['look.says'] = '' then self.SayOf(g.Step, g.Seen)
+    if (g.Rest != nil) and (g.Step['look.says'] = '') then self.SayOf(g.Step, g.Seen)
   for var g in self.FGlances do
-    if g.Step['look.says'] != '' then continue
+    if (g.Rest = nil) or (g.Step['look.says'] != '') then continue
     var all: array of TGlance
     for var o in self.FGlances do
-      if (o = g) or (o.Seen.Image.Bounds() != g.Seen.Image.Bounds()) then continue
+      if (o = g) or (o.Rest = nil) or (o.Seen.Image.Bounds() != g.Seen.Image.Bounds()) then continue
       var far := Hypot(Double(o.Seen.Mouse.X - g.Seen.Mouse.X), Double(o.Seen.Mouse.Y - g.Seen.Mouse.Y))
       if (far > 6) and alike(g.Step, o.Step) then all.Append(o)
     // two others tell more than one, but one of them can be from before the tooltip came
@@ -1303,6 +1334,40 @@ func TFlowRecorder.TipLike(g: TGlance; others: array of TGlance): Bool
     return True
   return False
 
+func TFlowRecorder.LearnSpread(same: array of TGlance; color: TColorTolerance)
+  var far: array of Double
+  for var o in same do
+    var img := o.Seen.Image
+    var near := img.Finder.FindColor(color, Box(o.Seen.Mouse, 80, 80).Clip(img.Bounds()))
+    if (near.Len() < 12) or (near.Len() > 20000) then continue
+    for var g in near.Cluster(4) do
+      if (g.Len() < 12) or (g.NearestPoint(o.Seen.Mouse).DistanceTo(o.Seen.Mouse) > 7) then continue
+      far += g.NearestPoint(g.Mean()).DistanceTo(o.Seen.Mouse)
+      break
+  if far.Len() < 2 then return
+  far.Sort()
+  var spread := Max(2, Min(10, Round(far[far.Len() div 2])))
+  for var o in same do o.Step['look.spread'] := spread.ToStr()
+
+func TFlowRecorder.LearnSpot(s: TFlowStep; deeds: array of TDeed)
+  if (deeds.Len() < 2) or not (s['look.kind'] in ['picture', 'place']) then return
+  var picture := s['look.kind'] = 'picture'
+  var x := 0.0
+  var y := 0.0
+  for var d in deeds do
+    x += d.Spot.X
+    y += d.Spot.Y
+  x /= deeds.Len()
+  y /= deeds.Len()
+  var far: array of Double
+  for var d in deeds do far += Hypot(d.Spot.X - x, d.Spot.Y - y)
+  far.Sort()
+  // the places of a round that is about something else say nothing
+  if far[far.High()] > 40 then return
+  s[if(picture) 'look.dx' else 'look.x'] := Round(x).ToStr()
+  s[if(picture) 'look.dy' else 'look.y'] := Round(y).ToStr()
+  s['look.spread'] := Max(1, Min(10, Round(far[far.Len() div 2]))).ToStr()
+
 func TFlowRecorder.Effect(d: TDeed; s: TFlowStep)
   if (d.Seen = nil) or (d.After_ = nil) then return
   // is it a picture that moves all the time?
@@ -1353,6 +1418,8 @@ func TFlowRecorder.Make(d: TDeed)
       s['button'] := ['left', 'right', 'middle'][d.Button]
       if (d.Clicks > 1) and (d.Button = 0) then s['button'] := 'double'
       self.LookFor(d, s)
+      var name := if(s['look.kind'] = 'place') ['look.x', 'look.y'] else ['look.dx', 'look.dy']
+      d.Spot := [Int32(s[name[0]].ToInt(0)), Int32(s[name[1]].ToInt(0))]
       self.Effect(d, s)
     case 'drag':
       self.LookFor(d, s)
@@ -1421,6 +1488,9 @@ func TFlowRecorder.Finish()
     self.FSpeeds.Sort()
     var speed := Max(2.0, Min(40.0, self.FSpeeds[self.FSpeeds.Len() div 2]))
     start['mouse'] := Round(speed).ToStr()
+  if self.FSways.Len() > 0 then
+    self.FSways.Sort()
+    start['sway'] := Tenth(Min(8.0, self.FSways[self.FSways.Len() div 2]))
   var last := start
   for var s in self.FSteps do
     last.Yes := s.Id
@@ -1613,6 +1683,7 @@ func TFlowRecorder.LearnTimes()
   for var s in steps do
     var deeds := DeedsOf(s)
     if deeds.Len() = 0 then continue
+    if s.Kind.Name = 'click' then self.LearnSpot(s, deeds)
     if (level > 0) and (s.Kind.Name = 'click') and self.WaitUntilDone(s, deeds, level) then continue
     if s.Kind.Name in ['click', 'press', 'drag'] then self.WaitAfter(s, deeds)
   for var s in steps do
@@ -1638,7 +1709,20 @@ func AlikeColor(a, b: Int): Bool
   var d: array of Double
   for(var i := 0; i < 3; i += 1) do d += Double((a shr (i * 8)) and 255) - Double((b shr (i * 8)) and 255)
   var light := (d[0] + d[1] + d[2]) / 3
-  return (Abs(light) < 26) and (Abs(d[0] - light) + Abs(d[1] - light) + Abs(d[2] - light) < 18)
+  if (Abs(light) < 26) and (Abs(d[0] - light) + Abs(d[1] - light) + Abs(d[2] - light) < 18) then return True
+  // a shade of it: all three are less by the same factor
+  var p, q: array of Double
+  for(var i := 0; i < 3; i += 1) do
+    p += Double((a shr (i * 8)) and 255)
+    q += Double((b shr (i * 8)) and 255)
+  var sa := p[0] + p[1] + p[2]
+  var sb := q[0] + q[1] + q[2]
+  if Min(sa, sb) < 90 then return False
+  var other := 0.0
+  for(var i := 0; i < 3; i += 1) do other += Abs(p[i] / sa - q[i] / sb)
+  // there are many greys, and they are not all the same thing
+  var plain := (Max(p[0], Max(p[1], p[2])) - Min(p[0], Min(p[1], p[2]))) * 3 / sa < 0.25
+  return (other < 0.06) and (Min(sa, sb) / Max(sa, sb) > (if(plain) 0.8 else 0.55))
 
 func RecordFlow(path: String)
   var game := False
@@ -1648,5 +1732,6 @@ func RecordFlow(path: String)
   if not __InEditor() then print 'Recording. Press F8 to stop'
   r.Run()
   FileWrite(path, r.Chart.Save())
+  if r.Chart.LeftOut > 0 then __Tell('flow', 'left ' + r.Chart.LeftOut.ToStr())
   __Tell('flow', 'recorded ' + path)
   if not __InEditor() then print r.Deeds.Len(), 'things were done, in', path

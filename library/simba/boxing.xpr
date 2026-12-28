@@ -27,7 +27,12 @@ func BoxAround(ref p: TPixelsIn; x, y: Int; ref box: TBoxed): Bool
 func Edges(ref p: TPixelsIn; l, t, r, b: Int): Int
 // The next larger one that is calm, for a thing that is there more than once
 func Wider(ref p: TPixelsIn; ref box: TBoxed; most: Int = 420): Bool
-// Colours that are on a thing and not beside it: $RRGGBB, for BestColor
+// Without those that got in by chance. The shades of a thing are neighbours, a chain from its
+// dark side to its lit one, and what is left of the ground or of an outline is a small group
+// of its own. The first ones count the most
+func MainColors(colors: array of UInt32): array of UInt32
+// Colours that are on a thing and not beside it: $RRGGBB, for BestColor. Those at the place
+// itself come first
 func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60; share: Int = 150): array of UInt32
 
 implementation
@@ -136,6 +141,42 @@ func Wider(ref p: TPixelsIn; ref box: TBoxed; most: Int = 420): Bool
   Trim_(p, box)
   return True
 
+func MainColors(colors: array of UInt32): array of UInt32
+  // cells of 16 x 16 x 16, and the weight of what is in each
+  var keys: array of Int
+  var weight: array of Double
+  var cell: array of Int
+  for(var n := 0; n < colors.Len(); n += 1) do
+    var c := colors[n]
+    var key := Int(((c shr 12) and $F00) or ((c shr 8) and $F0) or ((c shr 4) and $F))
+    var k := 0
+    while (k < keys.Len()) and (keys[k] != key) do k += 1
+    if k = keys.Len() then
+      keys.Append(key)
+      weight.Append(0.0)
+    weight[k] += 1 / (1 + Double(n) * 3 / colors.Len())
+    cell.Append(k)
+  // which cells touch each other
+  var group: array of Int
+  for(var i := 0; i < keys.Len(); i += 1) do group.Append(-1)
+  var worth: array of Double
+  for(var i := 0; i < keys.Len(); i += 1) do
+    if group[i] >= 0 then continue
+    var todo: array of Int := [i]
+    group[i] := worth.Len()
+    worth.Append(0.0)
+    for(var t := 0; t < todo.Len(); t += 1) do
+      var a := keys[todo[t]]
+      worth[worth.High()] += weight[todo[t]]
+      for(var k := 0; k < keys.Len(); k += 1) do
+        if (group[k] >= 0) or (Abs((a shr 8) - (keys[k] shr 8)) > 1) or (Abs(((a shr 4) and 15) - ((keys[k] shr 4) and 15)) > 1) or (Abs((a and 15) - (keys[k] and 15)) > 1) then continue
+        group[k] := group[i]
+        todo.Append(k)
+  var most := 0.0
+  for var w in worth do most := Max(most, w)
+  for(var n := 0; n < colors.Len(); n += 1) do
+    if worth[group[cell[n]]] >= most * 0.2 then Result.Append(colors[n])
+
 func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60; share: Int = 150): array of UInt32
   // the colours near the place, and how often each is far from it, in 12 bits
   var often: array of Int
@@ -152,11 +193,13 @@ func OwnColors(ref p: TPixelsIn; x, y: Int; around: Int = 60; share: Int = 150):
       all += 1
   var b := Around_(p, x, y, 5, 5)
   var list, rest: array of UInt32
-  for(var j := b.T; j <= b.B; j += 1) do
-    for(var i := b.L; i <= b.R; i += 1) do
-      var c := p.Pixels[j * p.Width + i] and $FFFFFF
-      if often[Key(c)] * share < all then list.Append(c)
-      rest.Append(c)
+  for(var far := 0; far <= 5; far += 1) do
+    for(var j := b.T; j <= b.B; j += 1) do
+      for(var i := b.L; i <= b.R; i += 1) do
+        if Max(Abs(i - x), Abs(j - y)) != far then continue
+        var c := p.Pixels[j * p.Width + i] and $FFFFFF
+        if often[Key(c)] * share < all then list.Append(c)
+        rest.Append(c)
   // what is everywhere has no colour of its own
   if list.Len() * 4 < rest.Len() then list := []
-  return list
+  return MainColors(list)

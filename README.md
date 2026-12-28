@@ -50,9 +50,17 @@ press Record, do the work once or a few times, press F8, and there is a chart of
   mouse came. Of many that look the same it takes the one that has the same things around it, in the same line and window.
 - **What was done over and over is a loop.** Texts that were another each time become its list. For work that
   repeats, record it two or three times: that also shows what stays the same.
+  The rounds need not be the same: a step that some of them do not have is asked for, and what was done only once is left out.
+- **It keeps to its target.** Choose a window at the top, or have one chosen in Simba: only that window, with its menus and
+  dialogs, is looked at, clicked in and recorded.
+- **It waits for what happens, and not for a time.** The recorder sees what a click changes, how late and for how long, and
+  adds "Wait for a change" or "Wait until it is done" where it matters. Nothing is clicked while it still slides in.
+- **It has your pace.** The pauses between the steps and the way the mouse goes are yours. A pause has a least, a usual and
+  a most when there was more than one round, and a break in one of them does not count. Start can turn the pauses off.
 - **Games.** Say when you start to record that things move there. Colours are looked for then, and what shows up at
   the mouse tells the right thing from another one of the same colour. It is found by comparing the clicks, so
-  record at least two on the same kind of thing. The shape counts as well: how much of it is filled, and the short and
+  record at least two on the same kind of thing. The shades of all rounds become one colour, and where on the thing you
+  click is learned from them too. The shape counts as well: how much of it is filled, and the short and
   the long side of the smallest box around it, however it is turned.
 - **It learns where to read.** While you record it reads what is new on the screen as the mouse moves. A place that says
   something else each time gets a green frame, and what it says is in the bar at the top. The bold letters with a shadow of
@@ -80,6 +88,7 @@ press Record, do the work once or a few times, press F8, and there is a chart of
 |---|---|
 | `--run work.flow` | runs a chart without the editor |
 | `--run work.flow --record` | records until F8. `--game`: things move there |
+| `--target=N`, `--window=Title` | only this window is looked at and recorded |
 
 What is typed while it records is in the file as it is, so do not record a password. The chart is a control of Express, `Flowchart()` of `system/ui.xpr`,
 for programs of any kind.

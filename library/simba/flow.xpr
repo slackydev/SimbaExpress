@@ -36,6 +36,7 @@ type
     Box: TBox
     Spot: TPoint                    // to click on
     Match: Double                   // 0..1
+    Room: Double                    // so far around the spot it is still the thing
 
   // At least and at most. 0 and 0 is anything
   TReach = record
@@ -67,6 +68,8 @@ type
     var Window: String              // only in a window with this title
     var Area: TBox                  // of the screen or the window. (0, 0, -1, -1) is all
     var Beside: TPoint              // the spot is so far from the middle
+    var Spread: Double              // it is clicked so far around the spot. 0: as the thing has room
+    var Stray: TPoint               // where this time
     var Failed: TPointArray         // these were tried and nothing happened
     var Last: TFound                // where it was the last time
     private var FTry: Int           // which other size is next
@@ -226,10 +229,10 @@ func PauseFrom(text: String): Double
 func Shifted(a, b: TSight; without: TBox): Int
 // The part of the screen that a step waits in
 func TFlow.WaitArea(s: TFlowStep): TBox
-// How much of the picture is another one, in %: what moves in a game. Its size has to be the same
+// How much of the picture is another one, in %. Its size has to be the same
 func Bustle(a, b: TImage): Double
 // Waits as long as there is more going on in there than level, in %. 0: more than half of what
-// there was. It is done when it was calm for so long, as there are breaks between two swings
+// there was. It is done when it was calm for so long, as such things have breaks
 func TFlow.IsDone(area: TBox; level, quiet, within, seconds: Double): Bool
 // Something in there is not as it was before the last click
 func TFlow.HasChanged(area: TBox; seconds: Double): Bool
@@ -395,6 +398,19 @@ func HasShape(tpa: TPointArray; look: TLook): Bool
     if not look.Short.Has(short) or not look.Long.Has(long) then return False
   return look.Dense.IsAny() or look.Dense.Has(tpa.Density())
 
+// How large a circle around the place is on it, up to 10
+func RoomOn(tpa: TPointArray; at_: TPoint): Double
+  var many: array of Int
+  many.SetLen(11)
+  for var p in tpa do
+    var d := Hypot(Double(p.X - at_.X), Double(p.Y - at_.Y))
+    if d <= 10 then many[Ceil(d)] += 1
+  var sum := many[0]
+  for(var r := 1; r <= 10; r += 1) do
+    sum += many[r]
+    if sum < 0.8 * 3.14 * r * r then break
+    Result := r
+
 func FindBlobs(img: TImage; look: TLook): array of TFound
   var tpa := img.Finder.FindColor(look.Color)
   // a colour that is everywhere is not one to look for
@@ -406,6 +422,7 @@ func FindBlobs(img: TImage; look: TLook): array of TFound
     // on it, even if there is a hole in the middle
     f.Spot := g.NearestPoint(g.Mean())
     f.Match := 1
+    f.Room := RoomOn(g, f.Spot)
     Result += f
 
 // Lines of text on the screen are rows of edges that are near to each other
@@ -668,6 +685,7 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   Result.Part := s[name + '.part']
   Result.Near := s[name + '.near']
   Result.Pick := s[name + '.pick']
+  Result.Spread := FlowNumber(s[name + '.spread'], 0)
   Result.Window := s[name + '.window']
   Result.Title := s[name + '.title']
   Result.Over := s[name + '.over'] = 'yes'
@@ -824,6 +842,10 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
           v := f.Match * 100 + self.Fits(sight, f)
           if tells.Len() > 0 then v += tells[i] * (if(found.Len() = 2) 150 else 250)
           trusts += self.Trust
+    if f.Room = 0 then
+      // the matched picture is the thing. Not at its edge, if it is not clicked there
+      f.Room := Min(8.0, Min(f.Box.Width, f.Box.Height) / 5)
+      f.Room := Max(0.0, Min(f.Room, Min(f.Box.Width / 2 - Abs(self.Beside.X), f.Box.Height / 2 - Abs(self.Beside.Y)) - 2))
     f.Spot := f.Spot + self.Beside + sight.Offset
     f.Box := f.Box.Offset(sight.Offset)
     for var p in self.Failed do
@@ -1236,7 +1258,7 @@ func TFlow.Settle(look: TLook)
 func TFlow.GoTo(look: TLook)
   var goal := look.Last.Spot
   var mouse := new TASyncMouse(self.Screen)
-  mouse.Move(goal)
+  mouse.Move(goal + look.Stray)
   // the button beside it looks the same, and this one is lit up when the mouse comes to it
   var reach := if(look.Kind = 'picture') Max(12.0, Min(look.Last.Box.Width, look.Last.Box.Height) * 0.6) else 90.0
   if look.Kind != 'place' then
@@ -1254,17 +1276,27 @@ func TFlow.GoTo(look: TLook)
             look.Last := f
         if (near > 1.5) and (near < reach) then
           goal := look.Last.Spot
-          mouse.Destination := goal
+          mouse.Destination := goal + look.Stray
       Sleep(15)
   mouse.Wait(self.Screen.Options.MouseTimeout)
 
 // The mouse is on it, and what shows up there says that it is the right one. If not,
 // it goes on to the next that looks like it
+// Another pixel of it each time, and most are near to the spot
+func StrayFrom(look: TLook): TPoint
+  var room := look.Last.Room
+  if look.Kind = 'place' then room := if(look.Spread > 0) look.Spread else 2.0
+  elif look.Spread > 0 then room := Min(room, look.Spread)
+  var far := RandomLeft(0.0, room)
+  var turn := Random() * 2 * PI
+  return [Int32(Round(Cos(turn) * far)), Int32(Round(Sin(turn) * far))]
+
 func TFlow.PointAt(look: TLook; seconds: Double): Bool
   for(var n := 0; n < 14; n += 1) do
     if not self.Find(look, seconds) then return False
     for(var again := 0; again < 4; again += 1) do
       self.Settle(look)
+      look.Stray := StrayFrom(look)
       var sight := self.See(look.Last.Box)
       self.GoTo(look)
       if not self.HasMoved(look, sight) then break
@@ -1514,7 +1546,9 @@ func TFlow.Use(chart: TFlowChart)
   self.Screen := new TTarget()
   self.Screen.Options.KeyPressMin := 8
   self.Screen.Options.KeyPressMax := 40
-  if chart.Start() != nil then self.Screen.Options.MouseSpeed := Max(1.0, Min(100.0, FlowNumber(chart.Start()['mouse'], 10)))
+  if chart.Start() != nil then
+    self.Screen.Options.MouseSpeed := Max(1.0, Min(100.0, FlowNumber(chart.Start()['mouse'], 10)))
+    self.Screen.Options.MouseWind := Max(0.0, Min(10.0, FlowNumber(chart.Start()['sway'], 3)))
   self.Reader := new TTextReader()
   for var p in chart.Pictures do
     if p.Says = '' then continue

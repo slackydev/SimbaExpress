@@ -719,6 +719,7 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     parts.Append(Titled_('Of the window', self.Line_(s, 'look.window', 'Empty is the whole screen')))
     parts.Append(Text('It goes there without looking. It is better to say how the thing looks.').Style('hint'))
   else
+    parts.Append(Titled_('Click so far around the spot, in pixels', self.Line_(s, 'look.spread', 'As much as fits on it')))
     var picks := ['the best one', 'the largest', 'nearest to the mouse', 'nearest to the middle', 'the topmost', 'the leftmost', 'any of them']
     parts.Append(Titled_('If there are more of them, take', self.Choice(s, 'look.pick', picks, picks)))
     var around := self.Chart.Picture(s['look.around'])
@@ -1213,6 +1214,8 @@ func TFlowEditor.Told(what, text: String)
     case 'deed':
       self.FDid := rest + (if(rest = '1') ' thing' else ' things') + ' so far. F8 ends it'
       if self.FBarText != nil then self.FBarText.Text := self.FDid + self.FReads
+    case 'left':
+      self.win.Toast(rest + (if(rest = '1') ' thing was' else ' things were') + ' done in one round only, and left out of the loop', 'info', 8000)
     case 'outside':
       if self.FBarText != nil then self.FBarText.Text := 'Not in ' + self.FAimer.Caption + ', so it is not recorded'
     case 'thinking':

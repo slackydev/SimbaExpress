@@ -128,6 +128,7 @@ type
     var Steps: array of TFlowStep
     var Pictures: array of TFlowPicture
     var Folder: String               // where its files are, for one that was saved
+    var LeftOut: Int                 // things that FoldLoops found to be no part of the loop
 
     func Add(kind: String; x, y: Double): TFlowStep
       if FlowKind(kind) = nil then raise new Exception('There is no step "' + kind + '"')
@@ -327,7 +328,8 @@ type
       return list
 
 
-// Steps that were done two or more times in a row become a loop. What was typed
+// Steps that were done two or more times in a row become a loop, also if the rounds differ
+// a little. What was typed
 // differs from one time to the next: that is the list. Same tells if two steps look
 // for the same thing. True if there was something to fold
 type TSameStep = lambda(TFlowStep, TFlowStep): Bool
@@ -428,6 +430,7 @@ func FlowKinds(): array of TFlowKind
   Kind('Begin', 'start', 'Start', 'play', 'Here it begins', 'go', '',
     [Field('window', 'Only in the window with this title', 'line', '', 'Empty is the target of the editor, or all of the screen'),
      Field('mouse', 'Speed of the mouse', 'number', '10', '10 is usual, and 20 is twice as fast'),
+     Field('sway', 'How curved its way is', 'number', '3', '0 is straight, 3 is usual'),
      Field('pace', 'Pauses between the steps', 'as the steps say|none, as fast as it can', 'as the steps say')])
   Kind('Begin', 'seen', 'Whenever this shows up', 'bell',
     'For what can come at any time, such as a message in the way. If a step cannot go on and this is there, the steps after this one are done first', 'then', '',
@@ -452,12 +455,12 @@ func FlowKinds(): array of TFlowKind
   Kind('Do', 'still', 'Wait until it stands still', 'pause', 'Waits as long as something moves, such as a menu that slides in. Without a red wire it goes on when the time is over', DONE, 'it still moves',
     [Field('where', 'Where', PLACES, 'everywhere'), place, Field('quiet', 'Nothing moves for, in seconds', 'number', '0.3'),
      Field('wait', 'Wait up to, in seconds', 'number', '5')])
-  Kind('Do', 'busy', 'Wait until it is done', 'refresh', 'For a game: waits as long as something is going on in a part of the window, such as what your character does in the middle of it', DONE, 'it goes on and on',
+  Kind('Do', 'busy', 'Wait until it is done', 'refresh', 'Waits as long as something is going on in a part of the picture: a bar that fills, a machine at work, the figure that you steer', DONE, 'it goes on and on',
     [Field('where', 'Where', 'in the middle|around the mouse|in one place', 'in the middle'),
      Field('size', 'So wide and high, in pixels', 'number', '120'),
      Field('place', 'The place, counted from the middle of the window', 'line', '', 'left, top, right, bottom'),
      Field('level', 'It is busy when so much of it changes, in %', 'number', '', 'Empty: less than half of what it was'),
-     Field('quiet', 'It is done after so many calm seconds', 'number', '1.2', 'Longer than the break between two swings'),
+     Field('quiet', 'It is done after so many calm seconds', 'number', '1.2', 'Longer than the breaks in what goes on there'),
      Field('begin', 'It begins within, in seconds', 'number', '3'),
      Field('wait', 'Wait up to, in seconds', 'number', '60')])
   Kind('Do', 'wait', 'Wait a while', 'clock', 'It is better to wait for something: "Is it there?" does', DONE, '',
@@ -580,6 +583,202 @@ func SameDeed(a, b: TFlowStep; same: TSameStep; ref differs: Bool): Bool
     case 'open':   return a['what'] = b['what']
   return False
 
+type
+  // Steps in a row that do the same: how many times is another matter
+  __TRun = record
+    Class_, From, Many: Int
+  // A stretch of the recording as rounds of the same few runs
+  __TRounds = record
+    From, Size: Int                  // the first of them, in runs
+    Till: Int                        // the run after the last one
+    Rounds, Worth, Deeds: Int
+
+// What was done, by its class: 0, 1, 2 .. The same class is the same step
+func ClassesOf(line: array of TFlowStep; same: TSameStep): array of Int
+  var members: array of array of Int
+  for(var i := 0; i < line.Len(); i += 1) do
+    var found := -1
+    var differs: Bool
+    for(var c := 0; (found < 0) and (c < members.Len()); c += 1) do
+      // it changes little by little from one round to the next, as the light does
+      var m := members[c]
+      for(var k := m.High(); (found < 0) and (k >= Max(0, m.Len() - 4)); k -= 1) do
+        if SameDeed(line[m[k]], line[i], same, differs) then found := c
+      if (found < 0) and (m.Len() > 4) and SameDeed(line[m[0]], line[i], same, differs) then found := c
+    if found < 0 then
+      var fresh: array of Int
+      members.Append(fresh)
+      found := members.High()
+    members[found].Append(i)
+    Result.Append(found)
+
+// How many rounds there are if one round is runs[from..from + size]. A step can be missing in
+// some of them, or something else come in between: a message, or another try
+func RoundsOf(runs: array of __TRun; from, size: Int): __TRounds
+  Result.From := from
+  Result.Size := size
+  var place: array of Int                    // of each class in the round, or -1
+  for var r in runs do
+    while place.Len() <= r.Class_ do place.Append(-1)
+  for(var i := 0; i < size; i += 1) do
+    if place[runs[from + i].Class_] >= 0 then return Result
+    place[runs[from + i].Class_] := i
+  Result.Rounds := 1
+  Result.Till := from + size
+  Result.Worth := size
+  for(var i := 0; i < size; i += 1) do Result.Deeds += runs[from + i].Many
+  var at_ := from + size
+  while at_ < runs.Len() do
+    var last := -1
+    var matched := 0
+    var others := 0
+    var deeds := 0
+    var i := at_
+    while i < runs.Len() do
+      var k := place[runs[i].Class_]
+      if (k >= 0) and (k <= last) then break
+      if k < 0 then others += 1
+      else
+        last := k
+        matched += 1
+      deeds += runs[i].Many
+      i += 1
+    // what comes after the last round is no part of it
+    if i = runs.Len() then
+      while (i > at_) and (place[runs[i - 1].Class_] < 0) do
+        i -= 1
+        others -= 1
+        deeds -= runs[i].Many
+    var wrong := size - matched + others
+    var open_ := (i = runs.Len()) and (last < size - 1) and (others = 0) and (matched = last + 1) and (matched > 0)
+    if (wrong > Max(1, size div 3)) or (matched * 10 < size * 6) or (size < 3) and (wrong > 0) then
+      // the user stopped in the middle of a round
+      if open_ and (Result.Rounds > 1) then Result.Till := i
+      return Result
+    if not open_ then Result.Rounds += 1
+    Result.Till := i
+    Result.Worth += matched - 2 * wrong
+    Result.Deeds += deeds
+    at_ := i
+
+// Rounds that are not all the same. True if there are any, and they are one loop now
+func FoldLoose(chart: TFlowChart; line: array of TFlowStep; same: array of Int; than: Int): Bool
+  // a form has more than one text, or Tab: which one it is, the step before it says
+  var classes: array of Int
+  var pairs: array of Int
+  for(var i := 0; i < line.Len(); i += 1) do
+    var c := same[i] * 2000
+    if (i > 0) and (line[i].Kind.Name in ['type', 'press']) then c += same[i - 1] + 1
+    var k := 0
+    while (k < pairs.Len()) and (pairs[k] != c) do k += 1
+    if k = pairs.Len() then pairs.Append(c)
+    classes.Append(k)
+  var runs: array of __TRun
+  for(var i := 0; i < line.Len(); i += 1) do
+    var last := runs.High()
+    if (last >= 0) and (runs[last].Class_ = classes[i]) and (line[i].Kind.Name != 'type') then runs[last].Many += 1
+    else
+      var r: __TRun := [classes[i], i, 1]
+      runs.Append(r)
+  var best: __TRounds
+  for(var size := 2; size <= Min(60, runs.Len()); size += 1) do
+    for(var from := 0; from + size <= runs.Len(); from += 1) do
+      var r := RoundsOf(runs, from, size)
+      if (r.Rounds < 2) or (r.Worth <= best.Worth) then continue
+      // two rounds that differ can be anything
+      if (r.Rounds = 2) and (r.Worth < size * 2) then continue
+      best := r
+  if (best.Rounds < 2) or (best.Deeds <= than) then return False
+
+  // all rounds of each step
+  var first := best.From
+  var place: array of Int
+  for var r in runs do
+    while place.Len() <= r.Class_ do place.Append(-1)
+  for(var i := 0; i < best.Size; i += 1) do place[runs[first + i].Class_] := i
+  var all: array of array of Int             // runs
+  all.SetLen(best.Size)
+  for(var i := first; i < best.Till; i += 1) do
+    var k := place[runs[i].Class_]
+    if k >= 0 then all[k].Append(i)
+    else chart.LeftOut += runs[i].Many
+  var after := if(best.Till < runs.Len()) line[runs[best.Till].From].Id else 0
+  var before := if(runs[first].From > 0) line[runs[first].From - 1] else chart.Start()
+
+  // the ways into each part, and the wires that lead out of it to the next
+  var loops: array of TFlowStep
+  var ins: array of Int
+  var outs: array of TFlowStep               // their green wire goes to the next part
+  var nos: array of TFlowStep                // or their red one, if there is
+  var kept: array of Int
+  for(var k := 0; k < best.Size; k += 1) do
+    var s := line[runs[first + k].From]
+    var most := 0
+    var least := 1000
+    var sum := 0
+    for var i in all[k] do
+      most := Max(most, runs[i].Many)
+      least := Min(least, runs[i].Many)
+      sum += runs[i].Many
+      for(var n := 0; n < runs[i].Many; n += 1) do
+        var o := line[runs[i].From + n]
+        if o != s then s.Also += o.Id
+    var looks := s.Kind.Has('look') and s.HasLook() and (s['look.kind'] in ['picture', 'text'])
+    // the user did it in a few rounds, and nothing says when
+    var rare := all[k].Len() < best.Rounds
+    if rare and not looks and (all[k].Len() * 2 < best.Rounds) then
+      chart.LeftOut += sum
+      continue
+    kept += s.Id
+    if s.Kind.Name = 'type' then
+      var list := ''
+      var differs := False
+      for var i in all[k] do
+        var text := line[runs[i].From]['text']
+        differs := differs or (text != s['text'])
+        list += (if(list = '') '' else NL) + text
+      if differs then
+        var each := chart.Add('each', 0, 0)
+        each['list'] := list
+        each['name'] := if(loops.Len() = 0) 'item' else 'item' + (loops.Len() + 1).ToStr()
+        s['text'] := '%' + each['name'] + '%'
+        loops.Append(each)
+    var ask: TFlowStep
+    if looks and (rare or (most != least)) then
+      ask := chart.Add('there', 0, 0)
+      for(var n := 0; n < s.Names.Len(); n += 1) do
+        if Find_(s.Names[n], 'look.', 0) = 0 then ask[s.Names[n]] := s.Values[n]
+      ask['wait'] := '1.5'
+      s.Yes := if(most > 1) ask.Id else 0
+    elif most > 1 then
+      ask := chart.Add('times', 0, 0)
+      // as often as it was needed in most of the rounds
+      ask['count'] := Int(Round(Double(sum) / all[k].Len())).ToStr()
+      s.Yes := ask.Id
+    if ask != nil then ask.Yes := s.Id
+    ins += if(ask = nil) s.Id else ask.Id
+    outs += if((ask = nil) or (s.Yes = 0)) s else nil
+    nos += ask
+  if loops.Len() = 0 then
+    var often := chart.Add('times', 0, 0)
+    often['count'] := best.Rounds.ToStr()
+    loops.Append(often)
+
+  // what is not one of them goes
+  for(var i := runs[first].From; i < runs[best.Till - 1].From + runs[best.Till - 1].Many; i += 1) do
+    if not (line[i].Id in kept) then
+      line[i].Yes := 0
+      chart.Remove(line[i])
+  if before != nil then before.Yes := loops[0].Id
+  for(var i := 0; i < loops.Len(); i += 1) do
+    loops[i].Yes := if(i + 1 < loops.Len()) loops[i + 1].Id else ins[0]
+    loops[i].No := after
+  for(var i := 0; i < ins.Len(); i += 1) do
+    var next := if(i + 1 < ins.Len()) ins[i + 1] else loops[0].Id
+    if outs[i] != nil then outs[i].Yes := next
+    if nos[i] != nil then nos[i].No := next
+  return True
+
 // Text that has % in it is not to be taken for a name
 func FoldLoops(chart: TFlowChart; same: TSameStep): Bool
   // the steps as they were done, in a line
@@ -587,9 +786,13 @@ func FoldLoops(chart: TFlowChart; same: TSameStep): Bool
   var at_ := chart.Start()
   if at_ = nil then return False
   at_ := chart.Step(at_.Yes)
-  while (at_ != nil) and (line.Len() < 1000) do
+  var known: array of Int
+  while (at_ != nil) and (line.Len() < 1000) and not (at_.Id in known) do
     line.Append(at_)
+    known.Append(at_.Id)
     at_ := chart.Step(at_.Yes)
+
+  var classes := ClassesOf(line, same)
 
   // the longest stretch that is made of the same few steps
   var bestFrom := 0
@@ -600,9 +803,7 @@ func FoldLoops(chart: TFlowChart; same: TSameStep): Bool
       var times := 1
       while from + (times + 1) * size <= line.Len() do
         var fits := True
-        for(var i := 0; fits and (i < size); i += 1) do
-          var differs: Bool
-          fits := SameDeed(line[from + i], line[from + times * size + i], same, differs)
+        for(var i := 0; fits and (i < size); i += 1) do fits := classes[from + i] = classes[from + times * size + i]
         if not fits then break
         times += 1
       // one key pressed twice is no loop
@@ -611,6 +812,7 @@ func FoldLoops(chart: TFlowChart; same: TSameStep): Bool
         bestFrom := from
         bestSize := size
         bestTimes := times
+  if FoldLoose(chart, line, classes, bestSize * bestTimes) then return True
   if bestTimes < 2 then return False
 
   // what differs in the texts, a list for each
