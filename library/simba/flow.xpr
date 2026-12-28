@@ -247,6 +247,7 @@ func TFlow.HasChanged(area: TBox; seconds: Double): Bool
 func TFlow.StandsStill(area: TBox; quiet, seconds: Double): Bool
 func TFlow.PointAt(look: TLook; seconds: Double): Bool
 func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
+func TFlow.WentOn(look: TLook): Bool
 func TFlow.Drag(look: TLook; dx, dy: Int32; seconds: Double): Bool
 // Turns the wheel, with the mouse where the step says
 func TFlow.Scroll(s: TFlowStep; steps: Int32): Bool
@@ -1417,8 +1418,39 @@ func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
       self.Screen.MouseClick()
       Sleep(Random(50, 110))
       self.Screen.MouseClick()
-    else self.Screen.MouseClick()
+    else
+      self.Screen.MouseClick()
+      if look.Came and (look.Kind in ['picture', 'text']) and self.WentOn(look) then
+        self.Settle(look, True)
+        // a menu that slides shut is gone now, and was closed by the click
+        if self.FindOnce(look, False) then
+          look.Stray := StrayFrom(look)
+          self.GoTo(look)
+          self.Screen.MouseClick()
   return True
+
+// It had just come, and slides on after the click: so it was not where it was clicked any more. A
+// program that has much to do can stand still for half a second on the way
+func TFlow.WentOn(look: TLook): Bool
+  if look.Restless then return False
+  var spot := look.Last.Spot
+  var moves := 0
+  for(var i := 0; i < 5; i += 1) do
+    Sleep(50)
+    var before := look.Last.Spot
+    var sight := self.See(Box(before, 300, 300))
+    if sight = nil then return False
+    var near := 1e9
+    var now: TFound
+    for var f in look.Matches(sight, False) do
+      if f.Spot.DistanceTo(before) >= near then continue
+      near := f.Spot.DistanceTo(before)
+      now := f
+    // it did what it was clicked for
+    if near = 1e9 then return False
+    if near > 3 then moves += 1
+    look.Last := now
+  return (moves >= 2) and (look.Last.Spot.DistanceTo(spot) > 12)
 
 func TFlow.Drag(look: TLook; dx, dy: Int32; seconds: Double): Bool
   if not self.PointAt(look, seconds) then return False

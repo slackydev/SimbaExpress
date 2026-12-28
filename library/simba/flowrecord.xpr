@@ -75,7 +75,7 @@ type
     var Next: TDeed
     var Spot: TPoint                // where it was clicked, from the middle of the thing or the corner of its window
     var Waited: Double              // seconds of the gap before it that a step of its own waits for
-    var Land: TFrame                // from when the mouse came to its place
+    var Land: TFrame                // from just before the mouse came to its place
     var Landed: Double              // so many milliseconds it was there before the click
     var Side: String                // if it was the topmost or the leftmost of them
 
@@ -167,7 +167,7 @@ func TFlowRecorder.BusyLevel(): Double
 func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Double): Bool
 func TFlowRecorder.WaitUntilDone(s: TFlowStep; deeds: array of TDeed; level: Double): Bool
 // The newest picture from before that time. away: with the mouse not near this place
-func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]): TFrame
+func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]; reach: Double = 90): TFrame
 // Reads what is new in the newest picture, and learns from it where texts show up
 func TFlowRecorder.LearnFocus()
 func TFlowRecorder.Noticed(l: TReadLine; f: TFrame)
@@ -630,11 +630,11 @@ func TFlowRecorder.WasSame(rest, seen: TFrame; thing: TBox; since: Double): Bool
   if rest.Time > since + 300 then return (shape > 0.5) or (around > (if(seen.Time - rest.Time < 1500) 0.55 else 0.75))
   return (shape > 0.7) and (around > 0.5)
 
-func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]): TFrame
+func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]; reach: Double = 90): TFrame
   for(var i := self.FFrames.High(); i >= 0; i -= 1) do
     var f := self.FFrames[i]
     if f.Till >= time then continue
-    if away and (Hypot(Double(f.Mouse.X - place.X), Double(f.Mouse.Y - place.Y)) < 90) then continue
+    if away and (Hypot(Double(f.Mouse.X - place.X), Double(f.Mouse.Y - place.Y)) < reach) then continue
     return f
   return nil
 
@@ -772,8 +772,10 @@ func TFlowRecorder.Took(e: array of Int32; now: Double)
       d.Seen := seen
       if seen != nil then d.Prior := self.FrameBefore(seen.Time)
       d.Rest := self.FrameOfRest(seen, place, d.Since)
-      d.Landed := if(self.FMouseAt.DistanceTo(place) < 8) time - self.FMoveEnd else 0
-      d.Land := self.FrameBefore(self.FMoveEnd)
+      // since when it is there: the hand is never quite still, so a little on the thing is no move
+      d.Land := self.FrameBefore(time, True, place, 25)
+      d.Landed := 1e9
+      if d.Land != nil then d.Landed := time - d.Land.Till
       if (seen != nil) and seen.Window.Contains(place) then
         d.Title := seen.Title
         d.Window := seen.Window
