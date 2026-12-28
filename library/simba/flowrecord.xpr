@@ -28,6 +28,7 @@ import 'simba/misc.xpr' as *
 type
   TFrame = class
     var Time: Double
+    var Till: Double                // it takes a while, and a click can come in between
     var Image: TImage
     var Mouse: TPoint
 
@@ -150,13 +151,14 @@ func TFlowRecorder.Shoot()
   f.Mouse := __MousePosition()
   f.Time := MarkTime()
   f.Image := self.FFlow.See(NO_BOX).Image
+  f.Till := MarkTime()
   self.FFrames += f
   if self.FFrames.Len() > 20 then self.FFrames.Delete(0)
 
 func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]): TFrame
   for(var i := self.FFrames.High(); i >= 0; i -= 1) do
     var f := self.FFrames[i]
-    if f.Time >= time then continue
+    if f.Till >= time then continue
     if away and (Hypot(Double(f.Mouse.X - place.X), Double(f.Mouse.Y - place.Y)) < 90) then continue
     return f
   return nil

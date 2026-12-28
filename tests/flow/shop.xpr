@@ -1,5 +1,6 @@
 // A program for test_flow.xpr to use: a form with a list. It writes what was done to
 // a file. Its arguments: the file, x, y, and "popup" for a message in the way
+{$hints off}
 import 'system/ui.xpr' as *
 
 // the same letters on every machine
