@@ -37,6 +37,45 @@ for var group in tpa.Cluster(5).SortBySize(True) do
 
 `SimbaExpress --run script.xpr` runs a script without the editor.
 
+## Flowcharts
+
+For who does not write scripts. **New flowchart** (Ctrl+Shift+N, or `SimbaExpress --flow`) opens the editor:
+press Record, do the work once or a few times, press F8, and there is a chart of it.
+
+![A recorded flowchart](docs/flowchart.png)
+
+- **It looks for things, and not for places.** A step knows the thing it clicks by how it looks, by its colour or
+  by its text, and it is found when the window has moved, or the page has another size.
+- **What was done over and over is a loop.** Texts that were another each time become its list. For work that
+  repeats, record it two or three times: that also shows what stays the same.
+- **Games.** Say when you start to record that things move there. Colours are looked for then, and what shows up at
+  the mouse tells the right thing from another one of the same colour. It is found by comparing the clicks, so
+  record at least two on the same kind of thing.
+- **When it cannot go on, it asks.** Show it what to do, and that is in the chart from then on. "Whenever this shows
+  up" does the same for a popup that can come at any time.
+- **Everything can be changed**: the wires, the fields, the pictures. Selected steps can be kept as a snippet
+  (Ctrl+K) and put in other charts. A "Logic" step holds a few lines in words, for what boxes are clumsy at:
+
+  ```
+  add 1 to count
+  if count is more than 2 and name contains "test"
+    say "that was the last one"
+  otherwise
+    answer yes
+  ```
+
+- **Text**: pixel fonts are read without a mistake (`TPixelOCR`) once they were shown and spelled out. Smooth fonts
+  are compared with letters that are known, which is good for normal sizes, and poor below 10 pixels.
+
+| | |
+|---|---|
+| `--run work.flow` | runs a chart without the editor |
+| `--run work.flow --record` | records until F8. `--game`: things move there |
+
+The wheel of the mouse is not recorded: take the Scroll step from the list. What is typed while it records is in the
+file as it is, so do not record a password. The chart is a control of Express, `Flowchart()` of `system/ui.xpr`,
+for programs of any kind.
+
 ## Two languages
 
 `.xpr` files are Express, `.simba` and `.pas` files are Pascal. Either can be the main script, and

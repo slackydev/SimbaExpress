@@ -1,0 +1,12 @@
+// The editor starts, and opens a flowchart
+{$hints off}
+import 'check.xpr' as *
+
+const CHART := PathJoin([GetTempDir(), 'simbaexpress-ide-' + GetProcessID().ToStr() + '.flow'])
+FileWrite(CHART, 'SimbaExpress flowchart 1' + Chr(10) + Chr(10) + 'step 1 start' + Chr(10) + 'at=40,40' + Chr(10))
+var ide := new TRunningProcess(__Arg(0), [CHART])
+var w: TWindowHandle
+Check(WaitUntil(lambda(): Bool => FindWindow(PathExtractName(CHART), w), 50, 60000), 'the flowchart is open in it')
+ide.Terminate()
+FileDelete(CHART)
+Done()

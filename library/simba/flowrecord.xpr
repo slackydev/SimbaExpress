@@ -41,6 +41,13 @@ type
     var Hold: Double
     var Rest, Seen, Prior, After_: TFrame
     var Gap: Double                 // seconds since the last one
+    var Since: Double               // when that was
+
+  // The pictures from before and with the mouse on it, of a step that looks for a colour
+  TGlance = class
+    var Step: TFlowStep
+    var Rest, Seen: TFrame
+    var Own: TColorArray            // the colours of the thing
 
   TFlowRecorder = class
     var Chart: TFlowChart
@@ -50,6 +57,8 @@ type
     private var FFlow: TFlow
     private var FFrames: array of TFrame
     private var FSteps: array of TFlowStep
+    private var FGlances: array of TGlance
+    private var FOwn: TColorArray
     private var FMade: Int          // so many deeds are steps now
     private var FDown: array of Int // keys
     private var FKeyFrom: Double
@@ -73,6 +82,7 @@ func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint =
 func TFlowRecorder.Took(e: array of Int32; now: Double)
 func TFlowRecorder.KeyDown_(code: Int; time: Double)
 func TFlowRecorder.KeyUp_(code: Int; time: Double)
+  if not (code in self.FDown) then return
 func TFlowRecorder.Begin_(kind: String; time: Double): TDeed
 func TFlowRecorder.Last(): TDeed
 func TFlowRecorder.Make(d: TDeed)
@@ -80,6 +90,9 @@ func TFlowRecorder.Make(d: TDeed)
 func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
 func TFlowRecorder.ColorFor(d: TDeed; s: TFlowStep): Bool
 func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
+func TFlowRecorder.TipsOfGame(alike: TSameStep)
+func TFlowRecorder.TipLike(g: TGlance; others: array of TGlance): Bool
+func TFlowRecorder.SeenTwice(alike: TSameStep)
 func TFlowRecorder.Effect(d: TDeed; s: TFlowStep)
 func TFlowRecorder.Run()
 func TFlowRecorder.Finish()
@@ -174,7 +187,9 @@ func TFlowRecorder.Begin_(kind: String; time: Double): TDeed
   Result.Time := time
   Result.Stop := time
   Result.Clicks := 1
-  if last != nil then Result.Gap := (time - last.Stop) / 1000
+  if last != nil then
+    Result.Gap := (time - last.Stop) / 1000
+    Result.Since := last.Stop
   self.Deeds += Result
 
 func TFlowRecorder.KeyDown_(code: Int; time: Double)
@@ -225,6 +240,7 @@ func TFlowRecorder.KeyDown_(code: Int; time: Double)
   self.Begin_('press', time).Text := name
 
 func TFlowRecorder.KeyUp_(code: Int; time: Double)
+  if not (code in self.FDown) then return
   for(var i := self.FDown.High(); i >= 0; i -= 1) do
     if self.FDown[i] = code then self.FDown.Delete(i)
   if IsModifier(code) then return
@@ -294,6 +310,7 @@ func TFlowRecorder.ColorFor(d: TDeed; s: TFlowStep): Bool
   for var c in OwnColors(pixels, d.From.X, d.From.Y) do
     own += TColor(Int(((c and 255) shl 16) or (c and $FF00) or ((c shr 16) and 255)))
   if own.Len() < 12 then return False
+  self.FOwn := own
   var best := __BestColor(EColorSpace.HSL, own)
   // a little more than what was seen: the light changes
   best.Tolerance := Single(best.Tolerance * 1.15 + 0.5)
@@ -428,6 +445,15 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
 // fixed place of the window
 func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
   if (d.Rest = nil) or (d.Seen = nil) or (d.Rest.Image.Width != d.Seen.Image.Width) then return
+  if (s['look.kind'] = 'colour') and (self.FGlances.Len() < 9) then
+    var g := new TGlance()
+    g.Step := s
+    g.Rest := d.Rest
+    g.Seen := d.Seen
+    g.Own := self.FOwn
+    self.FGlances.Append(g)
+  // what came because of the last click is no tooltip
+  if d.Rest.Time < d.Since + 300 then return
   var a := d.Rest.Image
   var b := d.Seen.Image
   var w := b.Width
@@ -444,6 +470,7 @@ func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
   var near: TBox := [d.Seen.Mouse.X - 280, d.Seen.Mouse.Y - 110, d.Seen.Mouse.X + 280, d.Seen.Mouse.Y + 130]
   var found := NO_BOX
   var most := 0
+  var size := 0
   for var g in changed.Cluster(12, 4) do
     var o := g.Bounds()
     // as a line of text, or a few
@@ -459,13 +486,150 @@ func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
       if was.Matches(new TSight(b.Copy(o.Clip(b.Bounds())), [0, 0]), False).Len() > 0 then continue
       most := worth
       found := o
-  if most = 0 then return
+      size := g.Len()
+  // if it is but a part of what changed, then it only moves with the rest
+  if (most = 0) or (size * 2 < changed.Len()) then return
   var crop := b.Copy(found.Expand(3).Clip(bounds))
   s['clue.picture'] := self.Chart.AddPicture('clue', crop.SaveToString())
   s['clue.text'] := self.FFlow.Reader.Read(crop).Trim()
   if not near.Contains(found.Center) then
     var corner := __WindowBounds(__RootWindow(__WindowAt(d.From, self.FHidden))).TopLeft
     s['clue.area'] := TextOfBox(found.Expand(12).Offset([-corner.X, -corner.Y]))
+
+// The pixel is the same in all of them, counted from the mouse or from the corner
+func Same(g: TGlance; others: array of TGlance; fixed: Bool; x, y: Int): Bool
+  var img := g.Seen.Image
+  for var o in others do
+    var ox := x
+    var oy := y
+    if not fixed then
+      ox += o.Seen.Mouse.X - g.Seen.Mouse.X
+      oy += o.Seen.Mouse.Y - g.Seen.Mouse.Y
+    if (ox < 0) or (oy < 0) or (ox >= img.Width) or (oy >= img.Height) then return False
+    if ((o.Seen.Image.P.Pixels[oy * img.Width + ox] xor img.P.Pixels[y * img.Width + x]) and $FFFFFF) != 0 then return False
+  return True
+
+// It looked so before the mouse came
+func WasThere(g: TGlance; others: array of TGlance; fixed: Bool; x, y: Int): Bool
+  var i := y * g.Seen.Image.Width + x
+  var p := g.Seen.Image.P.Pixels[i] and $FFFFFF
+  if (g.Rest.Image.P.Pixels[i] and $FFFFFF) = p then return True
+  if fixed then
+    for var o in others do
+      if (o.Rest.Image.P.Pixels[i] and $FFFFFF) = p then return True
+  return False
+
+// The colour of a thing that was clicked more than once is made of all the times, as the
+// light was another each time
+func TFlowRecorder.SeenTwice(alike: TSameStep)
+  var done: array of TFlowStep
+  for var g in self.FGlances do
+    if g.Step in done then continue
+    var same: array of TGlance := [g]
+    var own := g.Own[0..g.Own.Len()]
+    var most := FlowNumber(g.Step['look.tolerance'], 0)
+    for var o in self.FGlances do
+      if (o = g) or (o.Step in done) or not alike(g.Step, o.Step) then continue
+      same.Append(o)
+      own += o.Own
+      most := Max(most, FlowNumber(o.Step['look.tolerance'], 0))
+    if same.Len() = 1 then continue
+    for var o in same do
+      if (g.Step['look.sign'] != '') or (o.Step['look.sign'] = '') then continue
+      for var name in ['look.sign', 'look.saysin', 'clue.picture', 'clue.text', 'clue.area'] do g.Step[name] := o.Step[name]
+    var best := __BestColor(EColorSpace.HSL, own)
+    best.Tolerance := Single(best.Tolerance * 1.15 + 0.5)
+    var color: Int := best.Color
+    for var o in same do
+      done.Append(o.Step)
+      if best.Tolerance > most * 2.5 + 1 then continue
+      o.Step['look.color'] := color.ToStr()
+      o.Step['look.tolerance'] := Number(best.Tolerance)
+      o.Step['look.mods'] := Number(best.Multipliers[0]) + ',' + Number(best.Multipliers[1]) + ',' + Number(best.Multipliers[2])
+
+// Without those that have no neighbours, which are there by chance
+func Solid(points: TPointArray; w, h: Int): TPointArray
+  var there: array of UInt8
+  there.SetLen((w + 2) * (h + 2))
+  for var p in points do there[(p.Y + 1) * (w + 2) + p.X + 1] := 1
+  for var p in points do
+    var i := (p.Y + 1) * (w + 2) + p.X + 1
+    var near := 0
+    for(var dy := -1; dy <= 1; dy += 1) do
+      for(var dx := -1; dx <= 1; dx += 1) do near += there[i + dy * (w + 2) + dx]
+    if near > 2 then Result += p
+
+// When all of the picture moves, one look does not tell what the tooltip is. But two do:
+// it is what was not there before, and is the same to the pixel both times, seen from the
+// mouse or from the corner of the screen. That holds for a text one can see through too,
+// and then only the letters are left
+func TFlowRecorder.TipsOfGame(alike: TSameStep)
+  for var g in self.FGlances do
+    var all: array of TGlance
+    for var o in self.FGlances do
+      if (o = g) or (o.Seen.Image.Bounds() != g.Seen.Image.Bounds()) then continue
+      var far := Hypot(Double(o.Seen.Mouse.X - g.Seen.Mouse.X), Double(o.Seen.Mouse.Y - g.Seen.Mouse.Y))
+      if (far > 6) and alike(g.Step, o.Step) then all.Append(o)
+    // two others tell more than one, but one of them can be from before the tooltip came
+    var two: array of TGlance
+    for(var i := 0; i < Min(all.Len(), 2); i += 1) do two.Append(all[i])
+    if (two.Len() = 2) and self.TipLike(g, two) then continue
+    for var o in all do
+      var one: array of TGlance := [o]
+      if self.TipLike(g, one) then break
+
+// What is new in the picture and the same in all of the others
+func TFlowRecorder.TipLike(g: TGlance; others: array of TGlance): Bool
+  var img := g.Seen.Image
+  var w := img.Width
+  var h := img.Height
+  for(var fixed := 0; fixed < 2; fixed += 1) do
+    var at_ := g.Seen.Mouse
+    var area := if(fixed = 1) img.Bounds() else Box(at_, 1, 1).Expand(280, 120).Clip(img.Bounds())
+    var fresh: TPointArray
+    for(var y: Int := area.Y1; y <= area.Y2; y += 1) do
+      for(var x: Int := area.X1; x <= area.X2; x += 1) do
+        if Same(g, others, fixed = 1, x, y) and not WasThere(g, others, fixed = 1, x, y) then fresh += [Int32(x), Int32(y)]
+    if fresh.Len() > 60000 then continue
+    fresh := Solid(fresh, w, h)
+    var most := 40
+    var found := NO_BOX
+    for var c in fresh.Cluster(7) do
+      var o := c.Bounds()
+      if (c.Len() < most) or (o.Height < 6) or (o.Height > 110) or (o.Width < 20) or (o.Width > 560) or (o.Width < o.Height) then continue
+      if o.Expand(3).Contains(at_) then continue      // the thing itself
+      // what is the same by chance is thin
+      if c.Len() * 12 < o.Area then continue
+      most := c.Len()
+      found := o
+    if found.X2 < 0 then continue
+    var crop := img.Copy(found)
+    var sign := img.Copy(found)
+    // what shines through goes
+    var light := 0.0
+    var many := 0
+    for(var y: Int := found.Y1; y <= found.Y2; y += 1) do
+      for(var x: Int := found.X1; x <= found.X2; x += 1) do
+        if not Same(g, others, fixed = 1, x, y) then
+          sign.P.Pixels[(y - found.Y1) * sign.Width + x - found.X1] := ANYTHING
+          continue
+        var p := img.P.Pixels[y * w + x]
+        light += (p and 255) + ((p shr 8) and 255) + ((p shr 16) and 255)
+        many += 1
+    if many * 5 < found.Area * 4 then
+      var blank: UInt32 := if(light / Max(many, 1) > 380) $FF000000 else $FFFFFFFF
+      for(var y: Int := found.Y1; y <= found.Y2; y += 1) do
+        for(var x: Int := found.X1; x <= found.X2; x += 1) do
+          if not Same(g, others, fixed = 1, x, y) then crop.P.Pixels[(y - found.Y1) * crop.Width + x - found.X1] := blank
+    g.Step['look.sign'] := self.Chart.AddPicture('sign', sign.SaveToString())
+    g.Step['clue.picture'] := self.Chart.AddPicture('clue', crop.SaveToString())
+    g.Step['clue.text'] := self.FFlow.Reader.Read(crop).Trim()
+    if fixed = 1 then
+      var corner := __WindowBounds(__RootWindow(__WindowAt(g.Seen.Mouse, self.FHidden))).TopLeft
+      g.Step['clue.area'] := TextOfBox(found.Expand(12).Offset([-corner.X, -corner.Y]))
+      g.Step['look.saysin'] := g.Step['clue.area']
+    return True
+  return False
 
 func TFlowRecorder.Effect(d: TDeed; s: TFlowStep)
   if (d.Seen = nil) or (d.After_ = nil) then return
@@ -555,7 +719,7 @@ func TFlowRecorder.Finish()
   func Alike(a, b: TFlowStep): Bool
     if a['look.kind'] != b['look.kind'] then return False
     switch a['look.kind'] of
-      case 'colour': return Abs(FlowNumber(a['look.tolerance'], 0) - FlowNumber(b['look.tolerance'], 0)) + SimilarRGB(TColor(a['look.color'].ToInt(0)), TColor(b['look.color'].ToInt(0))) < 30
+      case 'colour': return AlikeColor(a['look.color'].ToInt(0), b['look.color'].ToInt(0))
       case 'place':
         return (Abs(FlowNumber(a['look.x'], 0) - FlowNumber(b['look.x'], 0)) < 14) and (Abs(FlowNumber(a['look.y'], 0) - FlowNumber(b['look.y'], 0)) < 14)
     if (a['look.pick'] != b['look.pick']) and (a['look.pick'] != 'any of them') then return False
@@ -568,12 +732,21 @@ func TFlowRecorder.Finish()
         look.Pictures := [p.Copy(p.Bounds().Expand(if(Min(p.Width, p.Height) > 24) -5 else -2))]
         if look.Matches(new TSight(q, [0, 0]), False).Len() > 0 then return True
     return False
+  self.TipsOfGame(lambda(a, b: TFlowStep): Bool
+    return Alike(a, b))
+  self.SeenTwice(lambda(a, b: TFlowStep): Bool
+    return Alike(a, b))
+  self.FGlances := []
   FoldLoops(self.Chart, lambda(a, b: TFlowStep): Bool
     return Alike(a, b))
   Arrange(self.Chart)
 
-func SimilarRGB(a, b: TColor): Double
-  return Abs(Double(Int(a) and 255) - Double(Int(b) and 255)) + Abs(Double((Int(a) shr 8) and 255) - Double((Int(b) shr 8) and 255)) + Abs(Double((Int(a) shr 16) and 255) - Double((Int(b) shr 16) and 255))
+// Another light is no other colour: brighter in all three is less of a difference
+func AlikeColor(a, b: Int): Bool
+  var d: array of Double
+  for(var i := 0; i < 3; i += 1) do d += Double((a shr (i * 8)) and 255) - Double((b shr (i * 8)) and 255)
+  var light := (d[0] + d[1] + d[2]) / 3
+  return (Abs(light) < 26) and (Abs(d[0] - light) + Abs(d[1] - light) + Abs(d[2] - light) < 18)
 
 func RecordFlow(path: String)
   var game := False

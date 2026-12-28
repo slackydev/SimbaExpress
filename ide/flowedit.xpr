@@ -70,6 +70,7 @@ func TFlowEditor.FieldFor(s: TFlowStep; f: TFlowField): TWidget
 func TFlowEditor.LookForm(s: TFlowStep): TWidget
 func TFlowEditor.ExpectForm(s: TFlowStep): TWidget
 func TFlowEditor.LogicForm(s: TFlowStep; f: TFlowField): TWidget
+func TFlowEditor.SignForm(s: TFlowStep): TWidget
 func TFlowEditor.ClueForm(s: TFlowStep): TWidget
 func TFlowEditor.PictureRow(s: TFlowStep; name, picture: String): TWidget
 func TFlowEditor.Line_(s: TFlowStep; name, hint: String): TInput
@@ -459,6 +460,7 @@ func TFlowEditor.ShowStep()
   if s.Kind.Fields.Len() > 0 then self.FForm.Add(Titled_('Name', self.Line_(s, 'title', s.Kind.Title)))
   for var f in s.Kind.Fields do self.FForm.Add(self.FieldFor(s, f))
   if s['clue.picture'] != '' then self.FForm.Add(self.ClueForm(s))
+  elif s['look.sign'] != '' then self.FForm.Add(self.SignForm(s))
 
 func TFlowEditor.FieldFor(s: TFlowStep; f: TFlowField): TWidget
   switch f.Kind of
@@ -641,6 +643,20 @@ func TFlowEditor.ExpectForm(s: TFlowStep): TWidget
     parts.Append(Row([Titled_('Within, in seconds', self.Line_(s, 'expect.wait', '5')).Grow(), Titled_('Try so many times', self.Line_(s, 'tries', '3')).Grow()]))
   return Column(parts).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line')
 
+// The tooltip that it looks for before it clicks
+func TFlowEditor.SignForm(s: TFlowStep): TWidget
+  var data := self.Chart.Picture(s['look.sign'])
+  if data = '' then return Text('')
+  return Column([
+    Text('It only goes on when this shows up at the mouse').Style('heading'),
+    new TSpotPicture(ShotFromText(data).ToImage()),
+    Button('Do not look for it').Style('plain').OnClick(lambda()
+      s['look.sign'] := ''
+      self.Keep()
+      self.FShown := 0
+      self.win.After(1, addr(self.ShowStep)))
+  ]).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line')
+
 // What the recorder saw at the mouse
 func TFlowEditor.ClueForm(s: TFlowStep): TWidget
   var data := self.Chart.Picture(s['clue.picture'])
@@ -654,6 +670,7 @@ func TFlowEditor.ClueForm(s: TFlowStep): TWidget
     Row([Button('Use it').Icon('check').OnClick(lambda()
       if says.Text = '' then return
       self.Chart.PictureOf(s['clue.picture']).Says := says.Text
+      if s['look.sign'] != '' then self.Chart.PictureOf(s['look.sign']).Says := says.Text
       s['look.says'] := says.Text
       s['look.saysin'] := s['clue.area']
       s['clue.picture'] := ''
@@ -666,6 +683,7 @@ func TFlowEditor.ClueForm(s: TFlowStep): TWidget
         s['clue.picture'] := ''
         s['clue.text'] := ''
         s['clue.area'] := ''
+        s['look.sign'] := ''
         self.Keep()
         self.FShown := 0
         self.win.After(1, addr(self.ShowStep)))])

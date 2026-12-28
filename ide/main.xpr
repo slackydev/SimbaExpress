@@ -15,7 +15,7 @@ import 'ide/run.xpr' as *
 import 'ide/target.xpr' as *
 import 'ide/colors.xpr' as *
 import 'ide/tune.xpr' as *
-import 'ide/flowedit.xpr' as Flows
+import 'ide/flowedit.xpr' as *
 {$hints off}
 {$jit max}
 
@@ -349,11 +349,11 @@ type
 
     // Flowcharts have a window of their own
     func NewFlow()
-      Flows::OpenFlow('', self.settings, self.home)
+      OpenFlow('', self.settings, self.home)
 
     func Open(path: String)
       if (Lowercase(ExtensionOf(path)) = '.flow') and FileExists(path) then
-        Flows::OpenFlow(path, self.settings, self.home)
+        OpenFlow(path, self.settings, self.home)
         self.Remember_(path)
         return
       for(var i := 0; i < self.tabs.Count; i += 1) do
@@ -395,10 +395,17 @@ type
       if (path[0] in ['/', '\']) or ((path.Len() > 1) and (path[1] in [':'])) then return path
       return __GetCurrentDir() + '/' + path
 
+    // A flowchart has a window of its own, which can only open when this one is there
+    func OpenGiven(path: String)
+      if Lowercase(ExtensionOf(path)) = '.flow' then
+        self.win.After(1, lambda()
+          self.Open(path))
+      else self.Open(path)
+
     // What was open the last time
     func OpenLast()
       for(var i := 1; i <= __ArgCount(); i += 1) do
-        if FileExists(__Arg(i)) then self.Open(self.FullPath(__Arg(i)))
+        if FileExists(__Arg(i)) then self.OpenGiven(self.FullPath(__Arg(i)))
       if self.tabs.Count > 0 then return
       if self.settings.IsOn('reopen') then
         for var path in self.settings.List_('open') do

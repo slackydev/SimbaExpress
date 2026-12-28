@@ -67,6 +67,7 @@ type
     var Reader: TTextReader
     var Says: String                // a text at the mouse, once it is on it: a tooltip
     var SaysIn: TBox                // or in this part of its window
+    var Sign: TImage                // how that looks, to the pixel. What is ANYTHING is not looked at
 
     constructor Create()
       self.Size := 1
@@ -171,6 +172,11 @@ func TFlow.Changed_(now: TSight): Bool
 
 // Goes through a chart in a file
 func RunFlow(path: String): Bool
+
+// A sign in a picture, or (-1, -1)
+func FindSign(img, sign: TImage): TPoint
+
+const ANYTHING: UInt32 := $FFFF00FF
 
 // The process of --without=, whose windows are not looked at
 func HiddenProcess(): Int
@@ -311,6 +317,31 @@ func FindText(img: TImage; look: TLook): array of TFound
     Try_([Max(b.X1 - 3, 0), Max(b.Y1 - 3, 0), Min(b.X2 + 3, img.Width - 1), Min(b.Y2 + 3, img.Height - 1)])
     if Result.Len() >= 20 then break
 
+func Fits(img, sign: TImage; x, y: Int; list: array of Int32; may: Int): Bool
+  var w := sign.Width
+  for var i in list do
+    if ((img.P.Pixels[(y + i div w) * img.Width + x + i % w] xor sign.P.Pixels[i]) and $F8F8F8) = 0 then continue
+    may -= 1
+    if may < 0 then return False
+  return True
+
+func FindSign(img, sign: TImage): TPoint
+  var ink: array of Int32
+  for(var i := 0; i < sign.P.Pixels.Len(); i += 1) do
+    if sign.P.Pixels[i] != ANYTHING then ink += Int32(i)
+  if ink.Len() < 20 then return [-1, -1]
+  // some that are not of the background first: most places are out at once
+  var back := sign.P.Pixels[ink[ink.Len() div 2]]
+  var first: array of Int32
+  for(var i := 0; i < ink.Len(); i += Max(1, ink.Len() div 400)) do
+    if sign.P.Pixels[ink[i]] != back then first += ink[i]
+    if first.Len() = 24 then break
+  first += ink[0]
+  for(var y := 0; y <= img.Height - sign.Height; y += 1) do
+    for(var x := 0; x <= img.Width - sign.Width; x += 1) do
+      if Fits(img, sign, x, y, first, 2) and Fits(img, sign, x, y, ink, ink.Len() * 15 div 1000) then return [Int32(x), Int32(y)]
+  return [-1, -1]
+
 func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader): TLook
   Result := new TLook()
   Result.Reader := reader
@@ -339,6 +370,12 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   Result.Pick := s[name + '.pick']
   Result.Window := s[name + '.window']
   Result.Says := s[name + '.says']
+  if s[name + '.sign'] != '' then
+    var sign := chart.PictureOf(s[name + '.sign'])
+    // it is of no use if another text was written there since
+    if (sign != nil) and ((Result.Says = '') or (sign.Says = Result.Says)) then
+      Result.Sign := new TImage()
+      Result.Sign.FromString(sign.Data)
   func AreaOf(text: String): TBox
     Result := [0, 0, -1, -1]
     var parts := FlowParts(text, ',')
@@ -540,10 +577,10 @@ func TFlow.GoTo(look: TLook)
 // The mouse is on it, and what shows up there says that it is the right one. If not,
 // it goes on to the next that looks like it
 func TFlow.PointAt(look: TLook; seconds: Double): Bool
-  for(var n := 0; n < 8; n += 1) do
+  for(var n := 0; n < 14; n += 1) do
     if not self.Find(look, seconds) then return False
     self.GoTo(look)
-    if look.Says = '' then return True
+    if (look.Says = '') and (look.Sign = nil) then return True
     var tip := new TLook()
     tip.Kind := 'text'
     tip.Text := look.Says
@@ -555,10 +592,13 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
     tip.Reader := self.Reader
     var stop := MarkTime() + 900
     while MarkTime() < stop do
-      if self.FindOnce(tip) then return True
+      if look.Sign != nil then
+        var sight := self.See(if(look.SaysIn.X2 > 0) tip.Area else Box(self.Screen.MouseXY, 1, 1).Expand(300, 140))
+        if (sight != nil) and (FindSign(sight.Image, look.Sign).X >= 0) then return True
+      if (look.Says != '') and self.FindOnce(tip) then return True
       Sleep(50)
     look.Failed += look.Last.Spot
-  self.FReason := 'I do not see the text "' + look.Says + '" when the mouse is on it'
+  self.FReason := if(look.Says = '') 'What shows up at the mouse is not what it was' else 'I do not see the text "' + look.Says + '" when the mouse is on it'
   return False
 
 func TFlow.Click(look: TLook; how: String; seconds: Double): Bool

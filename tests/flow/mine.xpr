@@ -1,0 +1,97 @@
+// A little world for test_flowgame.xpr: rocks that drift and turn on rough ground, with
+// goblins that have the same colour. The mouse shows what it is on. A rock that was
+// clicked is gone, and comes back elsewhere. It writes what was clicked to a file.
+//   mine.xpr <log> <x> <y>
+{$hints off}
+import 'system/ui.xpr' as *
+{$jit max}
+
+type
+  TThing = class
+    var X, Y, VX, VY, Turn: Double
+    var Rock: Bool
+    var Gone: Double
+
+var path := __Arg(__ArgCount() - 2)
+var win := Window('Mine', 640, 480)
+win.PlaceAt(StrToInt(__Arg(__ArgCount() - 1), 0), StrToInt(__Arg(__ArgCount()), 0))
+var things: array of TThing
+var log := ''
+var ground := new TImage(320, 240)
+for(var y := 0; y < 240; y += 1) do
+  for(var x := 0; x < 320; x += 1) do
+    var n := Random(0, 26)
+    ground.Pixels[x, y] := ((50 + n) shl 16) or ((92 + n) shl 8) or (38 + n div 2)
+
+func Put(t: TThing)
+  t.X := Random(60, 580)
+  t.Y := Random(60, 420)
+  t.VX := (Random() - 0.5) * 40
+  t.VY := (Random() - 0.5) * 30
+for(var i := 0; i < 7; i += 1) do
+  var t := new TThing()
+  t.Rock := i < 4
+  Put(t)
+  things.Append(t)
+
+var at_: TPoint := [-100, -100]
+var last := MarkTime()
+var shift := 0.0
+
+type
+  TGround = class(TWidget)
+    @override
+    func Paint(c: TCanvas)
+      ref ground, things, at_, shift
+      var now := MarkTime()
+      c.Draw(ground, Sin(now / 1500) * 14 - 20, -20, 700, 525)
+      var over: TThing
+      for var t in things do
+        if t.Gone > now then continue
+        if (Abs(t.X - at_.x) < 17) and (Abs(t.Y - at_.y) < 15) then over := t
+        var p := new TPath()
+        for(var i := 0; i < 7; i += 1) do
+          var a := t.Turn + i * 0.8976
+          var r := 17 + 4 * Sin(i * 2.3)
+          if i = 0 then p.MoveTo(t.X + Cos(a) * r, t.Y + Sin(a) * r * 0.85)
+          else p.LineTo(t.X + Cos(a) * r, t.Y + Sin(a) * r * 0.85)
+        p.Close()
+        var light := Int(Round(8 * Sin(now / 900 + t.X)))
+        c.Path(p, ((168 + light) shl 16) or ((96 + light) shl 8) or (64 + light), $3A2417, 2)
+        c.Circle(t.X + Cos(t.Turn) * 6, t.Y + Sin(t.Turn) * 6, 5, ((192 + light) shl 16) or ((112 + light) shl 8) or (78 + light))
+        // a goblin has ears
+        if not t.Rock then c.Circle(t.X, t.Y - 20, 4, $3FA05A)
+      if over != nil then
+        var says := if(over.Rock) 'Mine Rock' else 'Attack Goblin'
+        c.Rect(at_.x + 14, at_.y + 16, 96, 20, $101010, $C8B060)
+        c.Text(at_.x + 20, at_.y + 18, says, $FFE97A, Font('DejaVu Sans', 12))
+    @override
+    func Input(e: TInputEvent)
+      ref things, at_, log, path
+      if e.Kind = EEvent.MouseMove then at_ := e.Pos
+      if e.Kind != EEvent.MouseDown then return
+      at_ := e.Pos
+      for var t in things do
+        if (t.Gone > MarkTime()) or (Abs(t.X - at_.x) >= 17) or (Abs(t.Y - at_.y) >= 15) then continue
+        log += (if(t.Rock) 'rock' else 'goblin') + Chr(10)
+        WriteFile(path, log)
+        if t.Rock then
+          Put(t)
+          t.Gone := MarkTime() + 1500
+        break
+
+var view := new TGround()
+win.Content(Column([view.Grow()]).Style('full').Css('align: stretch'))
+win.Every(33, lambda()
+  ref things, last
+  var now := MarkTime()
+  var s := Min((now - last) / 1000, 0.1)
+  last := now
+  for var t in things do
+    t.X += t.VX * s
+    t.Y += t.VY * s
+    t.Turn += s * 0.7
+    if (t.X < 40) or (t.X > 600) then t.VX := -t.VX
+    if (t.Y < 40) or (t.Y > 440) then t.VY := -t.VY
+  view.Repaint())
+win.Run()
