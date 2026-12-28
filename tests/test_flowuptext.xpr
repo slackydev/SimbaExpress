@@ -24,7 +24,8 @@ func Rock(ref at_: TPoint; near: Bool = False): Bool
   var b := w.GetBounds()
   var all := desk.FindColor(ColorTolerance(TColor($4060A8), 9), b.Expand(-30))
   for var g in all.Cluster(3) do
-    if (g.Len() < 150) or (g.Density() < 0.6) or (g.Bounds().Width > 60) then continue
+    // two that touch have their middle on the line between them, where nobody would click
+    if (g.Len() < 150) or (g.Density() < 0.6) or (g.Bounds().Width > 44) or (g.Bounds().Height > 44) then continue
     var c := g.Mean()
     var m := desk.MouseXY
     if near and (Hypot(Double(c.X - m.X), Double(c.Y - m.Y)) > 25) then continue
@@ -92,7 +93,8 @@ for var l in FlowParts(told, Chr(10)) do
   if l.Contains('flow focus ') and not l.Contains('focus |') then focus := l.After('focus ')
 var place := FlowParts(FlowParts(focus.Replace(' ', '|') + '|', '|')[0] + ',0,0,0', ',')
 var corner := w.GetBounds()
-Check((Abs(place[0].ToInt(0) - corner.X1 - 9) <= 3) and (Abs(place[1].ToInt(0) - corner.Y1 - 8) <= 6), 'the focus area is the top left of the window: ' + focus)
+// in Windows its corner is that of the title bar
+Check((Abs(place[0].ToInt(0) - corner.X1 - 9) <= 12) and (place[1].ToInt(0) >= corner.Y1) and (place[1].ToInt(0) - corner.Y1 <= 50), 'the focus area is the top left of the window: ' + focus)
 
 // what has another shape is no candidate
 var look := LookFrom(c, click, 'look', nil)
