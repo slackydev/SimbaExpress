@@ -26,4 +26,12 @@ img.DrawColor := $FFFFFF
 img.DrawText('Hello', [5, 5])
 var b := img.Finder.FindColor($FFFFFF, 50).Bounds()
 Check((b.X1 >= 5) and (b.X2 <= 5 + img.TextWidth('Hello')), 'DrawText')
+
+// a text stays as it was when another is made of it
+func Cases(name: String)
+  var mixed := name + 'tEr'
+  Check(mixed.ToLower() + mixed.ToUpper() + mixed.SwapCase() = 'letterLETTERLETTeR', 'the letters')
+  Check(mixed.CapitalizeWords() = 'LettEr', 'the first letter')
+  Check(mixed = 'lettEr', 'it was not changed: ' + mixed)
+Cases('let')
 Done()
