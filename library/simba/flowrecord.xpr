@@ -70,7 +70,7 @@ type
     var Deeds: array of TDeed
     var Stopped: Bool
     private var FFlow: TFlow
-    private var FFrames: array of TFrame
+    var FFrames: array of TFrame    // the pictures that are kept, the newest at the end
     private var FSteps: array of TFlowStep
     private var FOf: array of TDeed // what each step was made of
     private var FGlances: array of TGlance
@@ -96,6 +96,8 @@ func TFlowRecorder.Shoot()
 func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]): TFrame
 // The newest one from before the mouse came to the thing at this place
 func TFlowRecorder.FrameOfRest(seen: TFrame; place: TPoint; since: Double): TFrame
+// The thing looks the same in the picture before it, or in the one after it
+func TFlowRecorder.IsWhole(at_: Int; thing: TBox): Bool
 // Not more frames than needed: those where the mouse stood still go first
 func TFlowRecorder.Thin()
 // Whether it was the same thing then, and only the mouse on it changed how it looks
@@ -229,8 +231,33 @@ func TFlowRecorder.FrameOfRest(seen: TFrame; place: TPoint; since: Double): TFra
       if thing.Contains(self.FFrames[k].Mouse) then calm := False
     if not calm then continue
     // as it was before the last click is of no use, if there is another
-    return if((f.Time < since) and (first.Time > since)) first else f
+    if (f.Time < since) and (first.Time > since) then return first
+    // it can be taken while the thing was being drawn: a button without its text yet. One that
+    // looks the same in the picture before or after it was not
+    if self.IsWhole(i, thing) then return f
+    for(var k := i - 1; k >= 0; k -= 1) do
+      var g := self.FFrames[k]
+      if (g.Time < since) and (f.Time > since) then break
+      if thing.Contains(g.Mouse) or not self.IsWhole(k, thing) then continue
+      if self.WasSame(g, seen, thing.Clip(seen.Image.Bounds()), since) then return g
+      break
+    return f
   return first
+
+func TFlowRecorder.IsWhole(at_: Int; thing: TBox): Bool
+  var a := self.FFrames[at_]
+  for(var k := at_ - 1; k <= at_ + 1; k += 2) do
+    if (k < 0) or (k > self.FFrames.High()) then continue
+    var b := self.FFrames[k]
+    if thing.Contains(b.Mouse) or (a.Image.Bounds() != b.Image.Bounds()) then continue
+    var area := thing.Clip(a.Image.Bounds())
+    var others := 0
+    for(var y: Int := area.Y1; y <= area.Y2; y += 1) do
+      for(var x: Int := area.X1; x <= area.X2; x += 1) do
+        var i := y * a.Image.Width + x
+        if ((a.Image.P.Pixels[i] xor b.Image.P.Pixels[i]) and $F0F0F0) != 0 then others += 1
+    if others * 200 <= area.Area then return True
+  return False
 
 func TFlowRecorder.WasSame(rest, seen: TFrame; thing: TBox; since: Double): Bool
   var a := rest.Image

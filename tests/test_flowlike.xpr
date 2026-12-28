@@ -5,6 +5,7 @@
 import 'check.xpr' as *
 import 'simba/flow.xpr' as *
 import 'simba/flowchart.xpr' as *
+import 'simba/flowrecord.xpr' as *
 
 const LOG := PathJoin([GetTempDir(), 'simbaexpress-papers-' + GetProcessID().ToStr() + '.log'])
 const CHART := LOG + '.flow'
@@ -147,6 +148,32 @@ said := Play()
 Check(Told() = 'rename Letter | signed', 'what was done with the menu and the wheel: ' + Told())
 if Told() != 'rename Letter | signed' then print said
 papers.Terminate()
+// a picture can be taken while a button is being drawn, and its text is not there yet
+type TOfFrames = class(TFlowRecorder)
+  func Rest(frames: array of TFrame): TFrame
+    self.FFrames := frames
+    return self.FrameOfRest(frames[frames.High()], [150, 80], 0)
+func FrameOf(n: Int; mouse: TPoint; text: Bool; back: TColor = $FFFFFF): TFrame
+  Result := new TFrame()
+  Result.Time := 1000 + n * 110
+  Result.Till := Result.Time + 20
+  Result.Mouse := mouse
+  var img := new TImage(300, 200)
+  img.Fill($F4F4F4)
+  img.DrawColor := $C0C0C0
+  img.DrawBoxFilled([110, 60, 190, 100])
+  img.DrawColor := back
+  img.DrawBoxFilled([111, 61, 189, 99])
+  if text then
+    img.DrawColor := if(back = $FFFFFF) $202020 else $FFFFFF
+    for(var i: Int32 := 0; i < 5; i += 1) do img.DrawBoxFilled([128 + i * 9, 72, 131 + i * 9, 86])
+  Result.Image := img
+var frames: array of TFrame
+for(var i := 0; i < 6; i += 1) do frames += FrameOf(i, [20, 20], i != 5)
+frames += FrameOf(6, [150, 80], True, $601010)
+Check(new TOfFrames().Rest(frames) = frames[4], 'not the picture of a button that is half drawn')
+frames[5] := FrameOf(5, [20, 20], True)
+Check(new TOfFrames().Rest(frames) = frames[5], 'the newest one, if it is whole')
 FileDelete(LOG)
 FileDelete(CHART)
 Done()
