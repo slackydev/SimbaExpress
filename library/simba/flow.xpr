@@ -23,9 +23,11 @@ interface
 {$hints off}
 import 'simba/flowchart.xpr' as *
 import 'simba/flowlogic.xpr' as *
+import 'simba/flowfilter.xpr' as *
 import 'simba/reading.xpr' as *
 import 'simba/misc.xpr' as *
 import 'simba/ocr.xpr' as *
+import 'simba/regions.xpr' as *
 {$jit max}
 
 type
@@ -38,10 +40,6 @@ type
     Match: Double                   // 0..1
     Room: Double                    // so far around the spot it is still the thing
 
-  // At least and at most. 0 and 0 is anything
-  TReach = record
-    Least, Most: Double
-
   // What is seen at one moment. Smaller copies are made when they are asked for
   TSight = class
     var Image: TImage
@@ -51,9 +49,12 @@ type
       self.Image := image
       self.Offset := offset
 
+  TSeekProc = lambda(TSight): array of TFound
+
   // What a step looks for
   TLook = class
-    var Kind: String                // picture, colour, text or place
+    var Kind: String                // picture, colour, text or place. item: what "For each" is at, group: what the steps of a group find
+    var Seek: TSeekProc             // finds an item or a group
     var Pictures: array of TImage   // it can look like any of these
     var Match: Double
     var Color: TColorTolerance
@@ -103,6 +104,22 @@ type
       self.Area := [0, 0, -1, -1]
       self.SaysIn := [0, 0, -1, -1]
 
+  // One of the things that "For each" goes through
+  TLoopItem = class
+    var Box: TBox                   // on the screen
+    var Points: TPointArray
+    var Offset: TPoint              // of the points
+    var Row: array of TFlowStep     // the filters that found it: they find it again
+
+  TLoopState = class
+    var Left: Int                   // so many can be tried still
+    var Stop: Double                // and until then
+    var Wait: Double
+    var Done: Int                   // the steps were done to the end with so many
+    var Row: array of TFlowStep
+
+  ERowEnd = enum(Through, TurnedDown, Broke, Enough)
+
   TFlow = class
     var Chart: TFlowChart
     var Screen: TTarget             // the desktop: all places are counted from its corner
@@ -129,6 +146,10 @@ type
     private var FReason: String     // why the step failed
     private var FStarted: array of Pointer
     private var FDeep: Int
+    private var FItem: TLoopItem    // the thing that "For each" is at
+    private var FLoop: TLoopState
+    private var FSpots: TPointArray // where things were when the loop began: it does not begin anew
+    private var FSpotsOf: array of String
 
     constructor Create(path: String)
       var chart := new TFlowChart()
@@ -167,13 +188,6 @@ type
           Result += '%' + parts[i]
 
 func TSight.Shrunk(by: Int32): TImage
-// 12-40 is from 12 to 40, and 12 is 12 or more
-func ReachFrom(text: String): TReach
-func ReachText(least, most: Double): String
-func TReach.Has(x: Double): Bool
-func TReach.IsAny(): Bool
-// The sides of the smallest box around the points, turned as they are
-func SidesOf(tpa: TPointArray; ref short, long: Double)
 // So much of what is around a thing looks as it did, 0..1. around has the thing at hole,
 // and its corner would be at that place of the image
 func Likeness(img: TImage; at_: TPoint; around: TImage; hole: TBox): Double
@@ -183,6 +197,7 @@ func AlikeTitle(a, b: String): Double
 func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader): TLook
 // What fits, the best first as Pick says. all: other sizes too
 func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
+func TLook.IsPoints(): Bool      // found by its pixels, and not by a picture or a text
 // The same words are in one line with it, at any distance: a page can be wider now
 func TLook.SameLine(sight: TSight; hole, box, within: TBox): Double
 // -1..1 for each: is what sets it apart from the others what sets the thing apart? Of large
@@ -258,6 +273,19 @@ func TFlow.CopyText(select: String; look: TLook; seconds: Double): Bool
 func TFlow.Act(s: TFlowStep): Bool
 func TFlow.Walk(first: Int)
 func TFlow.Next(s: TFlowStep): Int
+func TFlow.Begin_(s: TFlowStep)
+// Does a step that does not ask, and again if it did not work. False if it cannot be done
+func TFlow.Do_(s, next: TFlowStep; inRow: Bool = False): Bool
+// A row of steps, from this one on. item is what it is about, or nil
+func TFlow.DoRow(row: array of TFlowStep; from: Int; item: TLoopItem): ERowEnd
+func TFlow.EachOf(things: T2DPointArray; offset: TPoint; found, row: array of TFlowStep; from: Int): ERowEnd
+func TFlow.ForEach(s: TFlowStep): Bool
+// With the steps of the groups that do more than to find something
+func TFlow.Flat(row: array of TFlowStep; deep: Int = 0): array of TFlowStep
+func TFlow.SieveOf(sight: TSight): TSieve
+func TFlow.SpotOf(name: String): TPoint
+// The text shows up at the mouse, or where it was seen before
+func TFlow.Shows(look: TLook; seconds: Double): Bool
 func TFlow.Expects(s: TFlowStep; look: TLook): Bool
 func TFlow.Surprise(): Bool
 func TFlow.WayBack(): Int
@@ -371,33 +399,6 @@ func FindPicture(sight: TSight; templ: TImage; least: Double): array of TFound
       if f.Box.Contains([place.X + w div 2, place.Y + h div 2]) then known := True
     if not known then Result += FoundAt(place.X, place.Y, w, h, Min(m, 0.999))
 
-func ReachFrom(text: String): TReach
-  text := text.Replace(' ', '')
-  if text = '' then return Result
-  var i := text.IndexOf('-')
-  if i < 0 then
-    Result.Least := FlowNumber(text, 0)
-    Result.Most := 1e9
-  else
-    Result.Least := FlowNumber(text[0..i], 0)
-    Result.Most := FlowNumber(text[i + 1..text.Len()], 1e9)
-
-func ReachText(least, most: Double): String
-  return FlowText(Max(0.0, Floor(least))) + '-' + FlowText(Ceil(most))
-
-func TReach.IsAny(): Bool
-  return (self.Least <= 0) and (self.Most <= 0)
-func TReach.Has(x: Double): Bool
-  return self.IsAny() or ((x >= self.Least) and (x <= self.Most))
-
-func SidesOf(tpa: TPointArray; ref short, long: Double)
-  var q := tpa.MinAreaRect()
-  // from the middle of a pixel to that of another it is one less than there are
-  var a := q.Top.DistanceTo(q.Right) + 1
-  var b := q.Right.DistanceTo(q.Bottom) + 1
-  short := Min(a, b)
-  long := Max(a, b)
-
 // What has the colour, but not the shape, is something else: a path, a fence, leaves
 func HasShape(tpa: TPointArray; look: TLook): Bool
   if not (look.Short.IsAny() and look.Long.IsAny()) then
@@ -426,19 +427,20 @@ func TLook.Points(img: TImage; area: TBox): TPointArray
   // two shades that are near to each other find the same pixels
   return Result.Unique()
 
+func FoundFrom(tpa: TPointArray): TFound
+  Result.Box := tpa.Bounds()
+  // on it, even if there is a hole in the middle
+  Result.Spot := tpa.NearestPoint(tpa.Mean())
+  Result.Match := 1
+  Result.Room := RoomOn(tpa, Result.Spot)
+
 func FindBlobs(img: TImage; look: TLook): array of TFound
   var tpa := look.Points(img, img.Bounds())
   // a colour that is everywhere is not one to look for
   if tpa.Len() > 400000 then return Result
   for var g in tpa.Cluster(Max(look.Gap, 1)) do
     if (g.Len() < look.Least) or not HasShape(g, look) then continue
-    var f: TFound
-    f.Box := g.Bounds()
-    // on it, even if there is a hole in the middle
-    f.Spot := g.NearestPoint(g.Mean())
-    f.Match := 1
-    f.Room := RoomOn(g, f.Spot)
-    Result += f
+    Result += FoundFrom(g)
 
 // Lines of text on the screen are rows of edges that are near to each other
 func FindText(img: TImage; look: TLook): array of TFound
@@ -477,6 +479,13 @@ func FindText(img: TImage; look: TLook): array of TFound
     // a line as long as the text, or longer. A frame around it is no line of text
     if b.Width < b.Height * letters * 0.25 then continue
     Try_([Max(b.X1 - 3, 0), Max(b.Y1 - 3, 0), Min(b.X2 + 3, img.Width - 1), Min(b.Y2 + 3, img.Height - 1)])
+    if Result.Len() >= 20 then break
+  if (Result.Len() > 0) or (Int64(img.Width) * img.Height > 200000) then return Result
+  // a tooltip has a frame, and can lie on other things: then it is one row with those
+  for var o in (new TRegions(img, 6)).Items do
+    var b := o.Box
+    if o.AtBorder or (b.Height < 9) or (b.Height > 60) or (b.Width < Max(16, letters * 3)) then continue
+    Try_(b)
     if Result.Len() >= 20 then break
 
 func Fits(img, sign: TImage; x, y: Int; list: array of Int32; may: Int): Bool
@@ -683,19 +692,9 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
       Result.Pictures += img
     if Result.Pictures.Len() = 0 then raise new EFlowError('It was not shown what to look for')
   if Result.Kind = 'colour' then
-    var mods := FlowParts(s[name + '.mods'] + ',1,1', ',')
-    var space := EColorSpace.HSL
-    // other looks of the same thing, that were seen in other rounds or shown by the user
-    if s[name + '.also'] != '' then
-      for var one in FlowParts(s[name + '.also'], '|') do
-        var p := FlowParts(one + ',1,1,1', ',')
-        if one = '' then continue
-        Result.Also += ColorTolerance(TColor(Int(Round(FlowNumber(p[0], 0)))), Single(FlowNumber(p[1], 0)), EColorSpace.HSL,
-          [Single(FlowNumber(p[2], 1)), Single(FlowNumber(p[3], 1)), Single(FlowNumber(p[4], 1))])
-    for(var i := 0; i <= 6; i += 1) do
-      if ['RGB', 'HSV', 'HSL', 'XYZ', 'LAB', 'LCH', 'DELTAE'][i] = s[name + '.space'] then space := EColorSpace(i)
-    Result.Color := ColorTolerance(TColor(Int(Round(FlowNumber(s[name + '.color'], 0)))), Single(FlowNumber(s[name + '.tolerance'], 0)), space,
-      [Single(FlowNumber(mods[0], 1)), Single(FlowNumber(mods[1], 1)), Single(FlowNumber(mods[2], 1))])
+    var all := ColorsOf(s, name)
+    Result.Color := all[0]
+    Result.Also := all[1..all.Len()]
   Result.Least := Int32(Round(FlowNumber(s[name + '.least'], 20)))
   Result.Short := ReachFrom(s[name + '.short'])
   Result.Long := ReachFrom(s[name + '.long'])
@@ -790,6 +789,9 @@ func TLook.Tells(sight: TSight; found: array of TFound): array of Double
     if i != best then second := Max(second, Result[i])
   if (who.Len() > 2) and (Result[best] > 0.95) and (second < 0.7) then Result[best] := 4
 
+func TLook.IsPoints(): Bool
+  return self.Kind in ['colour', 'item', 'group']
+
 func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
   var found: array of TFound
   func Pictures_(size: Double)
@@ -822,6 +824,15 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
       elif found.Len() > 0 then
         self.FTry := 0
     case 'colour': found := FindBlobs(sight.Image, self)
+    case 'group':  found := self.Seek(sight)
+    case 'item':
+      // the one that is where it was, or not far from there
+      var was := self.Last.Spot - self.Beside - sight.Offset
+      var reach := Max(40.0, Max(self.Last.Box.Width, self.Last.Box.Height) * 0.8)
+      for var f in self.Seek(sight) do
+        if f.Spot.DistanceTo(was) > reach then continue
+        if (found.Len() > 0) and (found[0].Spot.DistanceTo(was) <= f.Spot.DistanceTo(was)) then continue
+        found := [f]
     case 'text':   found := FindText(sight.Image, self)
     case 'place':
       var f: TFound
@@ -1002,14 +1013,42 @@ func TFlow.See(area: TBox; whole: Bool = False): TSight
         Result.Image.P.Pixels[y * Result.Image.P.Width + x] := $FF000000
 
 func TFlow.LookOf(s: TFlowStep): TLook
+  // a group can look for something else for each step that uses it
+  var id := s.Id + s.UsedBy * 1000000
   for(var i := 0; i < self.FLookIds.Len(); i += 1) do
-    if self.FLookIds[i] = s.Id then return self.FLooks[i]
-  Result := LookFrom(self.Chart, self.Chart.Seen(s), 'look', self.Reader)
-  self.FLookIds += s.Id
+    if self.FLookIds[i] = id then return self.FLooks[i]
+  var seen := self.Chart.Seen(s)
+  Result := LookFrom(self.Chart, seen, 'look', self.Reader)
+  if Result.Kind = 'group' then
+    var use := new TFlowStep()
+    use.Kind := FlowKind('group')
+    use.Id := s.Id
+    for(var i := 0; i < seen.Names.Len(); i += 1) do
+      if seen.Names[i].StartsWith(SET) then use[seen.Names[i]] := seen.Values[i]
+    use['group'] := seen['look.group']
+    var row := self.Chart.RowFor(use)
+    Result.Seek := lambda(sight: TSight): array of TFound
+      var all: array of TFound
+      for var t in self.SieveOf(sight).Run(row) do all += FoundFrom(t)
+      return all
+  if Result.Kind = 'item' then
+    var item := self.FItem
+    if item = nil then raise new EFlowError('"' + s.Caption() + '" is about a thing of "For each", and there is none')
+    Result.Last := FoundFrom(item.Points)
+    Result.Last.Box := item.Box
+    Result.Last.Spot := Result.Last.Spot + item.Offset + Result.Beside
+    Result.Seek := lambda(sight: TSight): array of TFound
+      var all: array of TFound
+      for var t in self.SieveOf(sight).Run(item.Row) do all += FoundFrom(t)
+      return all
+  self.FLookIds += id
   self.FLooks += Result
 
 func TFlow.FindOnce(look: TLook; all: Bool = True): Bool
   var area := look.Area
+  if look.Kind = 'item' then
+    var b := look.Last.Box
+    area := b.Expand(Max(60, Max(b.Width, b.Height))).Clip(self.Screen.Bounds)
   if look.Window != '' then
     var w: TWindowHandle
     if self.IsAimed() then
@@ -1052,6 +1091,8 @@ func TFlow.IsReached(look: TLook): Bool
 
 func TFlow.Find(look: TLook; seconds: Double): Bool
   self.FReason := ''
+  // there are others, if this one is gone
+  if look.Kind = 'item' then seconds := Min(seconds, 0.4)
   var stop := MarkTime() + seconds * 1000
   var next := 0.0
   look.Came := False
@@ -1076,7 +1117,7 @@ func TFlow.IsGoneNow(look: TLook): Bool
   // the whole screen may have the same thing somewhere else: another rock, another OK
   if look.Kind = 'place' then return False
   var b := look.Last.Box
-  var around := if(look.Kind = 'colour') Max(20, Max(b.Width, b.Height) div 2) else 14
+  var around := if(look.IsPoints()) Max(20, Max(b.Width, b.Height) div 2) else 14
   var sight := self.See(b.Expand(around))
   if sight = nil then return True
   var found := look.Matches(sight, False)
@@ -1280,7 +1321,7 @@ func TFlow.SlidAway(look: TLook): Bool
 func TFlow.Settle(look: TLook; moves: Bool = False)
   if look.Restless then return
   // in a game nothing ever does, and there the mouse follows what it goes to
-  var stop := MarkTime() + (if(look.Kind = 'colour') 400 else 2500)
+  var stop := MarkTime() + (if(look.IsPoints()) 400 else 2500)
   var calm := 0
   var from := look.Last.Spot
   func Now(): TSight
@@ -1343,9 +1384,58 @@ func StrayFrom(look: TLook): TPoint
   var turn := Random() * 2 * PI
   return [Int32(Round(Cos(turn) * far)), Int32(Round(Sin(turn) * far))]
 
+func TFlow.Shows(look: TLook; seconds: Double): Bool
+  if (look.Says = '') and (look.Sign = nil) then return True
+  var tip := new TLook()
+  tip.Kind := 'text'
+  tip.Text := look.Says
+  if look.SaysIn.X2 > 0 then
+    tip.Area := look.SaysIn.Offset(__WindowBounds(__RootWindow(__WindowAt(look.Last.Spot, 0))).TopLeft)
+  else
+    tip.Near := 'at the mouse'
+  tip.Match := 0.8
+  tip.Reader := self.Reader
+  var stop := MarkTime() + seconds * 1000
+  var wide := MarkTime() + seconds * 500
+  // for a moment it can still say what the mouse passed on its way, so it is read twice
+  var times := 0
+  while (MarkTime() < stop) or (times = 1) do
+    var there := False
+    if look.Sign != nil then
+      var sight := self.See(if(look.SaysIn.X2 > 0) tip.Area else Box(self.Screen.MouseXY, 1, 1).Expand(300, 140))
+      if (sight != nil) and (FindSign(sight.Image, look.Sign).X >= 0) then there := True
+    if not there and (look.Says != '') then there := self.FindOnce(tip)
+    if there then
+      times += 1
+      if times = 2 then return True
+      Sleep(60)
+      continue
+    times := 0
+    // it can be written elsewhere now, if the window has another size. Then it is known from now
+    // on. Not if something is written here: then the mouse is on another thing
+    if (look.Says != '') and (look.SaysIn.X2 > 0) and (MarkTime() > wide) then
+      wide := stop
+      var here := self.See(tip.Area)
+      if (here != nil) and (self.Reader.ReadGame(here.Image).Len() > 0) then continue
+      var window := __WindowBounds(__RootWindow(__WindowAt(look.Last.Spot, 0)))
+      var sight := self.See(window)
+      if sight = nil then continue
+      var match: Single
+      var place := self.Reader.FindIn(self.Reader.ReadGame(sight.Image), look.Says, match)
+      if match < 0.93 then continue
+      look.SaysIn := place.Expand(6).Offset(sight.Offset.X - window.X1, sight.Offset.Y - window.Y1)
+      look.SaysIn.X2 := Max(look.SaysIn.X2, look.SaysIn.X1 + 430)
+      tip.Area := look.SaysIn.Offset(window.TopLeft)
+      continue
+    Sleep(50)
+  return False
+
 func TFlow.PointAt(look: TLook; seconds: Double): Bool
   for(var n := 0; n < 14; n += 1) do
     if not self.Find(look, seconds) then return False
+    // a step before this one went there already, and has seen that it is the right one
+    if (look.Kind = 'item') and (look.Beside = Point(0, 0)) and (look.Says = '') and look.Last.Box.Contains(__MousePosition()) then
+      if __MousePosition().DistanceTo(look.Last.Spot) <= Max(3.0, look.Last.Room) then return True
     for(var again := 0; again < 4; again += 1) do
       // what has just come may slide in, and does not always begin with that at once
       self.Settle(look, (again > 0) or (look.Came and (look.Kind in ['picture', 'text'])))
@@ -1356,49 +1446,7 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
       // it was on its way still, and can be elsewhere again before the button is down
       var slides := not look.Restless and (look.Kind in ['picture', 'text']) and (look.Last.Spot.DistanceTo(was) > 1.5)
       if not slides and not self.HasMoved(look, sight) then break
-    if (look.Says = '') and (look.Sign = nil) then return True
-    var tip := new TLook()
-    tip.Kind := 'text'
-    tip.Text := look.Says
-    if look.SaysIn.X2 > 0 then
-      tip.Area := look.SaysIn.Offset(__WindowBounds(__RootWindow(__WindowAt(look.Last.Spot, 0))).TopLeft)
-    else
-      tip.Near := 'at the mouse'
-    tip.Match := 0.8
-    tip.Reader := self.Reader
-    var stop := MarkTime() + 900
-    var wide := MarkTime() + 450
-    // for a moment it can still say what the mouse passed on its way, so it is read twice
-    var times := 0
-    while (MarkTime() < stop) or (times = 1) do
-      var there := False
-      if look.Sign != nil then
-        var sight := self.See(if(look.SaysIn.X2 > 0) tip.Area else Box(self.Screen.MouseXY, 1, 1).Expand(300, 140))
-        if (sight != nil) and (FindSign(sight.Image, look.Sign).X >= 0) then there := True
-      if not there and (look.Says != '') then there := self.FindOnce(tip)
-      if there then
-        times += 1
-        if times = 2 then return True
-        Sleep(60)
-        continue
-      times := 0
-      // it can be written elsewhere now, if the window has another size. Then it is known from now
-      // on. Not if something is written here: then the mouse is on another thing
-      if (look.Says != '') and (look.SaysIn.X2 > 0) and (MarkTime() > wide) then
-        wide := stop
-        var here := self.See(tip.Area)
-        if (here != nil) and (self.Reader.ReadGame(here.Image).Len() > 0) then continue
-        var window := __WindowBounds(__RootWindow(__WindowAt(look.Last.Spot, 0)))
-        var sight := self.See(window)
-        if sight = nil then continue
-        var match: Single
-        var place := self.Reader.FindIn(self.Reader.ReadGame(sight.Image), look.Says, match)
-        if match < 0.93 then continue
-        look.SaysIn := place.Expand(6).Offset(sight.Offset.X - window.X1, sight.Offset.Y - window.Y1)
-        look.SaysIn.X2 := Max(look.SaysIn.X2, look.SaysIn.X1 + 430)
-        tip.Area := look.SaysIn.Offset(window.TopLeft)
-        continue
-      Sleep(50)
+    if self.Shows(look, 0.9) then return True
     look.Failed += look.Last.Spot
   self.FReason := if(look.Says = '') 'What shows up at the mouse is not what it was' else 'I do not see the text "' + look.Says + '" when the mouse is on it'
   return False
@@ -1697,6 +1745,49 @@ func TFlow.Act(s: TFlowStep): Bool
       return s.No = 0
     case 'there': return self.Find(self.LookOf(s), Num('wait'))
     case 'gone':  return self.IsGone(self.LookOf(s), Num('wait'))
+    case 'says':
+      var look: TLook
+      var id := s.Id + s.UsedBy * 1000000
+      for(var i := 0; i < self.FLookIds.Len(); i += 1) do
+        if self.FLookIds[i] = id then look := self.FLooks[i]
+      if look = nil then
+        look := new TLook()
+        look.Kind := 'place'
+        look.Reader := self.Reader
+        // the recorder may know where such texts are written
+        if self.FLoop != nil then
+          for var o in self.FLoop.Row do
+            var known := self.Chart.Object_(o['look.object'])
+            if (known = nil) or (known['look.saysin'] = '') or (look.SaysIn.X2 > 0) then continue
+            var p := FlowParts(known['look.saysin'], ',')
+            if p.Len() = 4 then look.SaysIn := [Int32(p[0].ToInt(0)), Int32(p[1].ToInt(0)), Int32(p[2].ToInt(-1)), Int32(p[3].ToInt(-1))]
+        self.FLookIds += id
+        self.FLooks += look
+      look.Says := self.Fill(s['text'])
+      look.Last.Spot := __MousePosition()
+      if self.Shows(look, Max(0.1, Num('wait'))) then return True
+      self.FReason := 'It does not say "' + look.Says + '"'
+      return False
+    case 'foreach': return self.ForEach(s)
+    case 'group':
+      var before := self.FLoop
+      self.FLoop := new TLoopState()
+      self.FLoop.Left := 50
+      self.FLoop.Wait := 2
+      self.FLoop.Stop := MarkTime() + 120000
+      self.FLoop.Row := self.Flat([s])
+      var item := self.FItem
+      var spots := self.FSpots
+      var spotsOf := self.FSpotsOf
+      try
+        if self.DoRow(self.FLoop.Row, 0, nil) in [ERowEnd.Through, ERowEnd.Broke] then return True
+      finally
+        self.FLoop := before
+        self.FItem := item
+        self.FSpots := spots
+        self.FSpotsOf := spotsOf
+      if self.FReason = '' then self.FReason := 'There is none'
+      return False
     case 'compare':
       var how := s['how']
       return Compared(self.Fill(s['a']), if(how = 'in it:') 'contains' else how, self.Fill(s['b']))
@@ -1833,14 +1924,15 @@ func TFlow.WayBack(): Int
       return s.Id
   return 0
 
-func TFlow.Next(s: TFlowStep): Int
+func TFlow.Begin_(s: TFlowStep)
   self.Tell_('step ' + s.Id.ToStr())
   if self.Log and not (s.Kind.Name in ['start', 'say', 'stop']) then
     // what is kept is told by its name
     var detail := if(s.Kind.Group in ['Keep', 'Repeat']) s.Detail() else self.Fill(s.Detail())
     print '  ' + s.Caption() + (if(detail = '') '' else ': ' + detail)
   self.Steps += 1
-  if s.Kind.Asks then return if(self.Act(s)) s.Yes else s.No
+
+func TFlow.Do_(s, next: TFlowStep; inRow: Bool = False): Bool
   var look: TLook
   if s.Kind.Has('look') and not ((s.Kind.Name = 'copy') and (s['select'][0] in ['n', 'C'])) then look := self.LookOf(s)
   if look != nil then look.Failed := nil
@@ -1848,7 +1940,6 @@ func TFlow.Next(s: TFlowStep): Int
   var tries := if(checks) Max(1, Round(FlowNumber(s['tries'], 3))) else 1
   var surprises := 0
   var n := 0
-  var next := self.Chart.Step(s.Yes)
   var waits := (next != nil) and (next.Kind.Name = 'change')
   var wants := waits or (checks and (s['expect.kind'] = 'the screen changes'))
   if (s['pause'] != '') and (self.FDoneAt > 0) and (self.Pace = 'as the steps say') then
@@ -1866,13 +1957,14 @@ func TFlow.Next(s: TFlowStep): Int
     if s.Kind.Has('expect') or (s.Kind.Name in ['type', 'press', 'scroll', 'open', 'copy', 'change', 'still', 'busy', 'wait']) then self.FDoneAt := MarkTime()
     if did and (not checks or self.Expects(s, look)) then
       if not waits then self.FBefore := nil
-      self.FDone += s.Id
+      // it cannot go back into the middle of a row
+      if not inRow then self.FDone += s.Id
       if self.FDone.Len() > 50 then self.FDone.Delete(0)
       if n = 1 then self.FBack := 0
-      return s.Yes
+      return True
     // it may have worked before
     if (not did) and checks and (s['expect.kind'] = 'a picture shows up') then
-      if self.FindOnce(LookFrom(self.Chart, s, 'expect', self.Reader)) then return s.Yes
+      if self.FindOnce(LookFrom(self.Chart, s, 'expect', self.Reader)) then return True
     if (surprises < 5) and self.Surprise() then
       surprises += 1
       n -= 1
@@ -1886,6 +1978,12 @@ func TFlow.Next(s: TFlowStep): Int
       continue
     break
   self.FBefore := nil
+  return False
+
+func TFlow.Next(s: TFlowStep): Int
+  self.Begin_(s)
+  if s.Kind.Asks then return if(self.Act(s)) s.Yes else s.No
+  if self.Do_(s, self.Chart.Step(s.Yes)) then return s.Yes
   if self.Log then print '    ' + self.FReason
   if s.No != 0 then return s.No
   var back := self.WayBack()
@@ -1893,6 +1991,139 @@ func TFlow.Next(s: TFlowStep): Int
     if self.Log then print '    I go back to "' + self.Chart.Step(back).Caption() + '"'
     return back
   return self.AskUser(s)
+
+// -- rows --------------------------------------------------------------------------------------
+
+func TFlow.SpotOf(name: String): TPoint
+  switch name of
+    case 'the mouse':  Result := __MousePosition()
+    case 'the middle': Result := self.Middle()
+    else Result := self.PlaceOf(name)
+
+func TFlow.SieveOf(sight: TSight): TSieve
+  Result := new TSieve(self.Chart, sight.Image, sight.Offset, lambda(name: String): TPoint
+    // the mouse goes to one after the other, and the first one is not to be elsewhere then
+    for(var i := 0; i < self.FSpotsOf.Len(); i += 1) do
+      if self.FSpotsOf[i] = name then return self.FSpots[i]
+    var p := self.SpotOf(name)
+    if self.FLoop != nil then
+      self.FSpotsOf += name
+      self.FSpots += p
+    return p)
+  var all := self.Screen.Bounds
+  Result.Whole := Int(all.Width) * all.Height
+
+func TFlow.Flat(row: array of TFlowStep; deep: Int = 0): array of TFlowStep
+  if deep > 20 then raise new EFlowError('The groups go around in a circle')
+  for var s in row do
+    if (s.Kind.Name = 'group') and not self.Chart.IsFilter(s) then Result += self.Flat(self.Chart.RowFor(s), deep + 1)
+    else Result += s
+
+func TFlow.ForEach(s: TFlowStep): Bool
+  func Num(name: String): Double
+    return FlowNumber(self.Fill(s[name]), 0)
+  var loop := new TLoopState()
+  loop.Left := Max(1, Int(Round(Num('most'))))
+  loop.Wait := Num('wait')
+  loop.Stop := MarkTime() + Max(1.0, Num('time')) * 1000
+  loop.Row := self.Flat(s.Row)
+  var before := self.FLoop
+  var item := self.FItem
+  var spots := self.FSpots
+  var spotsOf := self.FSpotsOf
+  self.FLoop := loop
+  var ended := ERowEnd.Through
+  try
+    ended := self.DoRow(loop.Row, 0, nil)
+  finally
+    self.FLoop := before
+    self.FItem := item
+    self.FSpots := spots
+    self.FSpotsOf := spotsOf
+  self.Tell_('step ' + s.Id.ToStr())
+  if ended = ERowEnd.Broke then return True
+  if self.Log and (ended = ERowEnd.Enough) then print '    That was enough of them'
+  // with a "Break" in it, that is what it is for. Without one it was to do all of them
+  for var o in loop.Row do
+    if o.Kind.Name = 'break' then return False
+  return loop.Done > 0
+
+func TFlow.EachOf(things: T2DPointArray; offset: TPoint; found, row: array of TFlowStep; from: Int): ERowEnd
+  var any := False
+  for var t in things do
+    if (self.FLoop.Left <= 0) or (MarkTime() > self.FLoop.Stop) then return ERowEnd.Enough
+    self.FLoop.Left -= 1
+    var item := new TLoopItem()
+    item.Points := t
+    item.Offset := offset
+    item.Box := t.Bounds().Offset(offset)
+    item.Row := found
+    var b := item.Box
+    self.Tell_('found ' + b.X1.ToStr() + ',' + b.Y1.ToStr() + ',' + b.X2.ToStr() + ',' + b.Y2.ToStr())
+    switch self.DoRow(row, from, item) of
+      case ERowEnd.Broke:  return ERowEnd.Broke
+      case ERowEnd.Enough: return ERowEnd.Enough
+      case ERowEnd.Through:
+        any := True
+        self.FLoop.Done += 1
+  return if(any) ERowEnd.Through else ERowEnd.TurnedDown
+
+func TFlow.DoRow(row: array of TFlowStep; from: Int; item: TLoopItem): ERowEnd
+  self.FItem := item
+  // what was known of the one before
+  for(var i := self.FLooks.High(); i >= 0; i -= 1) do
+    if self.FLooks[i].Kind != 'item' then continue
+    self.FLooks.Delete(i)
+    self.FLookIds.Delete(i)
+  for(var i := from; i < row.Len(); i += 1) do
+    var s := row[i]
+    if s.Kind.Name = 'break' then
+      self.Begin_(s)
+      return ERowEnd.Broke
+    if self.Chart.IsFilter(s) then
+      if item = nil then
+        // all of them at once, before anything moves
+        var till := i
+        while (till < row.Len()) and self.Chart.IsFilter(row[till]) do till += 1
+        var found := row[i..till]
+        self.FSpots := []
+        self.FSpotsOf := []
+        var stop := MarkTime() + self.FLoop.Wait * 1000
+        self.Tell_('step ' + s.Id.ToStr())
+        while True do
+          var sight := self.See([0, 0, -1, -1])
+          if sight != nil then
+            var sieve := self.SieveOf(sight)
+            var things := sieve.Run(found)
+            if things.Len() > 0 then
+              if self.Log then print '    I see ' + things.Len().ToStr()
+              return self.EachOf(things, sight.Offset, found, row, till)
+            self.FReason := if(sieve.Reason = '') 'There is none' else sieve.Reason
+          if (MarkTime() >= stop) or (MarkTime() >= self.FLoop.Stop) then break
+          if not self.Surprise() then Sleep(80)
+          self.FItem := nil
+        if self.Log then print '    ' + self.FReason
+        return ERowEnd.TurnedDown
+      // it is another thing after this one
+      self.Begin_(s)
+      var sight := self.See(item.Box)
+      if sight = nil then return ERowEnd.TurnedDown
+      var points := item.Points.Offset(item.Offset - sight.Offset).ExtractBox(sight.Image.Bounds())
+      var left := self.SieveOf(sight).RunOn([s], points)
+      if left.Len() = 0 then return ERowEnd.TurnedDown
+      if left.Len() > 1 then return self.EachOf(left, sight.Offset, item.Row, row, i + 1)
+      item.Points := left[0]
+      item.Offset := sight.Offset
+      continue
+    self.Begin_(s)
+    var fine := False
+    if s.Kind.Asks then fine := self.Act(s)
+    else fine := self.Do_(s, if(i + 1 < row.Len()) row[i + 1] else nil, True)
+    self.FItem := item
+    if fine then continue
+    if self.Log then print '    ' + (if(self.FReason = '') 'No' else self.FReason) + (if(item = nil) '' else '. The next one')
+    return ERowEnd.TurnedDown
+  return ERowEnd.Through
 
 // The editor shows the picture and the question. Its answer is one of
 //   again | go 5 | stop | seen <file> | look <file>

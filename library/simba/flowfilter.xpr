@@ -1,0 +1,333 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The filters of a flowchart: find a colour, cluster, erode, size, take the largest .. They are
+  the first steps of a "For each", or of a group. This one only looks at a picture, and
+  touches nothing: TFlow in simba/flow.xpr does what comes after them, and the editor shows
+  what each of them leaves.
+
+  Between the steps there is either one thing or a list of them, and a thing is its points.
+    find a colour           the screen  -> points
+    erode, grow, combine    points      -> points, or each thing of a list by itself
+    cluster, edges          points      -> list
+    size, shape, distance   list        -> a shorter list
+    take one, all as one    list        -> points
+    get next                list        -> one after the other: what follows is done with each
+*)
+unit FlowFilter
+
+interface
+{$hints off}
+import 'simba/image.xpr' as *
+import 'simba/target.xpr' as *
+import 'simba/points.xpr' as *
+import 'simba/regions.xpr' as *
+import 'simba/flowchart.xpr' as *
+{$jit max}
+
+type
+  // A thing, and what became of it
+  TFate = record
+    Box: TBox
+    Step: Int                       // the step that turned it down, or 0
+    What: String                    // why, in a few words
+
+  TPlaceProc = lambda(String): TPoint
+
+  TSieve = class
+    var Chart: TFlowChart
+    var Image: TImage
+    var Offset: TPoint              // where the picture is on the screen
+    var Whole: Int                  // so many pixels are all of the screen, if this is a part of it
+    var PlaceOf: TPlaceProc         // where an object is, on the screen. 'the mouse' and 'the middle' too
+    var Fates: array of TFate       // only with Trace
+    var Trace: Bool
+    var Left: array of Int          // so many things each step has left, by its place in the row
+    var Reason: String              // why there is nothing, if there is more to say
+    private var FRow: array of TFlowStep
+    private var FTold: Int          // steps of a group are told as this step
+
+    constructor Create(chart: TFlowChart; image: TImage; offset: TPoint; places: TPlaceProc)
+      self.Chart := chart
+      self.Image := image
+      self.Offset := offset
+      self.PlaceOf := places
+      self.Whole := image.Width * image.Height
+
+// What the steps leave, in the order in which it is to be done. Points are of the picture
+func TSieve.Run(row: array of TFlowStep): T2DPointArray
+// What they leave of this thing. New things are found by the first step only
+func TSieve.RunOn(row: array of TFlowStep; thing: TPointArray): T2DPointArray
+func TSieve.Steps_(row: array of TFlowStep; from: Int; things: T2DPointArray; isNew, single: Bool; count: Bool; ref many: Bool): T2DPointArray
+func TSieve.Apply(s: TFlowStep; things: T2DPointArray; isNew, single: Bool; ref many: Bool): T2DPointArray
+func TSieve.ColorPoints(s: TFlowStep; area: TBox): TPointArray
+func TSieve.Drop(tpa: TPointArray; s: TFlowStep; what: String)
+func TSieve.Order(things: T2DPointArray; which: String): T2DPointArray
+
+func ColorsOf(s: TFlowStep; name: String): array of TColorTolerance
+// How large it is: 'pixels', 'width', 'height', 'short side' or 'long side'
+func Measure(tpa: TPointArray; what: String): Double
+// The sides of the smallest box around the points, turned as they are
+func SidesOf(tpa: TPointArray; ref short, long: Double)
+
+implementation
+{$hints off}
+{$jit max}
+
+const MANY := 400000                    // a colour that is everywhere is not one to look for
+
+func ColorsOf(s: TFlowStep; name: String): array of TColorTolerance
+  const SPACES := ['RGB', 'HSV', 'HSL', 'XYZ', 'LAB', 'LCH', 'DELTAE']
+  func One(color, tolerance, a, b, c: String; space: EColorSpace): TColorTolerance
+    return ColorTolerance(TColor(Int(Round(FlowNumber(color, 0)))), Single(FlowNumber(tolerance, 0)), space,
+      [Single(FlowNumber(a, 1)), Single(FlowNumber(b, 1)), Single(FlowNumber(c, 1))])
+  var space := EColorSpace.HSL
+  for(var i := 0; i <= 6; i += 1) do
+    if SPACES[i] = s[name + '.space'] then space := EColorSpace(i)
+  var mods := FlowParts(s[name + '.mods'] + ',1,1', ',')
+  Result += One(s[name + '.color'], s[name + '.tolerance'], mods[0], mods[1], mods[2], space)
+  // other looks of the same thing, that were seen in other rounds or shown by the user
+  for var one in FlowParts(s[name + '.also'], '|') do
+    if one = '' then continue
+    var p := FlowParts(one + ',1,1,1', ',')
+    Result += One(p[0], p[1], p[2], p[3], p[4], EColorSpace.HSL)
+
+func SidesOf(tpa: TPointArray; ref short, long: Double)
+  var q := tpa.MinAreaRect()
+  // from the middle of a pixel to that of another it is one less than there are
+  var a := q.Top.DistanceTo(q.Right) + 1
+  var b := q.Right.DistanceTo(q.Bottom) + 1
+  short := Min(a, b)
+  long := Max(a, b)
+
+func Measure(tpa: TPointArray; what: String): Double
+  switch what of
+    case 'pixels': return tpa.Len()
+    case 'width':  return tpa.Bounds().Width
+    case 'height': return tpa.Bounds().Height
+  var short, long: Double
+  SidesOf(tpa, short, long)
+  return if(what = 'short side') short else long
+
+func TSieve.Drop(tpa: TPointArray; s: TFlowStep; what: String)
+  if not self.Trace or (tpa.Len() = 0) then return
+  var f: TFate
+  f.Box := tpa.Bounds().Offset(self.Offset)
+  f.Step := if(self.FTold != 0) self.FTold else s.Id
+  f.What := what
+  self.Fates += f
+
+func TSieve.ColorPoints(s: TFlowStep; area: TBox): TPointArray
+  var seen := self.Chart.Seen(s)
+  var box := area
+  var parts := FlowParts(s['look.area'], ',')
+  if parts.Len() = 4 then
+    var part: TBox := [Int32(Round(FlowNumber(parts[0], 0))), Int32(Round(FlowNumber(parts[1], 0))), Int32(Round(FlowNumber(parts[2], 0))), Int32(Round(FlowNumber(parts[3], 0)))]
+    box := part.Offset(-self.Offset.X, -self.Offset.Y).Clip(area)
+  if (box.X2 < box.X1) or (box.Y2 < box.Y1) then return Result
+  var colors := ColorsOf(seen, 'look')
+  for var c in colors do Result += self.Image.Finder.FindColor(c, box)
+  if colors.Len() > 1 then Result := Result.Unique()
+  if Result.Len() > MANY then
+    self.Reason := '"' + s.Caption() + '" is nearly everywhere'
+    Result := []
+
+func TSieve.Order(things: T2DPointArray; which: String): T2DPointArray
+  var w: TDoubleArray
+  var from: TPoint
+  switch which of
+    case 'as they are found': return things
+    case 'nearest to Myself': from := self.PlaceOf(MYSELF) - self.Offset
+    case 'nearest to the mouse': from := self.PlaceOf('the mouse') - self.Offset
+    case 'nearest to the middle': from := self.PlaceOf('the middle') - self.Offset
+  for var t in things do
+    switch which of
+      case 'the largest':   w += -Double(t.Len())
+      case 'the smallest':  w += Double(t.Len())
+      case 'the topmost':   w += t.Bounds().Y1 + t.Bounds().X1 * 0.0001
+      case 'the leftmost':  w += t.Bounds().X1 + t.Bounds().Y1 * 0.0001
+      case 'in any order':  w += Random()
+      else
+        var c := t.Mean()
+        w += Hypot(Double(c.X - from.X), Double(c.Y - from.Y))
+  return things.Sort(w, True)
+
+func TSieve.Apply(s: TFlowStep; things: T2DPointArray; isNew, single: Bool; ref many: Bool): T2DPointArray
+  func Num(name: String; default: Double): Double
+    return FlowNumber(s[name], default)
+  func Keep(t: TPointArray; yes: Bool; what: String)
+    if yes then Result += t
+    else self.Drop(t, s, what)
+  func Rounded(x: Double): String
+    return FlowText(Double(Round(x * 10)) / 10)
+
+  switch s.Kind.Name of
+    case 'color':
+      many := False
+      if not isNew then return things
+      var tpa := self.ColorPoints(s, self.Image.Bounds())
+      if tpa.Len() > 0 then Result += tpa
+
+    case 'edges':
+      many := True
+      var least := Int(Round(Num('least', 40)))
+      var most := Int(Round(Num('most', 0)))
+      if most <= 0 then most := self.Whole div 4
+      var tolerance := Single(Max(0.3, Num('tolerance', 6)))
+      if isNew then return (new TRegions(self.Image, tolerance)).Things([], 0, least, most)
+      if things.Len() = 0 then return Result
+      // the edges of the screen would cut nothing off here
+      var part := things.Merge()
+      Result := (new TRegions(self.Image, tolerance, if(single) part.Bounds().Expand(120) else self.Image.Bounds())).Things(part, Max(0.01, Num('share', 30) / 100), least, most)
+      if self.Trace and (Result.Len() = 0) then
+        for var t in things do self.Drop(t, s, 'it is on nothing')
+
+    case 'combine':
+      for var t in things do
+        // what is added to one thing of many has to be at it
+        var by := Max(0.0, Num('by', 5))
+        var area := self.Image.Bounds()
+        if many or single then area := t.Bounds().Expand(Int32(Ceil(by)) + 1).Clip(area)
+        var other: TPointArray
+        if s['other'] = '' then other := self.ColorPoints(s, area)
+        else
+          var sieve := new TSieve(self.Chart, self.Image, self.Offset, self.PlaceOf)
+          sieve.Whole := self.Whole
+          var use := new TFlowStep()
+          use.Kind := FlowKind('group')
+          use['group'] := s['other']
+          other := sieve.Run(self.Chart.RowFor(use)).Merge()
+          if many or single then other := other.ExtractBox(area)
+        var now: TPointArray
+        switch s['how'] of
+          case 'add it':
+            if (many or single) and (other.Len() > 0) then other := other.PointsNearby(t, 0, Max(1.5, by))
+            now := t.Concat(other).Unique()
+          case 'only where both are': now := t.Intersection(other)
+          case 'leave it out':        now := t.ExcludePoints(other)
+          else
+            if other.Len() > 0 then now := t.PointsNearby(other, 0, Max(1.0, by))
+        if now.Len() > 0 then Result += now
+        else self.Drop(t, s, 'nothing is left')
+
+    case 'cluster':
+      many := True
+      var least := Int(Round(Num('least', 5)))
+      for var t in things do
+        for var g in t.Cluster(Single(Max(1.0, Num('gap', 3)))) do Keep(g, g.Len() >= least, g.Len().ToStr() + ' pixels')
+
+    case 'erode', 'grow':
+      var by := Int32(Max(0, Min(100, Round(Num('by', 1)))))
+      for var t in things do
+        var now := if(s.Kind.Name = 'erode') t.Erode(by) else t.Grow(by)
+        // nothing is beside the picture
+        if s.Kind.Name = 'grow' then now := now.ExtractBox(self.Image.Bounds())
+        if now.Len() > 0 then Result += now
+        else self.Drop(t, s, 'nothing is left')
+
+    case 'size':
+      var reach := ReachFrom(s['reach'])
+      var usual := if(s['unit'] = 'pixels') 0.0 else self.Chart.UsualSize(self.FRow, s, s['what'])
+      for var t in things do
+        var x := Measure(t, s['what'])
+        if s['unit'] != 'pixels' then
+          if usual <= 0 then
+            Result += t
+            continue
+          x := x * 100 / usual
+        Keep(t, reach.Has(x), Rounded(x) + (if(s['unit'] = 'pixels') '' else '%'))
+
+    case 'shape':
+      var dense := ReachFrom(s['dense'])
+      var ratio := ReachFrom(s['ratio'])
+      for var t in things do
+        var full := t.Density() * 100
+        if not dense.Has(full) then
+          self.Drop(t, s, Rounded(full) + '% filled')
+          continue
+        if ratio.IsAny() then
+          Result += t
+          continue
+        var short, long: Double
+        SidesOf(t, short, long)
+        Keep(t, ratio.Has(long / Max(1.0, short)), Rounded(long / Max(1.0, short)) + ' times as long')
+
+    case 'share':
+      var reach := ReachFrom(s['reach'])
+      for var t in things do
+        var b := t.Bounds()
+        var part := Double(self.ColorPoints(s, b).Len()) * 100 / b.Area
+        Keep(t, reach.Has(part), Rounded(part) + '%')
+
+    case 'near':
+      var reach := ReachFrom(s['reach'])
+      var from := self.PlaceOf(if(s['to'] = 'an object') s['object'] else s['to']) - self.Offset
+      for var t in things do
+        var c := t.Mean()
+        var far := Hypot(Double(c.X - from.X), Double(c.Y - from.Y))
+        Keep(t, reach.Has(far), Rounded(far) + ' away')
+
+    case 'pick':
+      many := False
+      if things.Len() = 0 then return Result
+      var line := self.Order(things, s['which'])
+      Result += line[0]
+      for(var i := 1; i < line.Len(); i += 1) do self.Drop(line[i], s, 'another one was taken')
+
+    case 'merge':
+      many := False
+      if things.Len() > 0 then Result += things.Merge().Unique()
+
+    case 'group':
+      var before := self.FRow
+      var told := self.FTold
+      if told = 0 then self.FTold := s.Id
+      self.FRow := self.Chart.RowFor(s)
+      Result := self.Steps_(self.FRow, 0, things, isNew, single, False, many)
+      self.FRow := before
+      self.FTold := told
+    else Result := things
+
+func TSieve.Steps_(row: array of TFlowStep; from: Int; things: T2DPointArray; isNew, single: Bool; count: Bool; ref many: Bool): T2DPointArray
+  for(var i := from; i < row.Len(); i += 1) do
+    var s := row[i]
+    if s.Kind.Name = 'take' then
+      var line := self.Order(things, s['which'])
+      if count then self.Left[i] := self.Left[i] + line.Len()
+      for var t in line do
+        var one: T2DPointArray
+        one += t
+        var each := False
+        var pieces := self.Steps_(row, i + 1, one, False, True, count, each)
+        // what it came apart into has the same order
+        if pieces.Len() > 1 then pieces := self.Order(pieces, s['which'])
+        for var piece in pieces do Result += piece
+      many := True
+      return Result
+    things := self.Apply(s, things, isNew, single, many)
+    isNew := False
+    if count then self.Left[i] := self.Left[i] + things.Len()
+    if things.Len() = 0 then break
+  return things
+
+func TSieve.Run(row: array of TFlowStep): T2DPointArray
+  self.Fates := []
+  self.Reason := ''
+  self.Left := []
+  self.Left.SetLen(row.Len())
+  self.FRow := row
+  var many := False
+  var none: T2DPointArray
+  Result := self.Steps_(row, 0, none, True, False, True, many)
+  if not self.Trace then return Result
+  for var t in Result do
+    var f: TFate
+    f.Box := t.Bounds().Offset(self.Offset)
+    self.Fates += f
+
+func TSieve.RunOn(row: array of TFlowStep; thing: TPointArray): T2DPointArray
+  self.FRow := row
+  var many := False
+  var one: T2DPointArray
+  one += thing
+  return self.Steps_(row, 0, one, False, True, False, many)

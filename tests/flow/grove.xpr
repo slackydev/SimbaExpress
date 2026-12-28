@@ -1,0 +1,73 @@
+// A little world for test_floweach.xpr: trees, two of them so near to each other that their crowns
+// touch, a tree that says something else, and bushes of the same green. The mouse shows what it is
+// on. A tree that was clicked is gone. It writes what was clicked to a file.
+//   grove.xpr <log> <x> <y>
+{$hints off}
+import 'system/ui.xpr' as *
+{$jit max}
+
+type
+  TPlant = class
+    var X, Y, R: Double
+    var Name: String
+    var Gone: Bool
+
+var path := __Arg(__ArgCount() - 2)
+var win := Window('Grove', 640, 480)
+win.PlaceAt(StrToInt(__Arg(__ArgCount() - 1), 0), StrToInt(__Arg(__ArgCount()), 0))
+var plants: array of TPlant
+var log := ''
+func Put(x, y, r: Double; name: String)
+  ref plants
+  var p := new TPlant()
+  p.X := x
+  p.Y := y
+  p.R := r
+  p.Name := name
+  plants.Append(p)
+Put(320, 200, 24, 'Dead')
+Put(200, 240, 24, 'Oak')
+Put(245, 240, 24, 'Oak')
+Put(520, 120, 24, 'Oak')
+Put(380, 300, 9, 'Bush')
+Put(300, 330, 9, 'Bush')
+Put(100, 90, 46, 'Hill')
+
+var at_: TPoint := [-100, -100]
+func Over(): TPlant
+  ref plants, at_
+  for var p in plants do
+    if p.Gone then continue
+    if Hypot(p.X - at_.x, p.Y - at_.y) < p.R then return p
+  return nil
+
+type
+  TGround = class(TWidget)
+    @override
+    func Paint(c: TCanvas)
+      ref plants, at_
+      c.Rect(0, 0, 640, 480, $8A7A50)
+      for var p in plants do
+        if p.Gone then continue
+        if p.R = 24 then c.Rect(p.X - 5, p.Y + 18, 10, 26, $603810)
+        c.Circle(p.X, p.Y, p.R, $2C8C34)
+      var it := Over()
+      if it != nil then
+        c.Rect(at_.x + 14, at_.y + 16, 96, 20, $101010, $C8B060)
+        c.Text(at_.x + 20, at_.y + 18, if(it.Name = 'Oak') 'Chop Oak' else 'Look at ' + it.Name, $FFE97A, Font('DejaVu Sans', 12))
+    @override
+    func Input(e: TInputEvent)
+      ref at_, log, path
+      if e.Kind = EEvent.MouseMove then
+        at_ := e.Pos
+        self.Repaint()
+      if e.Kind != EEvent.MouseDown then return
+      at_ := e.Pos
+      var it := Over()
+      log += (if(it = nil) 'nothing' else it.Name + ' ' + Int(Round(it.X)).ToStr()) + Chr(10)
+      if (it != nil) and (it.Name = 'Oak') then it.Gone := True
+      WriteFile(path, log)
+      self.Repaint()
+var ground := new TGround()
+win.Content(ground.Css('width: 640; height: 480').Style('full'))
+win.Run()

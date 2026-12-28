@@ -1,0 +1,129 @@
+// The filters of a flowchart, on pictures that are made here
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/flowfilter.xpr' as *
+import 'simba/image.xpr' as *
+
+func Fill(img: TImage; b: TBox; color: UInt32)
+  for(var y := b.Y1; y <= b.Y2; y += 1) do
+    for(var x := b.X1; x <= b.X2; x += 1) do img.P.Pixels[y * img.Width + x] := color
+func ColorOf(r, g, b: Int): String
+  return (r or (g shl 8) or (b shl 16)).ToStr()
+
+var places: array of Int
+var img := new TImage(400, 300)
+Fill(img, [0, 0, 399, 299], $FF305020)
+// two stones that touch by a thin bridge, a small one, a long one, and a trunk with leaves
+Fill(img, [20, 20, 59, 59], $FFC86428)
+Fill(img, [80, 20, 119, 59], $FFC86428)
+Fill(img, [60, 38, 79, 39], $FFC86428)
+Fill(img, [200, 20, 206, 26], $FFC86428)
+Fill(img, [20, 200, 219, 209], $FFC86428)
+Fill(img, [300, 100, 339, 139], $FF20C030)
+Fill(img, [315, 140, 324, 169], $FF804010)
+Fill(img, [240, 250, 249, 279], $FF804010)
+
+var chart := new TFlowChart()
+chart.Add('start', 0, 0)
+var loop := chart.Add('foreach', 200, 0)
+chart.Start().Yes := loop.Id
+func Step(kind: String; fields: array of String): TFlowStep
+  Result := chart.AddTo(loop, kind)
+  for(var i := 0; i + 1 < fields.Len(); i += 2) do Result[fields[i]] := fields[i + 1]
+func Colour(kind: String; r, g, b: Int): TFlowStep
+  return Step(kind, ['look.color', ColorOf(r, g, b), 'look.tolerance', '2'])
+var sieve := new TSieve(chart, img, [1000, 500], lambda(name: String): TPoint => Point(1200, 650))
+sieve.Trace := True
+func Sizes(): String
+  Result := ''
+  for var t in sieve.Run(loop.Row) do Result += (if(Result = '') '' else ' ') + t.Len().ToStr()
+
+Colour('color', $C8, $64, $28)
+Check(Sizes() = '5289', 'one thing is all of the colour: ' + Sizes())
+var cluster := Step('cluster', ['gap', '2'])
+var order := Step('take', ['which', 'the largest'])
+Check(Sizes() = '3240 2000 49', 'the clusters, the largest first: ' + Sizes())
+var all := loop.Row
+// erode takes the bridge away, but for two pixels at its end, and another cluster makes two of it
+Step('erode', ['by', '2'])
+Check(Sizes() = '2596 1176 9', 'eroded, and still one: ' + Sizes())
+var again := Step('cluster', ['gap', '2', 'least', '100'])
+Check(Sizes() = '1298 1298 1176', 'each piece is a thing: ' + Sizes())
+Check(sieve.Left.Len() = 5, 'counted')
+Check((sieve.Left[1] = 3) and (sieve.Left[3] = 3) and (sieve.Left[4] = 3), 'what each step left')
+Check(sieve.Fates.Len() = 4, 'what became of them')
+Check((sieve.Fates[0].Step = again.Id) and (sieve.Fates[0].Box.X1 = 1202) and (sieve.Fates[0].Box.Y1 = 522), 'and who turned it down, on the screen')
+Step('grow', ['by', '2'])
+var size := Step('size', ['what', 'pixels', 'like.pixels', '1600', 'reach', '80-120'])
+Step('shape', ['ratio', '1-1.5'])
+Check(Sizes() = '1606 1606', 'the size and the shape are left: ' + Sizes())
+// as the object is known: 40 x 40, all of it filled
+size.Forget('like.pixels')
+var stone := chart.AddObject('Stone')
+stone['look.kind'] := 'colour'
+stone['look.color'] := ColorOf($C8, $64, $28)
+stone['look.tolerance'] := '2'
+stone['look.short'] := '36-44'
+stone['look.long'] := '36-44'
+stone['look.dense'] := '100-100'
+Check(chart.UsualSize(loop.Row, size, 'pixels') = 0, 'nobody knows yet how large it is')
+chart.Use(loop.Row[0], 'Stone')
+Check(chart.UsualSize(loop.Row, size, 'pixels') = 1600, 'the object knows')
+Check(Sizes() = '1606 1606', 'the size and the colour of the object: ' + Sizes())
+var near := Step('near', ['reach', '0-140', 'to', 'the mouse'])
+Check(Sizes() = '', 'the mouse is at 200, 150: ' + Sizes())
+near['reach'] := '0-165'
+Check(Sizes() = '1606', 'only the nearer one: ' + Sizes())
+
+// a group of the first steps does the same, and lets others say how much is taken off
+var before := Sizes()
+var erode := loop.Row[3]
+var group := chart.MakeGroup(loop, loop.Row[0..5], 'Stones')
+Check((group != nil) and (loop.Row.Len() = 5) and (loop.Row[0] = group), 'the group is one step')
+Check(Sizes() = before, 'and finds the same: ' + Sizes())
+Check(chart.OnlyFilters('Stones'), 'it only finds')
+erode[OUTSIDE + 'by'] := 'Take off'
+Check((chart.Outside(chart.GroupOf('Stones')).Len() = 1) and (chart.Outside(chart.GroupOf('Stones'))[0].Name = 'Take off'), 'a setting')
+group[SET + 'Take off'] := '30'
+Check(Sizes() = '', 'more is taken off: ' + Sizes())
+group.Forget(SET + 'Take off')
+var text := chart.Save()
+var other := new TFlowChart()
+other.Load(text)
+Check(other.Save() = text, 'saved and loaded')
+Check(other.Problems(places).Len() = 0, 'nothing is wrong: ' + other.Problems(places).Join(' | '))
+chart.Ungroup(group)
+Check((loop.Row.Len() = 9) and (Sizes() = before), 'the steps are back: ' + Sizes())
+// the last one is after what clicks
+chart.AddTo(loop, 'click', 2)
+Check((chart.Warning(near) != '') and (chart.Warning(loop.Row[1]) = ''), 'filters go first')
+
+// a crown and a trunk are a tree, if they are near to each other
+loop.Row := []
+Colour('color', $80, $40, $10)
+var how := Colour('combine', $20, $C0, $30)
+Check(Sizes() = '2200', 'both colours: ' + Sizes())
+how['how'] := 'only what is near it'
+Check(Sizes() = '50', 'only the trunk that has leaves, 5 pixels of it: ' + Sizes())
+how['how'] := 'add it'
+Step('cluster', [])
+Check(Sizes() = '1900 300', 'the tree is one thing: ' + Sizes())
+Colour('share', $20, $C0, $30)
+Check(Sizes() = '1900', 'and the one with leaves: ' + Sizes())
+how['how'] := 'leave it out'
+Check(Sizes() = '', 'without them there is none')
+how['how'] := 'only where both are'
+Check(Sizes() = '', 'they are nowhere the same')
+
+// whole things by their edges: a stone with a shade that the colour misses
+Fill(img, [50, 30, 57, 50], $FF602808)
+loop.Row := []
+Colour('color', $C8, $64, $28)
+var edges := Step('edges', ['least', '100'])
+Step('take', ['which', 'the largest'])
+Check(sieve.Run(loop.Row).Len() = 2, 'the stones with the bridge, and the long one: ' + Sizes())
+var whole := sieve.Run(loop.Row)[0]
+var dark := whole.ExtractBox([51, 31, 56, 49])
+Check(dark.Len() = 6 * 19, 'the shade is a part of it: ' + dark.Len().ToStr())
+Done()
