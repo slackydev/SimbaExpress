@@ -131,6 +131,7 @@ type
         case 'compare': return s['a'] + ' ' + s['how'] + ' ' + s['b']
         case 'each':    return FlowParts(s['list'], NL).Len().ToStr() + ' lines, as %' + s['name'] + '%'
         case 'times':   return s['count']
+        case 'nth':     return 'every ' + s['every'] + (if((s['first'] = '') or (s['first'] = s['every'])) '' else ', from ' + s['first'])
         case 'copy', 'read': return 'as %' + s['name'] + '%'
         case 'put':     return '%' + s['name'] + '% is ' + s['value']
         case 'write':   return s['text'] + ' to ' + s['file']
@@ -283,12 +284,17 @@ type
       for var name in PICTURES do
         if o[name] = '' then continue
         var all := ''
+        var n := 0
         for var one in FlowParts(o[name], '|') do
           var p := chart.PictureOf(one)
-          if p = nil then continue
-          var known := self.AddPicture(p.Name, p.Data)
-          if p.Says != '' then self.PictureOf(known).Says := p.Says
-          all += (if(all = '') '' else '|') + known
+          // a look that there is no picture of still counts as one
+          if (p = nil) and (name != 'look.forms') then continue
+          var known := ''
+          if p != nil then
+            known := self.AddPicture(p.Name, p.Data)
+            if p.Says != '' then self.PictureOf(known).Says := p.Says
+          all += (if(n = 0) '' else '|') + known
+          n += 1
         Result[name] := all
 
     // The look of a step as an object with a name, which the step is about from then on
@@ -382,12 +388,14 @@ type
         names.Append(self.AddPicture(p.Name, p.Data))
         if p.Says != '' then self.PictureOf(names[names.Len() - 1]).Says := p.Says
       func Renamed(all: String): String
-        Result := ''
+        var now: array of String
         for var name in FlowParts(all, '|') do
           for(var i := 0; i < names.Len(); i += 1) do
             if c.Pictures[i].Name = name then
-              Result += (if(Result = '') '' else '|') + names[i]
+              now.Append(names[i])
               break
+          if name = '' then now.Append('')
+        return Joined(now)
       var more := self.NewId()
       for var s in c.Steps do
         // there is one start
@@ -547,6 +555,12 @@ func FoldLoops(chart: TFlowChart; same: TSameStep): Bool
 type TAgree = lambda(array of TFlowStep, array of Int): Int
 func FoldLoops(chart: TFlowChart; same, kin: TSameStep; agree: TAgree): Bool
 
+// Seconds as '0.3 - 0.5 - 1.2', without the breaks that the user made
+func UsualPause(all: array of Double): String
+func Tenth(x: Double): String
+// Another light is no other colour: brighter in all three is less of a difference
+func AlikeColor(a, b: Int): Bool
+
 // Puts the steps where they can be read: along the wires, in rows
 func Arrange(chart: TFlowChart)
 
@@ -573,6 +587,45 @@ func SameObject(a: TFlowChart; x: TFlowStep; b: TFlowChart; y: TFlowStep): Bool
   for var name in y.Names do
     if Told(a, x, name) != Told(b, y, name) then return False
   return True
+
+func Tenth(x: Double): String
+  return FlowText(Double(Round(x * 10)) / 10)
+
+func UsualPause(all: array of Double): String
+  if all.Len() = 0 then return ''
+  all.Sort()
+  // the user looked away, or thought about it. That is known when there are other rounds
+  if all.Len() > 1 then
+    var norm := all[(all.Len() - 1) div 2]
+    while (all.Len() > 1) and (all[all.High()] > norm * 3 + 0.4) do all.Delete(all.High())
+  var usual := if(all.Len() % 2 = 1) all[all.Len() div 2] else (all[all.Len() div 2] + all[all.Len() div 2 - 1]) / 2
+  // and from one round nobody can tell
+  if all.Len() = 1 then usual := Min(usual, 1.5)
+  if usual < 0.1 then return ''
+  if all.Len() = 1 then return Tenth(usual)
+  var least := all[0]
+  var most := all[all.High()]
+  if most - least < 0.15 then return Tenth(usual)
+  return Tenth(least) + ' - ' + Tenth(usual) + ' - ' + Tenth(most)
+
+func AlikeColor(a, b: Int): Bool
+  var d: array of Double
+  for(var i := 0; i < 3; i += 1) do d += Double((a shr (i * 8)) and 255) - Double((b shr (i * 8)) and 255)
+  var light := (d[0] + d[1] + d[2]) / 3
+  if (Abs(light) < 26) and (Abs(d[0] - light) + Abs(d[1] - light) + Abs(d[2] - light) < 18) then return True
+  // a shade of it: all three are less by the same factor
+  var p, q: array of Double
+  for(var i := 0; i < 3; i += 1) do
+    p += Double((a shr (i * 8)) and 255)
+    q += Double((b shr (i * 8)) and 255)
+  var sa := p[0] + p[1] + p[2]
+  var sb := q[0] + q[1] + q[2]
+  if Min(sa, sb) < 90 then return False
+  var other := 0.0
+  for(var i := 0; i < 3; i += 1) do other += Abs(p[i] / sa - q[i] / sb)
+  // there are many greys, and they are not all the same thing
+  var plain := (Max(p[0], Max(p[1], p[2])) - Min(p[0], Min(p[1], p[2]))) * 3 / sa < 0.25
+  return (other < 0.06) and (Min(sa, sb) / Max(sa, sb) > (if(plain) 0.8 else 0.55))
 
 func PartsOf(text: String): array of String
   if text != '' then return FlowParts(text, '|')
@@ -748,6 +801,10 @@ func FlowKinds(): array of TFlowKind
     [Field('look', 'What', 'look'), Field('wait', 'Wait up to, in seconds', 'number', '10')]).Asks := True
   Kind('Ask', 'compare', 'Compare', 'question', 'Is what was kept the same as something else?', 'yes', 'no',
     [Field('a', 'This', 'line', '%text%'), Field('how', 'Is it', 'the same as|not the same as|in it:|more than|less than', 'the same as'), Field('b', 'That', 'line')]).Asks := True
+
+  Kind('Ask', 'nth', 'Every so many times', 'hash', 'Goes one way every second or third time that it comes here, and the other way in between. For what is done in some rounds of a loop only', 'yes', 'no',
+    [Field('every', 'Every so many times', 'number', '2', '2 is every second time'),
+     Field('first', 'The first time is', 'number', '', 'Empty: the same number, so the 2nd, 4th, 6th ..')]).Asks := True
 
   Kind('Repeat', 'each', 'Next from a list', 'list', 'Takes one line after the other. Wire the last step back to it', 'next', 'no more',
     [Field('list', 'The list, a line each', 'text'), Field('name', 'Keep it as', 'line', 'item', 'Used as %item%')]).Asks := True

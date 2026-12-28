@@ -1678,6 +1678,12 @@ func TFlow.Act(s: TFlowStep): Bool
         return False
       self.FCounts[i][1] := n + 1
       self.Put_(s['name'], list[n])
+    case 'nth':
+      var i := Count()
+      self.FCounts[i][1] := self.FCounts[i][1] + 1
+      var every := Max(1, Int(Round(Num('every'))))
+      var first := if(s['first'] = '') every else Max(1, Int(Round(Num('first'))))
+      return (self.FCounts[i][1] >= first) and ((self.FCounts[i][1] - first) % every = 0)
     case 'times':
       var i := Count()
       if self.FCounts[i][1] >= Num('count') then

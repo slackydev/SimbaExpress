@@ -258,6 +258,25 @@ asker.win.Render(1)
 Model::DropForm(formed, 1)
 Expect((formed['look.also'] = '529499,1,1,1,1') and (formed['look.forms'] = ''), 'none is left')
 
+// steps of three rounds become a loop
+var looper := new TFlowEditor('', settings, folder)
+looper.win.Render(1)
+for(var i := 0; i < 3; i += 1) do
+  looper.AddNext('press')
+  looper.AddNext('type')
+  if i = 1 then looper.AddNext('still')
+Expect(looper.LoopWindow([]) = nil, 'nothing is selected')
+var plain := looper.Chart.Save()
+var making := looper.LoopWindow([for var o in looper.Chart.Steps do o.Id])
+making.Render(1)
+making.Click(ButtonNamed(TStage(making.Inside).Root, 'Make the loop'))
+making.Advance(20)
+looper.win.Render(1)
+var looped := looper.Chart.Step(looper.Chart.Start().Yes)
+Expect((looped.Kind.Name = 'times') and (looped['count'] = '3') and (looper.Chart.Steps.Len() = 4), 'three times two steps, and without what was there once: ' + looper.Chart.Steps.Len().ToStr())
+looper.GoBack(-1)
+Expect(looper.Chart.Save() = plain, 'and it can be undone')
+
 for var theme in ['dark', 'light'] do
   UseTheme(theme)
   for var e in [one, two, three] do

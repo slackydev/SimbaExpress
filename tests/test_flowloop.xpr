@@ -1,0 +1,197 @@
+// Steps that the user picks become a loop: which are the rounds, what differs in them, and
+// what it is made into. Without a screen to look at
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/flowloop.xpr' as *
+
+func Never(a, b: String): Bool
+  return a = b
+func NoPicture(): TAlikePicture
+  return lambda(a, b: String): Bool
+    return Never(a, b)
+
+// One letter for each step: s is a click on a red thing, other small letters on other colours,
+// T types, W waits, P is a click on a picture
+const COLORS := ['192', '40960', '12582912', '49344', '9474192']
+func Chart_(text: String; ref ids: array of Int): TFlowChart
+  Result := new TFlowChart()
+  var last := Result.Add('start', 0, 0)
+  ids := []
+  for var ch in text do
+    var c := ch + ''
+    var kind := 'click'
+    if c = 'T' then kind := 'type'
+    if c = 'W' then kind := 'change'
+    if c = 'R' then kind := 'press'
+    var s := Result.Add(kind, 0, 0)
+    s['title'] := c
+    if (Ord(ch) >= 97) and (Ord(ch) <= 101) then
+      s['look.kind'] := 'colour'
+      s['look.color'] := COLORS[Ord(ch) - 97]
+      s['look.tolerance'] := '5'
+      s['look.mods'] := '1,1,1'
+    if c = 'P' then
+      s['look.kind'] := 'picture'
+      s['look.picture'] := Result.AddPicture('picture', 'the same')
+    if c = 'T' then s['text'] := ids.Len().ToStr()
+    last.Yes := s.Id
+    last := s
+    if not (c in ['x', 'y']) then ids.Append(s.Id)
+
+// What is done, step by step, if it is walked through
+func Walked(c: TFlowChart; most: Int = 60): String
+  var s := c.Step(c.Start().Yes)
+  var counts: array of Int
+  counts.SetLen(200)
+  Result := ''
+  while (s != nil) and (Result.Len() < most) do
+    var yes := True
+    if s.Kind.Name = 'times' then
+      counts[s.Id] := counts[s.Id] + 1
+      yes := counts[s.Id] <= s['count'].ToInt(0)
+    elif s.Kind.Name = 'each' then
+      counts[s.Id] := counts[s.Id] + 1
+      yes := counts[s.Id] <= FlowParts(s['list'], #10 + '').Len()
+    elif s.Kind.Name = 'nth' then
+      counts[s.Id] := counts[s.Id] + 1
+      var every := s['every'].ToInt(1)
+      var first := if(s['first'] = '') every else s['first'].ToInt(1)
+      yes := (counts[s.Id] >= first) and ((counts[s.Id] - first) % every = 0)
+    elif s.Kind.Name = 'there' then yes := True
+    else Result += s['title']
+    s := c.Step(if(yes) s.Yes else s.No)
+
+func Planned(text: String; ref c: TFlowChart): TLoopPlan
+  var ids: array of Int
+  c := Chart_(text, ids)
+  return PlanLoop(c, ids, NoPicture())
+func Shape(p: TLoopPlan): String
+  Result := p.Rounds.ToStr() + ':'
+  for var one in p.Parts do Result += ' ' + one.Usual['title'] + (if(one.Missing > 0) '-' + one.Missing.ToStr() else '') + (if(one.Forms.Len() > 0) '/' + one.Forms.Len().ToStr() else '') + '=' + one.Choice
+
+var c: TFlowChart
+var first := 0
+Check((EveryOf([1, 3, 5], 6, first) = 2) and (first = 2), 'every second one')
+Check((EveryOf([0, 3], 6, first) = 3) and (first = 1), 'every third, from the first')
+Check((EveryOf([1, 3], 6, first) = 0) and (EveryOf([4], 6, first) = 0), 'no rule')
+
+var p := Planned('ababab', c)
+Check(Shape(p) = '3: a=each b=each', 'three rounds: ' + Shape(p))
+p.Make()
+Check(Walked(c) = 'ababab', 'as before: ' + Walked(c))
+Check(c.Steps.Len() = 4, 'two steps and the loop')
+
+// something before and after that was not picked
+p := Planned('xababy', c)
+p.Make()
+Check(Walked(c) = 'xababy', 'the wires in and out: ' + Walked(c))
+
+// one step that other rounds do not have
+p := Planned('abWababWab', c)
+Check(Shape(p) = '4: a=each b=each W-1=every', 'every second round: ' + Shape(p))
+p.Make()
+Check(Walked(c) = 'abWababWab', 'and it is done in the same rounds: ' + Walked(c))
+
+// another thing now and then: it is the same one, or it is another one every third time
+p := Planned('abababacabab', c)
+Check(Shape(p) = '6: a=each b/1=each', 'one round differs: ' + Shape(p))
+Check(p.Parts[1].Forms[0].CanMerge and (p.Parts[1].Forms[0].Choice = 'same'), 'it can be merged')
+p.Make()
+Check(Walked(c) = 'abababababab', 'it is one step: ' + Walked(c))
+for var s in c.Steps do
+  if s['title'] = 'b' then Check((FlowParts(s['look.also'], ',')[0] = COLORS[2]) and (s['look.seen'] = '6 of 6|1 of 6'), 'that knows both: ' + s['look.also'] + ' ' + s['look.seen'])
+p := Planned('ababacababac', c)
+Check(p.Parts[1].Forms[0].Every = 3, 'every third round')
+p.Parts[1].Forms[0].Choice := 'every'
+p.Make()
+Check(Walked(c) = 'ababacababac', 'both are there: ' + Walked(c))
+
+// two steps that are there in the same rounds are behind one question
+p := Planned('abWdababWdab', c)
+Check(Shape(p) = '4: a=each b=each W-1=every d-1=every', 'both: ' + Shape(p))
+p.Make()
+var asks := 0
+for var s in c.Steps do asks += Int(s.Kind.Name = 'nth')
+Check((asks = 1) and (Walked(c) = 'abWdababWdab'), 'one question: ' + asks.ToStr() + ' ' + Walked(c))
+
+// it begins and ends in the middle of a round
+p := Planned('babababa', c)
+Check(p.Parts.Len() = 2, 'two steps: ' + Shape(p))
+Check((p.Parts[0].Missing = 0) and (p.Parts[1].Missing = 0), 'none is missing: ' + Shape(p))
+
+// what was typed becomes a list
+p := Planned('aTaTaT', c)
+p.Make()
+var list := ''
+for var s in c.Steps do
+  if s.Kind.Name = 'each' then list := s['list'].Replace(#10, ' ')
+Check(list = '1 3 5', 'a list: ' + list)
+
+// a picture or a colour, one of them has to be chosen
+p := Planned('abaPab', c)
+Check((p.Parts[1].Forms.Len() = 1) and not p.Parts[1].Forms[0].CanMerge and (p.Parts[1].Forms[0].Choice = 'out'), 'they cannot be merged')
+
+// a loop that is in there already counts as so many rounds
+var ids: array of Int
+c := Chart_('abababab', ids)
+var early := PlanLoop(c, ids[0..4], NoPicture())
+var loop := early.Make()
+Check(loop['count'] = '2', 'the first two')
+ids := []
+for var s in c.Steps do ids.Append(s.Id)
+p := PlanLoop(c, ids, NoPicture())
+Check((p.Why = '') and (p.Count = 4), 'and then all of them: ' + p.Why + p.Count.ToStr())
+p.Make()
+Check((Walked(c) = 'abababab') and (c.Steps.Len() = 4), 'one loop: ' + Walked(c))
+
+// nothing is done twice: it is a loop all the same
+p := Planned('abc', c)
+Check((p.Rounds = 1) and (p.Parts.Len() = 3), 'one round: ' + Shape(p))
+p.Count := 2
+p.Make()
+Check(Walked(c) = 'abcabc', 'twice: ' + Walked(c))
+
+// what cannot be one
+c := Chart_('abcd', ids)
+Check(PlanLoop(c, [ids[0], ids[2]], NoPicture()).Why != '', 'there is one between them')
+Check(PlanLoop(c, [], NoPicture()).Why != '', 'nothing is picked')
+var ask := c.Add('there', 0, 0)
+ask.Yes := ids[1]
+c.Step(ids[0]).Yes := ask.Id
+Check(PlanLoop(c, [ids[0], ask.Id, ids[1]], NoPicture()).Why != '', 'it goes two ways')
+
+// objects: the one that is left knows both looks
+c := Chart_('ababacab', ids)
+c.CollectObjects()
+Check(c.Objects.Len() = 3, 'an object for each colour')
+PlanLoop(c, ids, NoPicture()).Make()
+Check(c.Objects.Len() = 2, 'and two are left: ' + c.Objects.Len().ToStr())
+var both := False
+for var o in c.Objects do both := both or (o['look.also'] != '')
+Check(both, 'one of them has two colours')
+
+// -- done for real ------------------------------------------------------------------------------
+
+c := new TFlowChart()
+var start := c.Add('start', 0, 0)
+var times := c.Add('times', 0, 0)
+times['count'] := '7'
+var nth := c.Add('nth', 0, 0)
+nth['every'] := '3'
+nth['first'] := '1'
+var put := c.Add('put', 0, 0)
+put['name'] := 'all'
+put['value'] := '%all%i'
+start.Yes := times.Id
+times.Yes := nth.Id
+nth.Yes := put.Id
+nth.No := times.Id
+put.Yes := times.Id
+var flow := new TFlow(c)
+flow.Log := False
+flow.Put_('all', '')
+Check(flow.Run(), 'it runs')
+Check(flow.Fill('%all%') = 'iii', 'the 1st, 4th and 7th time: ' + flow.Fill('%all%'))
+Done()

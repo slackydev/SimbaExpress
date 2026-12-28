@@ -19,6 +19,7 @@ import 'ide/flowpick.xpr' as *
 import 'ide/flowshelf.xpr' as *
 import 'simba/flowchart.xpr' as *
 import 'simba/flowlogic.xpr' as *
+import 'simba/flowloop.xpr' as *
 {$jit max}
 
 type
@@ -92,6 +93,8 @@ func TFlowEditor.ExpectForm(s: TFlowStep): TWidget
 func TFlowEditor.FormOf(o: TFlowStep; form: Int): TWidget
 func TFlowEditor.FormsWindow(): TWindow     // about what was not the same in all rounds. nil if there is nothing
 func TFlowEditor.AskForms()
+func TFlowEditor.LoopWindow(ids: array of Int): TWindow      // what the loop of these steps would be. nil if it cannot be one
+func TFlowEditor.MakeLoop()
 func TFlowEditor.LogicForm(s: TFlowStep; f: TFlowField): TWidget
 func TFlowEditor.SignForm(s: TFlowStep): TWidget
 func TFlowEditor.ClueForm(s: TFlowStep): TWidget
@@ -211,6 +214,7 @@ func TFlowEditor.Build()
       Command('Copy', 'Ctrl+C', addr(self.CopySteps)).Icon('copy'),
       Command('Paste', 'Ctrl+V', lambda()
         self.PasteSteps(Clipboard())).Icon('paste'),
+      Command('Make a loop ..', 'Ctrl+L', addr(self.MakeLoop)).Icon('refresh'),
       Command('Keep in a library ..', '', addr(self.SaveSnippet)).Icon('star'),
       Separator(),
       Command('Run from here', '', lambda()
@@ -279,6 +283,7 @@ func TFlowEditor.Build()
       Command('Copy the steps', '', addr(self.CopySteps)).Icon('copy'),
       Command('Paste', '', lambda()
         self.PasteSteps(Clipboard())).Icon('paste'),
+      Command('Make a loop of the selected steps ..', 'Ctrl+L', addr(self.MakeLoop)).Icon('refresh'),
       Command('Keep the selected steps ..', 'Ctrl+K', addr(self.SaveSnippet)).Icon('star'),
       Command('Keep the whole chart ..', 'Ctrl+Shift+K', addr(self.SaveWhole)).Icon('layers'),
       Separator(),
@@ -292,6 +297,7 @@ func TFlowEditor.Build()
       Button(self.FUndo).IconOnly(), Button(self.FRedo).IconOnly(),
       IconButton('layers', 'Tidy up (Ctrl+T)').OnClick(addr(self.TidyUp)),
       IconButton('zoom-out', 'Show all of it').OnClick(addr(self.FView.ShowAll)),
+      Button('Make loop').Icon('refresh').Tip('Select all steps that should be a loop, also those of more than one round (Ctrl+L)').OnClick(addr(self.MakeLoop)),
       IconButton('star', 'Keep the selected steps in a library (Ctrl+K)').OnClick(addr(self.SaveSnippet)),
       Spacer(), self.FStatus
     ]).Style('toolbar'),
@@ -823,6 +829,129 @@ func TFlowEditor.FormsWindow(): TWindow
 
 func TFlowEditor.AskForms()
   var w := self.FormsWindow()
+  if w != nil then w.Open()
+
+// The same thing, a little lighter, or cut out a little larger
+func AlikePictures(a, b: String): Bool
+  if (a = '') or (b = '') then return False
+  var p := ShotFromText(a).ToImage()
+  var q := ShotFromText(b).ToImage()
+  if (Abs(p.Width - q.Width) > 8) or (Abs(p.Height - q.Height) > 8) then return False
+  var w := Min(p.Width, q.Width) - 4
+  var h := Min(p.Height, q.Height) - 4
+  if (w < 4) or (h < 4) then return False
+  for(var dy := 0; dy <= p.Height - h; dy += 1) do
+    for(var dx := 0; dx <= p.Width - w; dx += 1) do
+      var other := 0
+      var n := 0
+      for(var y := 0; y < h; y += 2) do
+        for(var x := 0; x < w; x += 2) do
+          var u := p.Pixels[dx + x, dy + y]
+          var v := q.Pixels[2 + x, 2 + y]
+          if Abs(((u shr 16) and 255) - ((v shr 16) and 255)) + Abs(((u shr 8) and 255) - ((v shr 8) and 255)) + Abs((u and 255) - (v and 255)) > 90 then other += 1
+          n += 1
+      if other * 8 < n then return True
+  return False
+
+func TFlowEditor.LoopWindow(ids: array of Int): TWindow
+  var plan := PlanLoop(self.Chart, ids, lambda(a, b: String): Bool
+    return AlikePictures(a, b))
+  if plan.Why != '' then
+    self.win.Toast(plan.Why, 'info', 8000)
+    return nil
+  var w := Window('Make a loop', 720, 620)
+  // so many times, and which is the first of them
+  func Every_(every, from: Int; keep: lambda(Int, Int)): TWidget
+    var a := Number(2, 999, every).Css('width: 84')
+    var b := Number(1, 999, from).Css('width: 84')
+    var told := lambda(x: Double)
+      keep(Int(Round(a.Value)), Int(Round(b.Value)))
+    a.OnChange(told)
+    b.OnChange(told)
+    return Row([Text('Every'), a, Text('rounds, the first time in round'), b]).Css('gap: 6; align: center')
+  func Thumb_(s: TFlowStep): TWidget
+    var img := ThumbOf(self.Chart, s)
+    if img = nil then return Text('').Css('width: 60')
+    return Picture(img).Fit('contain').Css('width: 60; height: 34')
+  func Named_(s: TFlowStep): String
+    Result := s.Caption()
+    var more := s.Detail()
+    if more != '' then Result += ': ' + more
+    var says := self.Chart.Seen(s)['look.says']
+    if (says != '') and (FindIn(Result, says, 0) < 0) then Result += ', ' + says
+  func PartRow(p: TLoopPart): TWidget
+    var rows: array of TWidget
+    var every := Every_(p.Every, p.First, lambda(a, b: Int)
+      p.Every := a
+      p.First := b)
+    every.Visible := p.Choice = 'every'
+    var words := ['each', 'every', 'out']
+    var says := ['In each round', 'Every so many rounds', 'Leave it out']
+    if p.Usual.Kind.Has('look') and p.Usual.HasLook() then
+      words := ['each', 'every', 'there', 'out']
+      says := ['In each round', 'Every so many rounds', 'Only if it is there', 'Leave it out']
+    var now := 0
+    for(var i := 0; i < words.Len(); i += 1) do
+      if words[i] = p.Choice then now := i
+    var name := Text(Named_(p.Usual))
+    var top := Row([Thumb_(p.Usual), Column([name, Text(if(p.Missing = 0) 'in all rounds' else 'in ' + p.Steps.Len().ToStr() + ' of ' + plan.Rounds.ToStr() + ' rounds').Style('hint')]).Css('gap: 2').Grow(),
+      Select(says, now).OnChange(lambda(i: Int)
+        p.Choice := words[i]
+        every.Visible := p.Choice = 'every')]).Css('gap: 10; align: center')
+    rows.Append(top)
+    rows.Append(every)
+    for var f in p.Forms do rows.Append(FormRow(f))
+    return Column(rows).Css('gap: 8; align: stretch; pad: 8 10; radius: 8; border: 1 line')
+  func FormRow(f: TLoopForm): TWidget
+    var often := Every_(f.Every, f.First, lambda(a, b: Int)
+      f.Every := a
+      f.First := b)
+    often.Visible := f.Choice = 'every'
+    var words := ['every', 'out']
+    var says := ['Another thing, every so many rounds', 'Leave it out']
+    if f.CanMerge then
+      words := ['same', 'every', 'out']
+      says := ['It can look like this too', 'Another thing, every so many rounds', 'Leave it out']
+    var now := 0
+    for(var i := 0; i < words.Len(); i += 1) do
+      if words[i] = f.Choice then now := i
+    return Column([Row([Text('').Css('width: 20'), Thumb_(f.Steps[0]), Column([Text(Named_(f.Steps[0])), Text('instead of it in ' + f.Steps.Len().ToStr() + ' of ' + plan.Rounds.ToStr() + ' rounds').Style('hint')]).Css('gap: 2').Grow(),
+      Select(says, now).OnChange(lambda(i: Int)
+        f.Choice := words[i]
+        often.Visible := f.Choice = 'every')]).Css('gap: 10; align: center'), often]).Css('gap: 6; align: stretch')
+
+  var list: array of TWidget
+  var clear := True
+  for var p in plan.Parts do
+    list.Append(PartRow(p))
+    clear := clear and p.IsClear()
+  var count := Number(1, 1000000, plan.Count).Css('width: 110')
+  w.Content(Column([
+    Text(if(plan.Rounds = 1) 'These steps are one round' else plan.Rounds.ToStr() + ' rounds, and this is one of them').Style('title'),
+    Text(if(plan.Rounds = 1) 'Nothing in them is done twice, so all of them are repeated.' else if(clear) 'They are all the same.' else 'Where the rounds differ, say what is right.').Style('muted'),
+    Scroll(Column(list).Css('gap: 8; align: stretch')).Grow(),
+    Row([Text('How often'), count, Spacer(),
+      Button('Cancel').OnClick(lambda()
+        w.Close()),
+      Button('Make the loop').Style('primary').OnClick(lambda()
+        plan.Count := Int(Round(count.Value))
+        var loop := plan.Make()
+        w.Hide()
+        w.Close()
+        Arrange(self.Chart)
+        self.FShown := 0
+        self.Rebuild(True)
+        self.FView.Select([self.FView.NodeOf(loop.Id.ToStr())])
+        self.ShowShelf()
+        self.Keep())]).Css('gap: 8; align: center')
+  ]).Css('gap: 10; align: stretch'))
+  return w
+
+func TFlowEditor.MakeLoop()
+  if self.IsBusy() then return
+  var ids: array of Int
+  for var n in self.FView.Selected do ids.Append(StrToInt(n.Key, 0))
+  var w := self.LoopWindow(ids)
   if w != nil then w.Open()
 
 func TFlowEditor.LookForm(s: TFlowStep): TWidget

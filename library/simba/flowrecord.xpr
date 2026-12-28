@@ -161,8 +161,6 @@ func TFlowRecorder.LearnTimes()
 // What a deed made happen: when it began and how long it went on, in milliseconds
 func TFlowRecorder.Aftermath(d: TDeed; ref delay, length: Double; ref area: TBox): Bool
 func TFlowRecorder.WaitAfter(s: TFlowStep; deeds: array of TDeed)
-// Seconds as '0.3 - 0.5 - 1.2', without the breaks that the user made
-func UsualPause(all: array of Double): String
 // More than this and something is going on in the middle. 0 if that cannot be told
 func TFlowRecorder.BusyLevel(): Double
 // Something went on in the middle after it, and the user went on when it was over
@@ -1784,26 +1782,6 @@ func TFlowRecorder.Finish()
 
 // -- how long things take --------------------------------------------------------------------------------
 
-func Tenth(x: Double): String
-  return FlowText(Double(Round(x * 10)) / 10)
-
-func UsualPause(all: array of Double): String
-  if all.Len() = 0 then return ''
-  all.Sort()
-  // the user looked away, or thought about it. That is known when there are other rounds
-  if all.Len() > 1 then
-    var norm := all[(all.Len() - 1) div 2]
-    while (all.Len() > 1) and (all[all.High()] > norm * 3 + 0.4) do all.Delete(all.High())
-  var usual := if(all.Len() % 2 = 1) all[all.Len() div 2] else (all[all.Len() div 2] + all[all.Len() div 2 - 1]) / 2
-  // and from one round nobody can tell
-  if all.Len() = 1 then usual := Min(usual, 1.5)
-  if usual < 0.1 then return ''
-  if all.Len() = 1 then return Tenth(usual)
-  var least := all[0]
-  var most := all[all.High()]
-  if most - least < 0.15 then return Tenth(usual)
-  return Tenth(least) + ' - ' + Tenth(usual) + ' - ' + Tenth(most)
-
 func TFlowRecorder.Aftermath(d: TDeed; ref delay, length: Double; ref area: TBox): Bool
   var first, last: TStir
   var most := 0
@@ -1947,26 +1925,6 @@ func SamePlace(p, q: TLook): Bool
 func SameAround(p, q: TLook): Bool
   if (p.Around = nil) or (q.Around = nil) then return False
   return Likeness(q.Around, q.Hole.Center - p.Hole.Center, p.Around, p.Hole) > 0.55
-
-// Another light is no other colour: brighter in all three is less of a difference
-func AlikeColor(a, b: Int): Bool
-  var d: array of Double
-  for(var i := 0; i < 3; i += 1) do d += Double((a shr (i * 8)) and 255) - Double((b shr (i * 8)) and 255)
-  var light := (d[0] + d[1] + d[2]) / 3
-  if (Abs(light) < 26) and (Abs(d[0] - light) + Abs(d[1] - light) + Abs(d[2] - light) < 18) then return True
-  // a shade of it: all three are less by the same factor
-  var p, q: array of Double
-  for(var i := 0; i < 3; i += 1) do
-    p += Double((a shr (i * 8)) and 255)
-    q += Double((b shr (i * 8)) and 255)
-  var sa := p[0] + p[1] + p[2]
-  var sb := q[0] + q[1] + q[2]
-  if Min(sa, sb) < 90 then return False
-  var other := 0.0
-  for(var i := 0; i < 3; i += 1) do other += Abs(p[i] / sa - q[i] / sb)
-  // there are many greys, and they are not all the same thing
-  var plain := (Max(p[0], Max(p[1], p[2])) - Min(p[0], Min(p[1], p[2]))) * 3 / sa < 0.25
-  return (other < 0.06) and (Min(sa, sb) / Max(sa, sb) > (if(plain) 0.8 else 0.55))
 
 func RecordFlow(path: String)
   var game := False
