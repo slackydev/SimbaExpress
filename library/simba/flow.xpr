@@ -974,11 +974,20 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
     tip.Reader := self.Reader
     var stop := MarkTime() + 900
     var wide := MarkTime() + 450
-    while MarkTime() < stop do
+    // for a moment it can still say what the mouse passed on its way, so it is read twice
+    var times := 0
+    while (MarkTime() < stop) or (times = 1) do
+      var there := False
       if look.Sign != nil then
         var sight := self.See(if(look.SaysIn.X2 > 0) tip.Area else Box(self.Screen.MouseXY, 1, 1).Expand(300, 140))
-        if (sight != nil) and (FindSign(sight.Image, look.Sign).X >= 0) then return True
-      if (look.Says != '') and self.FindOnce(tip) then return True
+        if (sight != nil) and (FindSign(sight.Image, look.Sign).X >= 0) then there := True
+      if not there and (look.Says != '') then there := self.FindOnce(tip)
+      if there then
+        times += 1
+        if times = 2 then return True
+        Sleep(60)
+        continue
+      times := 0
       // it can be written elsewhere now, if the window has another size. Then it is known from now
       // on. Not if something is written here: then the mouse is on another thing
       if (look.Says != '') and (look.SaysIn.X2 > 0) and (MarkTime() > wide) then
@@ -993,7 +1002,8 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
         if match < 0.93 then continue
         look.SaysIn := place.Expand(6).Offset(sight.Offset.X - window.X1, sight.Offset.Y - window.Y1)
         look.SaysIn.X2 := Max(look.SaysIn.X2, look.SaysIn.X1 + 430)
-        return True
+        tip.Area := look.SaysIn.Offset(window.TopLeft)
+        continue
       Sleep(50)
     look.Failed += look.Last.Spot
   self.FReason := if(look.Says = '') 'What shows up at the mouse is not what it was' else 'I do not see the text "' + look.Says + '" when the mouse is on it'
