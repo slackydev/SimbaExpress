@@ -44,8 +44,14 @@ func Started(): Bool
   return said.Contains('flow recording')
 Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
 Sleep(700)
+// what it says is read all the time: in Windows it waits when nobody does
+func Ended(): Bool
+  ref said
+  said += recorder.ReadString()
+  return not recorder.IsRunning
 func ClickAt(p: TPoint; rest: Int = 200)
   ref desk, corner
+  Ended()
   desk.MouseMove(corner + p)
   Sleep(rest)
   desk.MouseClick()
@@ -60,7 +66,7 @@ ClickAt([560, 60])
 __Key(119, True)
 Sleep(60)
 __Key(119, False)
-Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 60000), 'the recording ends')
+Check(WaitUntil(lambda(): Bool => Ended(), 50, 60000), 'the recording ends')
 Check(CountOf('cast') = 10, 'ten rounds were done: ' + Told().Join(' | '))
 
 said += recorder.ReadString()
