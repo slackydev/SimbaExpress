@@ -24,8 +24,7 @@ func Note(s: String)
 func Bar(win: TWindow; name: String): TWidget
   return Row([Text('  ' + name), Spacer(), Button('X').Style('x').OnClick(lambda()
     Note('closed ' + name)
-    // not Close(): that would free this function while it runs
-    win.AskToClose())]).Style('bar').Css('gap: 0')
+    win.Close())]).Style('bar').Css('gap: 0')
 
 func Paper(name: String; at_: Int; first: TWindow): TWindow
   var win := first
