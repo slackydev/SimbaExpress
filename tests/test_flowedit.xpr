@@ -5,6 +5,7 @@ import 'system/ui.xpr' as *
 import 'ide/settings.xpr' as *
 import 'ide/flowedit.xpr' as *
 import 'ide/flowpick.xpr' as *
+import 'ide/flowshelf.xpr' as *
 import 'ide/host.xpr' as *
 import 'simba/flowchart.xpr' as Model
 
@@ -152,7 +153,87 @@ At_(90, 35, EPen.Up)
 a := picker.Now.Area
 Expect((a.X1 = 20) and (a.X2 = 90) and (a.Y1 = 20) and (a.Y2 = 49), 'only the right side moved')
 
-for var f in ListFolder(folder) do
-  if not f.IsFolder then EraseFile(f.Path)
-EraseFile(folder)
+// -- objects and libraries ----------------------------------------------------------------
+
+func Pushed(ed: TFlowEditor; caption: String)
+  var b := ButtonNamed(TStage(ed.win.Inside).Root, caption)
+  if b = nil then raise new Exception('There is no button ' + caption)
+  ed.win.Click(b)
+  ed.win.Advance(20)
+  ed.win.Render(1)
+
+var one := new TFlowEditor('', settings, folder)
+one.win.Render(1)
+one.NewObject('Tree')
+one.win.Render(1)
+taken := new TPicked()
+taken.Kind := 'colour'
+taken.Shot := all
+var tree := one.Chart.Object_('Tree')
+one.Take_(tree, 'look', False, taken)
+one.win.Render(1)
+Pushed(one, 'Click on it')
+var chop := one.Chart.Step(one.Chart.Start().Yes)
+Expect((chop != nil) and (chop['look.object'] = 'Tree') and (chop.Caption() = 'Click "Tree"'), 'a step that is about the object')
+one.ShowObject('Tree')
+one.win.Render(1)
+Expect(ButtonNamed(TStage(one.win.Inside).Root, 'Is it there?') != nil, 'the object has a form')
+
+// into a library, and from there into another chart
+var shelf := ShelfOf(settings, 'myGame')
+tree['from'] := 'myGame'
+one.Change_(tree, 'look.least', '30')
+Expect(shelf.Objects().Object_('Tree') != nil, 'it is in the library')
+shelf.PutChart('Chop: a tree', one.Chart.Part([chop.Id]))
+shelf.PutChart('objects', one.Chart.Save())
+Expect(shelf.Charts().Len() = 2, 'steps are in it as well, by any name')
+Expect(shelf.Objects().Object_('Tree') != nil, 'and the objects are still there')
+Expect(Shelves(settings).Len() = 2, 'the snippets and the new one')
+
+var two := new TFlowEditor('', settings, folder)
+two.win.Render(1)
+func TabNamed(w: TWidget; title: String): TWidget
+  if (w is TTab) and (TTab(w).Title = title) then return w
+  for var k in w.Kids do
+    var t := TabNamed(k, title)
+    if t != nil then return t
+  return nil
+two.win.Click(TabNamed(TStage(two.win.Inside).Root, 'Library'))
+two.win.Advance(300)
+two.win.Render(1)
+Pushed(two, 'Chop a tree')
+Expect((two.Chart.Steps.Len() = 2) and (two.Chart.Start().Yes != 0), 'its steps are put after the start')
+Expect((two.Chart.Object_('Tree') != nil) and (two.Chart.Object_('Tree')['look.least'] = '30'), 'with the object')
+one.Change_(chop, 'title', 'Chop it')
+one.Change_(tree, 'look.least', '44')
+Expect(two.Chart.Object_('Tree')['look.least'] = '44', 'what is changed in one chart counts in the other')
+two.Change_(two.Chart.Step(two.Chart.Start().Yes), 'title', 'x')
+Expect(one.Chart.Object_('Tree')['look.least'] = '44', 'and stays')
+two.GoBack(-1)
+two.GoBack(-1)
+two.GoBack(1)
+Expect((two.Chart.Object_('Tree')['look.least'] = '44') and (shelf.Objects().Object_('Tree')['look.least'] = '44'), 'also when something else is undone there')
+one.GoBack(-1)
+Expect(two.Chart.Object_('Tree')['look.least'] = '30', 'but it can be undone where it was done: ' + two.Chart.Object_('Tree')['look.least'])
+two.Path := folder + '/two.flow'
+Expect(two.DoSave(), 'saved')
+one.Change_(one.Chart.Object_('Tree'), 'look.least', '55')
+var three := new TFlowEditor(folder + '/two.flow', settings, folder)
+Expect(three.Chart.Object_('Tree')['look.least'] = '55', 'a chart that is opened later has it as it is in the library')
+
+for var theme in ['dark', 'light'] do
+  UseTheme(theme)
+  for var e in [one, two, three] do
+    e.ShowShelf()
+    e.NewObject(MYSELF)
+    e.StepWith('busy', MYSELF)
+    e.win.Render(1)
+UseTheme('dark')
+
+func Empty(path: String)
+  for var f in ListFolder(path) do
+    if f.IsFolder then Empty(f.Path)
+    else EraseFile(f.Path)
+  EraseFile(path)
+Empty(folder)
 if failed > 0 then raise new Exception(failed.ToStr() + ' checks failed')

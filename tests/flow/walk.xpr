@@ -1,0 +1,61 @@
+// A little world for test_flowobjects.xpr: a figure, and four stones. A click on a stone has the
+// figure walk there and take it. It writes down which one, and if it was clicked on its way.
+//   walk.xpr <log> <x> <y>
+{$hints off}
+import 'system/ui.xpr' as *
+{$jit max}
+
+var path := __Arg(__ArgCount() - 2)
+var win := Window('Walk', 640, 480)
+win.PlaceAt(StrToInt(__Arg(__ArgCount() - 1), 0), StrToInt(__Arg(__ArgCount()), 0))
+
+var log := ''
+func Note(s: String)
+  ref log
+  log += s + Chr(10)
+  WriteFile(path, log)
+
+var stones: array of TPoint := [[240, 240], [400, 180], [560, 300], [60, 440]]
+var there := [True, True, True, True]
+var me: TPoint := [120, 240]
+var goal := -1
+var last := 0.0
+
+type
+  TWorld = class(TWidget)
+    @override
+    func Paint(c: TCanvas)
+      ref stones, there, me, goal, last
+      var now := MarkTime()
+      if goal >= 0 then
+        var dx := stones[goal].x - me.x
+        var dy := stones[goal].y - me.y
+        var far := Hypot(dx, dy)
+        var step := (now - last) * 0.11
+        if far <= step then
+          me := stones[goal]
+          there[goal] := False
+          goal := -1
+        else me := [me.x + dx / far * step, me.y + dy / far * step]
+      last := now
+      c.Rect(0, 0, 640, 480, $30502A)
+      for(var i := 0; i < 4; i += 1) do
+        if there[i] then c.Circle(stones[i].x, stones[i].y, 13, $C86428)
+      c.Circle(me.x, me.y, 15, $4060C0)
+    @override
+    func Input(e: TInputEvent)
+      ref stones, there, goal
+      if e.Kind != EEvent.MouseDown then return
+      if goal >= 0 then
+        Note('on its way')
+        return
+      for(var i := 0; i < 4; i += 1) do
+        if there[i] and (Hypot(e.Pos.x - stones[i].x, e.Pos.y - stones[i].y) < 15) then
+          goal := i
+          Note('stone ' + (i + 1).ToStr())
+          return
+      Note('beside it')
+var world := new TWorld()
+win.Content(world.Css('width: 640; height: 480').Style('full'))
+win.Every(30, addr(world.Repaint))
+win.Run()

@@ -65,6 +65,7 @@ type
     var Part: String                // if the text is 'a part of it', 'all of it', 'its begin' or 'its end'
     var Near: String
     var Pick: String
+    var From: TPoint                // for the one that is nearest to Myself: where that is
     var Window: String              // only in a window with this title
     var Area: TBox                  // of the screen or the window. (0, 0, -1, -1) is all
     var Beside: TPoint              // the spot is so far from the middle
@@ -228,12 +229,16 @@ func PauseFrom(text: String): Double
 // So many pixels are others in the second one. The box is not looked at, and counted from the screen
 func Shifted(a, b: TSight; without: TBox): Int
 // The part of the screen that a step waits in
+func TFlow.Middle(): TPoint          // of the window that it is about
+// Where that object of the chart is, or where it was seen last
+func TFlow.PlaceOf(name: String): TPoint
 func TFlow.WaitArea(s: TFlowStep): TBox
 // How much of the picture is another one, in %. Its size has to be the same
 func Bustle(a, b: TImage): Double
 // Waits as long as there is more going on in there than level, in %. 0: more than half of what
-// there was. It is done when it was calm for so long, as such things have breaks
-func TFlow.IsDone(area: TBox; level, quiet, within, seconds: Double): Bool
+// there was. It is done when it was calm for so long, as such things have breaks.
+// The area goes along with look, if that moves
+func TFlow.IsDone(area: TBox; level, quiet, within, seconds: Double; look: TLook = nil): Bool
 // Something in there is not as it was before the last click
 func TFlow.HasChanged(area: TBox; seconds: Double): Bool
 // Nothing in there moved for so long
@@ -832,6 +837,7 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
     switch self.Pick of
       case 'the largest':            v := Double(f.Box.Area)
       case 'nearest to the mouse':   v := -Hypot(Double(c.X - mouse.X), Double(c.Y - mouse.Y))
+      case 'nearest to Myself':      v := -Hypot(Double(c.X - self.From.X + sight.Offset.X), Double(c.Y - self.From.Y + sight.Offset.Y))
       case 'nearest to the middle':  v := -Hypot(Double(c.X - middle.X), Double(c.Y - middle.Y))
       case 'the topmost':            v := -c.Y - c.X * 0.0001
       case 'the leftmost':           v := -c.X - c.Y * 0.0001
@@ -981,7 +987,7 @@ func TFlow.See(area: TBox; whole: Bool = False): TSight
 func TFlow.LookOf(s: TFlowStep): TLook
   for(var i := 0; i < self.FLookIds.Len(); i += 1) do
     if self.FLookIds[i] = s.Id then return self.FLooks[i]
-  Result := LookFrom(self.Chart, s, 'look', self.Reader)
+  Result := LookFrom(self.Chart, self.Chart.Seen(s), 'look', self.Reader)
   self.FLookIds += s.Id
   self.FLooks += Result
 
@@ -1003,6 +1009,7 @@ func TFlow.FindOnce(look: TLook; all: Bool = True): Bool
   if look.Near = 'at the mouse' then
     var m := __MousePosition()
     area := [m.X - 280, m.Y - 110, m.X + 280, m.Y + 130]
+  if look.Pick = 'nearest to Myself' then look.From := self.PlaceOf(MYSELF)
   var text := look.Text
   look.Text := self.Fill(text)
   var sight := self.See(area)
@@ -1116,13 +1123,26 @@ func Shifted(a, b: TSight; without: TBox): Int
       if ((a.Image.P.Pixels[i + x] xor b.Image.P.Pixels[k + x]) and $F0F0F0) = 0 then continue
       if beside or (x < without.X1) or (x > without.X2) then Result += 1
 
+func TFlow.Middle(): TPoint
+  var w := if(self.Only != 0) self.Only else GetActiveWindow()
+  return if(w = 0) self.Screen.Bounds.Center else __WindowBounds(w).Center
+
+func TFlow.PlaceOf(name: String): TPoint
+  var o := self.Chart.Object_(name)
+  if o = nil then raise new EFlowError('There is no object "' + name + '"')
+  var look := self.LookOf(o)
+  if self.FindOnce(look) then return look.Last.Spot
+  // it can be turned away, or behind something for a moment
+  if look.Last.Match > 0 then return look.Last.Spot
+  if self.Log then print '    I do not see "' + name + '", so I take the middle of the window'
+  return self.Middle()
+
 func TFlow.WaitArea(s: TFlowStep): TBox
   var m := __MousePosition()
   if (s.Kind.Name = 'busy') and (s['where'] != 'around the mouse') then
-    var w := if(self.Only != 0) self.Only else GetActiveWindow()
-    m := if(w = 0) self.Screen.Bounds.Center else __WindowBounds(w).Center
+    m := if(s['where'] = 'at an object') self.PlaceOf(s['object']) else self.Middle()
   switch s['where'] of
-    case 'in the middle':
+    case 'in the middle', 'at an object':
       var half := Int32(Max(10, Round(FlowNumber(s['size'], 120) / 2)))
       return Box(m, half, half)
     case 'around the mouse': return Box(m, 200, 200)
@@ -1168,14 +1188,28 @@ func Bustle(a, b: TImage): Double
     if Abs(Int((p shr 16) and 255) - Int((q shr 16) and 255)) + Abs(Int((p shr 8) and 255) - Int((q shr 8) and 255)) + Abs(Int(p and 255) - Int(q and 255)) > 36 then n += 1
   return Double(n) * 100 / a.P.Pixels.Len()
 
-func TFlow.IsDone(area: TBox; level, quiet, within, seconds: Double): Bool
+func TFlow.IsDone(area: TBox; level, quiet, within, seconds: Double; look: TLook = nil): Bool
   const STEP := 130.0
   var start := MarkTime()
   var last := self.See(area)
   var top := 0.0
   var busyAt := 0.0
+  var next := 0.0
+  var spot := area.Center
   while True do
     Sleep(Round(STEP))
+    // an object that goes somewhere is not done yet, and is looked at where it is now
+    if (look != nil) and (MarkTime() > next) then
+      var from := MarkTime()
+      if self.FindOnce(look, False) then
+        var way := look.Last.Spot - spot
+        if Hypot(Double(way.X), Double(way.Y)) > 5 then
+          area := area.Offset(way)
+          spot := look.Last.Spot
+          busyAt := MarkTime()
+          last := self.See(area)
+      // most of the time is for what goes on there, and not for the search
+      next := MarkTime() + (MarkTime() - from) * 2
     var now := self.See(area)
     var score := if((now = nil) or (last = nil)) 0.0 else Bustle(last.Image, now.Image)
     last := now
@@ -1598,7 +1632,7 @@ func TFlow.Act(s: TFlowStep): Bool
         return False
       if (s['then'] != 'go on at once') and not self.StandsStill(area, 0.2, 5) and self.Log then print '    It still moves, and I go on'
     case 'busy':
-      if self.IsDone(self.WaitArea(s), Num('level'), Num('quiet'), Num('begin'), Num('wait')) then return True
+      if self.IsDone(self.WaitArea(s), Num('level'), Num('quiet'), Num('begin'), Num('wait'), if(s['where'] = 'at an object') self.LookOf(self.Chart.Object_(s['object'])) else nil) then return True
       self.FReason := 'It goes on and on'
       if self.Log and (s.No = 0) then print '    It goes on and on, and I go on too'
       return s.No = 0
@@ -1841,7 +1875,10 @@ func RunFlow(path: String): Bool
 
 func TryStep(path: String; id: Int)
   var flow := new TFlow(path)
+  // an object has a number below 0
   var s := flow.Chart.Step(id)
+  for var o in flow.Chart.Objects do
+    if o.Id = id then s := o
   var look := flow.LookOf(s)
   // each size once
   for(var i := 0; i < 9; i += 1) do
