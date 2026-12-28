@@ -1,0 +1,16 @@
+// A file of the library is one unit, whatever name a script gives it: what it
+// takes and returns is what the rest of the library has
+{$unitpath library/simba/}
+uses simba
+import 'tests/check.xpr' as *
+import 'library/simba/reading.xpr' as ocr
+import 'library/simba/reading.xpr'
+import Reading as named
+
+var img := new TImage(60, 20)
+Check(new ocr::TTextReader().Read(img).Trim() = '', 'by its path, with a name')
+Check(new reading::TTextReader().Read(img).Trim() = '', 'by its path, with the name of the file')
+Check(new named::TTextReader().Read(img).Trim() = '', 'by its own name')
+var reader: named::TTextReader := new ocr::TTextReader()
+Check(reader.Read(img).Trim() = '', 'the class is the same one')
+Done()
