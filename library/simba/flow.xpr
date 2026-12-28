@@ -97,7 +97,10 @@ type
 
   TFlow = class
     var Chart: TFlowChart
-    var Screen: TTarget             // where it looks and clicks: the desktop
+    var Screen: TTarget             // the desktop: all places are counted from its corner
+    var Only: TWindowHandle         // the one window that it looks at and clicks in, or 0
+    var OnlyTitle: String           // which one that is, if it was not open yet
+    private var FProgram: Int32     // the process of it
     var Reader: TTextReader
     var Log: Bool                   // says each step
     var Steps: Int                  // done so far
@@ -179,12 +182,25 @@ func TLook.Fits(sight: TSight; f: TFound): Double
 func TFlow.Use(chart: TFlowChart)
 // From the start to the end. False if it was stopped by a step
 func TFlow.Run(first: Int = 0): Bool
-func TFlow.See(area: TBox): TSight
+// Which window it is about: the target that was chosen in the editor, or the one that Start
+// has the title of. False if that one is not open
+func TFlow.Aim(): Bool
+// It is about one window, and not about all of the screen
+func TFlow.IsAimed(): Bool
+// The window belongs to it: it is the target, or a menu or a dialog of the same program
+func TFlow.IsMine(w: TWindowHandle): Bool
+// Where the target is, and what its program has opened in front of it
+func TFlow.Places(): array of TBox
+// Brings the target to the front, if another program is there
+func TFlow.Focus()
+// whole: the picture is as large as the screen, and what is not looked at is black in it
+func TFlow.See(area: TBox; whole: Bool = False): TSight
 func TFlow.LookOf(s: TFlowStep): TLook
 // Looks until it is there, and takes care of what is in the way
 func TFlow.Find(look: TLook; seconds: Double): Bool
 func TFlow.FindOnce(look: TLook; all: Bool = True): Bool
 // Not where it was the last time, or a little beside it
+func TFlow.IsReached(look: TLook): Bool
 func TFlow.IsGoneNow(look: TLook): Bool
 func TFlow.IsGone(look: TLook; seconds: Double): Bool
 // the text at the place of the look
@@ -818,13 +834,91 @@ func HiddenArea(): TBox
     if p.Len() = 4 then Result := [Int32(Round(FlowNumber(p[0], 0))), Int32(Round(FlowNumber(p[1], 0))), Int32(Round(FlowNumber(p[2], -1))), Int32(Round(FlowNumber(p[3], -1)))]
 var _hiddenArea := HiddenArea()
 
-func TFlow.See(area: TBox): TSight
+func TargetArg(): TWindowHandle
+  for(var i := 1; i <= __ArgCount(); i += 1) do
+    if __Arg(i).StartsWith('--target=') then
+      Result := TWindowHandle(__Arg(i).After('=').ToInt(0))
+      if (Result = GetDesktopWindow()) or ((Result != 0) and not Result.IsValid()) then Result := 0
+
+func TFlow.Aim(): Bool
+  var start := self.Chart.Start()
+  self.OnlyTitle := if(start = nil) '' else start['window']
+  if start = nil then
+    // the recorder: its chart is empty yet
+    for(var i := 1; i <= __ArgCount(); i += 1) do
+      if __Arg(i).StartsWith('--window=') then self.OnlyTitle := __Arg(i).After('=')
+  self.Only := TargetArg()
+  if self.OnlyTitle = '' then return True
+  var title := self.OnlyTitle
+  func Fits(w: TWindowHandle): Bool
+    return __Fits(__WindowTitle(w), title) or (AlikeTitle(title, __WindowTitle(w)) > 0.6)
+  if (self.Only != 0) and Fits(__RootWindow(self.Only)) then return True
+  var w: TWindowHandle
+  if FindWindow(title, w) then
+    self.Only := w
+    return True
+  for var o in GetVisibleWindows() do
+    if (o.GetPID() != HiddenProcess()) and Fits(o) then self.Only := o
+  // a program can have another title now: then it is what was chosen in the editor
+  return self.Only != 0
+
+func TFlow.IsAimed(): Bool
+  if self.OnlyTitle != '' then
+    if (self.Only = 0) or not self.Only.IsValid() then self.Aim()
+    return True
+  return self.Only != 0
+
+func TFlow.IsMine(w: TWindowHandle): Bool
+  if not self.IsAimed() then return True
+  if self.Only = 0 then return False
+  if __RootWindow(w) = __RootWindow(self.Only) then return True
+  // also when that one window is closed
+  if self.Only.IsValid() then self.FProgram := __WindowPID(self.Only)
+  return (self.FProgram != 0) and (__WindowPID(w) = self.FProgram)
+
+func TFlow.Places(): array of TBox
+  if (self.Only = 0) or not self.Only.IsValid() then return Result
+  Result += __WindowBounds(self.Only)
+  var root := __RootWindow(self.Only)
+  var pid := __WindowPID(self.Only)
+  var above := False
+  for var w in GetTopWindows() do
+    if w = root then above := True
+    elif above and (pid != 0) and (__WindowPID(w) = pid) and w.IsVisible() then Result += __WindowBounds(w)
+
+func TFlow.Focus()
+  if not self.IsAimed() or (self.Only = 0) then return
+  var now := GetActiveWindow()
+  if (now != 0) and self.IsMine(now) then return
+  self.Only.Activate()
+
+func TFlow.See(area: TBox; whole: Bool = False): TSight
   ref _hidden, _hiddenArea
   var all := self.Screen.Bounds
+  var places: array of TBox
+  if self.IsAimed() then
+    places := self.Places()
+    if (places.Len() = 0) and not whole then
+      if self.OnlyTitle = '' then raise new EFlowError('The window that was chosen as the target is closed')
+      return nil
+    if not whole then
+      var around := places[0]
+      for var p in places do around := around.Combine(p)
+      all := around.Clip(all)
   if area.X2 < area.X1 then area := all
   area := area.Clip(all)
   if (area.X2 < area.X1) or (area.Y2 < area.Y1) then return nil
   Result := new TSight(self.Screen.GetImage(area), area.TopLeft)
+  if self.IsAimed() and ((places.Len() != 1) or (places[0].Clip(area) != area)) then
+    // what lies beside it is not looked at
+    var img := Result.Image
+    var only := new TImage(img.Width, img.Height)
+    for(var i := 0; i < only.P.Pixels.Len(); i += 1) do only.P.Pixels[i] := $FF000000
+    for var p in places do
+      var b := p.Clip(area).Offset(-area.X1, -area.Y1)
+      for(var y: Int := b.Y1; y <= b.Y2; y += 1) do
+        for(var x: Int := b.X1; x <= b.X2; x += 1) do only.P.Pixels[y * img.Width + x] := img.P.Pixels[y * img.Width + x]
+    Result.Image := only
   if _hidden = 0 then return Result
   var without: array of TBox
   if _hiddenArea.X2 > 0 then without += _hiddenArea
@@ -847,8 +941,16 @@ func TFlow.FindOnce(look: TLook; all: Bool = True): Bool
   var area := look.Area
   if look.Window != '' then
     var w: TWindowHandle
-    if not FindWindow(self.Fill(look.Window), w) then return False
+    if self.IsAimed() then
+      for var o in FindWindows(self.Fill(look.Window)) do
+        if self.IsMine(o) then w := o
+      if w = 0 then return False
+    elif not FindWindow(self.Fill(look.Window), w) then return False
     var b := w.GetBounds()
+    if look.Kind = 'place' then
+      // from its corner, also if that is beside the screen
+      look.Last := FoundAt(b.X1 + look.Beside.X, b.Y1 + look.Beside.Y, 1, 1, 1)
+      return self.IsReached(look)
     area := if(area.X2 < area.X1) b else area.Offset(b.TopLeft).Clip(b)
   if look.Near = 'at the mouse' then
     var m := __MousePosition()
@@ -863,14 +965,24 @@ func TFlow.FindOnce(look: TLook; all: Bool = True): Bool
   if all and (look.Trust = 0) then
     self.FReason := 'I see one like it, but it is in another window'
     return False
-  look.Last := found[0]
-  return True
+  for var f in found do
+    look.Last := f
+    if self.IsReached(look) then return True
+  return False
+
+// A click there comes to the target, and not to another program that is in front of it
+func TFlow.IsReached(look: TLook): Bool
+  if not self.IsAimed() or self.IsMine(__WindowAt(look.Last.Spot, HiddenProcess())) then return True
+  self.FReason := 'Another window is in front of it'
+  self.Focus()
+  return False
 
 func TFlow.Find(look: TLook; seconds: Double): Bool
   self.FReason := ''
   var stop := MarkTime() + seconds * 1000
   var next := 0.0
   while True do
+    self.FReason := ''
     if self.FindOnce(look) then
       var b := look.Last.Box
       self.Tell_('found ' + b.X1.ToStr() + ',' + b.Y1.ToStr() + ',' + b.X2.ToStr() + ',' + b.Y2.ToStr())
@@ -881,7 +993,8 @@ func TFlow.Find(look: TLook; seconds: Double): Bool
       if self.Surprise() then stop := Max(stop, MarkTime() + seconds * 1000)
       next := MarkTime() + 700
     Sleep(60)
-  if self.FReason != 'I see one like it, but it is in another window' then self.FReason := 'I do not see it'
+  if (self.OnlyTitle != '') and (self.Only = 0) then self.FReason := 'The window "' + self.OnlyTitle + '" is not open'
+  elif self.FReason = '' then self.FReason := 'I do not see it'
   return False
 
 func TFlow.IsGoneNow(look: TLook): Bool
@@ -1058,6 +1171,7 @@ func TFlow.Scroll(s: TFlowStep; steps: Int32): Bool
   return True
 
 func TFlow.TypeText(text: String)
+  self.Focus()
   // the keys go by letters of Latin 1, and the text is UTF-8
   var plain := ''
   var i := 0
@@ -1087,6 +1201,7 @@ func KeyNamed(name: String): EKeyCode
   raise new EFlowError('There is no key "' + name + '"')
 
 func TFlow.Press(keys: String; hold: Double = 0)
+  self.Focus()
   var codes: array of EKeyCode
   // Ctrl++ is a plus with Ctrl
   for var name in FlowParts(keys.Replace('++', '+plus'), '+') do codes += if(name = 'plus') EKeyCode.ADD else KeyNamed(name)
@@ -1211,6 +1326,7 @@ func TFlow.Use(chart: TFlowChart)
   host.Flow := Pointer(self)
   self.FHost := host
   self.Log := True
+  self.Aim()
 
 func TFlow.Tell_(what: String)
   if __InEditor() then __Tell('flow', what)
@@ -1292,6 +1408,9 @@ func TFlow.Act(s: TFlowStep): Bool
       other.FValues := self.FValues
       other.FDeep := self.FDeep + 1
       other.Log := False
+      if other.OnlyTitle = '' then
+        other.Only := self.Only
+        other.OnlyTitle := self.OnlyTitle
       var fine := other.Run()
       self.FNames := other.FNames
       self.FValues := other.FValues
@@ -1436,7 +1555,7 @@ func TFlow.AskUser(s: TFlowStep): Int
   if not __InEditor() then raise new EFlowError('"' + s.Caption() + '" cannot go on: ' + self.FReason)
   while __EditorWord() != '' do Sleep(1)
   var name := PathJoin([GetTempDir(), 'simbaexpress-ask-' + GetProcessID().ToStr() + '.bmp'])
-  self.See([0, 0, -1, -1]).Image.Save(name, True)
+  self.Screen.GetImage().Save(name, True)
   self.Tell_('ask ' + s.Id.ToStr() + '|' + self.FReason + '|' + name)
   var word := ''
   while word = '' do
@@ -1497,6 +1616,7 @@ func TFlow.Run(first: Int = 0): Bool
   var spots: array of Int
   var wrong := self.Chart.Problems(spots)
   if wrong.Len() > 0 then raise new EFlowError(wrong.Join(#10))
+  self.Focus()
   try
     self.Walk(if(first != 0) first else self.Chart.Start().Id)
     return True

@@ -110,6 +110,7 @@ type
     private var FHeld: TDeed        // a button is down
     private var FHidden: Int32      // the editor: what is done there is not recorded
     private var FLast: Double
+    private var FTitle: String      // of the target
     private var FChars, FShifted, FAlted: array of String   // what a key types
 
     constructor Create(game: Bool = False)
@@ -140,6 +141,8 @@ func TFlowRecorder.Thin()
 func TFlowRecorder.WasSame(rest, seen: TFrame; thing: TBox; since: Double): Bool
 // What is around the thing, as far as it takes to know it from the others
 func TFlowRecorder.AroundOf(d: TDeed; s: TFlowStep; img: TImage; thing: TBox; look: TLook)
+// It is done in another window than the target, so it is no part of the chart
+func TFlowRecorder.IsOutside(w: TWindowHandle): Bool
 // e as NextInput gives it
 func TFlowRecorder.Took(e: array of Int32; now: Double)
 func TFlowRecorder.KeyDown_(code: Int; time: Double)
@@ -211,7 +214,7 @@ func TFlowRecorder.Shoot()
   var f := new TFrame()
   f.Mouse := __MousePosition()
   f.Time := MarkTime()
-  f.Image := self.FFlow.See(NO_BOX).Image
+  f.Image := self.FFlow.See(NO_BOX, True).Image
   f.Till := MarkTime()
   var w := __RootWindow(__WindowAt(f.Mouse, self.FHidden))
   f.Title := __WindowTitle(w)
@@ -572,6 +575,8 @@ func TFlowRecorder.KeyDown_(code: Int; time: Double)
   if shift then name := 'Shift+' + name
   if ctrl then name := 'Ctrl+' + name
   if win then name := 'Win+' + name
+  // to another program, and what is done there is not recorded
+  if self.FFlow.IsAimed() and ((name = 'Alt+Tab') or (name = 'Shift+Alt+Tab') or win) then return
   if (name = 'Ctrl+C') and (last != nil) then
     if (last.Kind = 'click') and (last.Clicks > 1) and (last.Button = 0) then
       last.Kind := 'copy'
@@ -604,6 +609,11 @@ func TFlowRecorder.KeyUp_(code: Int; time: Double)
     d.Hold := held
   if self.Last() != nil then self.Last().Stop := time
 
+func TFlowRecorder.IsOutside(w: TWindowHandle): Bool
+  if self.FFlow.IsMine(w) then return False
+  __Tell('flow', 'outside')
+  return True
+
 func TFlowRecorder.Took(e: array of Int32; now: Double)
   var time := now - e[0]
   var place: TPoint := [e[3], e[4]]
@@ -612,6 +622,7 @@ func TFlowRecorder.Took(e: array of Int32; now: Double)
     case 1:
       if (self.FHidden != 0) and (__WindowPID(__WindowAt(place, 0)) = self.FHidden) then return
       if self.FHeld != nil then return
+      if self.IsOutside(__WindowAt(place, self.FHidden)) then return
       var last := self.Last()
       if (last != nil) and (last.Kind = 'click') and (last.Button = e[2]) and (time - last.Stop < 420) and
          (Abs(place.X - last.From.X) < 6) and (Abs(place.Y - last.From.Y) < 6) then
@@ -644,6 +655,7 @@ func TFlowRecorder.Took(e: array of Int32; now: Double)
       else __Tell('flow', 'deed ' + self.Deeds.Len().ToStr())
     case 3:
       if e[2] = F8 then self.Stopped := True
+      elif self.FFlow.IsAimed() and self.IsOutside(GetActiveWindow()) then return
       else
         self.KeyDown_(e[2], time)
         __Tell('flow', 'deed ' + self.Deeds.Len().ToStr())
@@ -651,6 +663,7 @@ func TFlowRecorder.Took(e: array of Int32; now: Double)
     case 5:
       if (self.FHidden != 0) and (__WindowPID(__WindowAt(place, 0)) = self.FHidden) then return
       if self.FHeld != nil then return
+      if self.IsOutside(__WindowAt(place, self.FHidden)) then return
       var last := self.Last()
       // the same finger on the wheel, as long as nothing else is done
       if (last != nil) and (last.Kind = 'scroll') and (time - last.Stop < 4000) and (Abs(place.X - last.From.X) + Abs(place.Y - last.From.Y) < 120) then
@@ -1247,6 +1260,8 @@ func TFlowRecorder.Make(d: TDeed)
 func TFlowRecorder.Run()
   // the letters are made ready now, as there is no time for it later
   self.FFlow.Reader.Read(new TImage(60, 20))
+  self.FFlow.Focus()
+  if self.FFlow.IsAimed() then self.FTitle := __WindowTitle(__RootWindow(self.FFlow.Only))
   __WatchInput(True)
   self.Shoot()
   __Tell('flow', 'recording')
@@ -1289,6 +1304,7 @@ func TFlowRecorder.Finish()
       self.FSteps.Delete(i)
       self.FOf.Delete(i)
   var start := self.Chart.Add('start', 0, 0)
+  if self.FFlow.IsAimed() then start['window'] := self.FTitle
   var last := start
   for var s in self.FSteps do
     last.Yes := s.Id

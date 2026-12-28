@@ -420,7 +420,8 @@ func FlowKinds(): array of TFlowKind
   var expect := Field('expect', 'It worked when', 'expect')
   var wait   := Field('wait', 'Look for it up to, in seconds', 'number', '10')
 
-  Kind('Begin', 'start', 'Start', 'play', 'Here it begins', 'go', '', [])
+  Kind('Begin', 'start', 'Start', 'play', 'Here it begins', 'go', '',
+    [Field('window', 'Only in the window with this title', 'line', '', 'Empty is the target of the editor, or all of the screen')])
   Kind('Begin', 'seen', 'Whenever this shows up', 'bell',
     'For what can come at any time, such as a message in the way. If a step cannot go on and this is there, the steps after this one are done first', 'then', '',
     [Field('look', 'What shows up', 'look')])
