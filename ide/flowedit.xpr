@@ -78,6 +78,10 @@ func TFlowEditor.Choice(s: TFlowStep; name: String; items, says: array of String
 func TFlowEditor.Change_(s: TFlowStep; name, value: String)
 func TFlowEditor.Point_(s: TFlowStep; name: String; kinds: array of String; add: Bool; seconds: Double)
 func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
+// Another part of the picture that was taken, or more of what is around it
+func TFlowEditor.Reframe(s: TFlowStep; name, picture: String)
+// frame is a part of from, which has the picture at hole
+func TFlowEditor.TakeFrame(s: TFlowStep; name, picture: String; ref from: TShot; hole, frame: TArea; around: Bool)
 func TFlowEditor.Try_()
 func TFlowEditor.SaveTo(path: String): Bool
 func TFlowEditor.DoSave(): Bool
@@ -126,6 +130,7 @@ func OpenFlow(path: String; settings: TSettings; home: String): TFlowEditor
 func TFlowEditor.Build()
   UseIcons()
   AddTheme('flow', 'button.step { align: start; pad: 4 8; min-height: 28; } button.step:focus { outline: 0 accent; }')
+  AddIcon('crop', 'M7 2 V17 H22 M2 7 H17 V22')
   AddIcon('record', 'M12 5 A7 7 0 1 0 12 19 A7 7 0 1 0 12 5 Z', True)
   ColorIcon('record', RED)
   self.FView := Flowchart().OnEdit(addr(self.Edited)).OnSelect(addr(self.ShowStep))
@@ -150,7 +155,9 @@ func TFlowEditor.Build()
     var p := self.FView.FromWorld(x, y)
     PopupMenu(self.FView, menu, p.x, p.y))
   self.FView.MenuFrom(lambda(): array of TCommand
-    return [
+    var wires := self.FView.WireCommands()
+    if wires.Len() > 0 then wires.Append(Separator())
+    var others := [
       Command('Copy', 'Ctrl+C', addr(self.CopySteps)).Icon('copy'),
       Command('Paste', 'Ctrl+V', lambda()
         self.PasteSteps(Clipboard())).Icon('paste'),
@@ -160,7 +167,9 @@ func TFlowEditor.Build()
         var s := self.Step()
         if s = nil then return
         self.Begin_(['--from=' + s.Id.ToStr()], 'Running', nil)).Icon('play'),
-      Command('Delete', '', addr(self.FView.DeleteSelected)).Icon('trash')])
+      Command('Delete', '', addr(self.FView.DeleteSelected)).Icon('trash')]
+    for var c in others do wires.Append(c)
+    return wires)
 
   self.FRecord := Command('Record', 'Ctrl+R', addr(self.DoRecord)).Icon('record')
   self.FRun  := Command('Run',  'F9', addr(self.DoRun)).Icon('play')
@@ -449,11 +458,13 @@ func TFlowEditor.ShowStep()
     var many := self.FView.Selected.Len()
     if many > 1 then
       self.FForm.Add(Text(many.ToStr() + ' steps').Style('heading'))
+      self.FForm.Add(Text('The menu of the right button connects them, or takes the wires between them off.').Style('muted'))
       self.FForm.Add(Text('Keep them as a snippet, to use them again in this chart or in another one.').Style('muted'))
       self.FForm.Add(Button('Keep as a snippet ..').Icon('star').OnClick(addr(self.SaveSnippet)))
     else
       self.FForm.Add(Text('Click a step to see what it does.').Style('muted'))
       self.FForm.Add(Text('Drag from the dot at the right of a box to the next box. A wire that is dropped at an empty place asks what comes there.').Style('muted'))
+      self.FForm.Add(Text('To connect them another way, pull either end of a wire to another box. Or select two boxes, with Shift or a frame around them, and choose Connect from the menu of the right button.').Style('muted'))
     return
   self.FForm.Add(Row([Icon(s.Kind.Icon), Text(s.Kind.Title).Style('title').Grow()]))
   self.FForm.Add(Text(s.Kind.Hint).Style('hint'))
@@ -558,6 +569,8 @@ func TFlowEditor.PictureRow(s: TFlowStep; name, picture: String): TWidget
     self.Change_(s, 'look.dx', x.ToStr())
     self.Change_(s, 'look.dy', y.ToStr())
   return Row([p.Tip(if(p.HasDot) 'The dot is the place that is clicked. Click to move it' else ''), Spacer(),
+    IconButton('crop', 'Reframe it: take less of it, or more of what is around it').OnClick(lambda()
+      self.Reframe(s, name, picture)),
     IconButton('close', 'It does not look like this').OnClick(lambda()
       var left := ''
       for var o in FlowParts(s[name + '.picture'], '|') do
@@ -602,6 +615,19 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     parts.Append(Titled_('How much alike it has to be', Row([Slider(60, 99, FlowNumber(s['look.match'], 85)).Step(1).Grow().OnChange(lambda(x: Double)
       says.Text := FlowText(x) + '%'
       self.Change_(s, 'look.match', FlowText(x))), says])))
+    // the text that was read, which can be wrong
+    if has then
+      var first := FlowParts(s['look.picture'], '|')[0]
+      parts.Append(Titled_('What it says', self.Line_(s, 'look.text', 'Nothing was read')))
+      parts.Append(Row([Button('Find by text').Style('plain').Tip('Instead of the picture. Then it can be a part of the text, too').OnClick(lambda()
+          if s['look.text'] = '' then return
+          self.Change_(s, 'look.kind', 'text')
+          self.FShown := 0
+          self.win.After(1, addr(self.ShowStep))),
+        Button('Learn it').Style('plain').Tip('If they were read wrong: correct the text, and they are known from then on').OnClick(lambda()
+          if s['look.text'] = '' then return
+          self.Chart.PictureOf(first).Says := s['look.text']
+          self.Keep())]))
   if kind = 'colour' then
     var tolerance := Text(s['look.tolerance']).Css('min-width: 36; align: end')
     parts.Append(Titled_('So much lighter or darker is fine', Row([Slider(0, 40, FlowNumber(s['look.tolerance'], 5)).Step(0.5).Grow().OnChange(lambda(x: Double)
@@ -610,6 +636,12 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     parts.Append(Titled_('At least so many pixels together', self.Line_(s, 'look.least', '20')))
   if kind = 'text' then
     parts.Append(Titled_('Text', self.Line_(s, 'look.text', 'As it is written there')))
+    parts.Append(Titled_('It is', self.Choice(s, 'look.part', ['a part of it', 'all of it', 'its begin', 'its end'],
+      ['A part of the line', 'All of the line', 'How the line begins', 'How the line ends'])))
+    var exact := Text(s['look.match'] + '%').Css('min-width: 36; align: end')
+    parts.Append(Titled_('How exactly', Row([Slider(50, 99, FlowNumber(s['look.match'], 85)).Step(1).Grow().Tip('Lower if letters are read wrong').OnChange(lambda(x: Double)
+      exact.Text := FlowText(x) + '%'
+      self.Change_(s, 'look.match', FlowText(x))), exact])))
     parts.Append(Titled_('Where', self.Choice(s, 'look.near', ['', 'at the mouse'], ['Anywhere', 'At the mouse, as a tooltip'])))
     parts.Append(Button('Teach it the letters ..').Style('plain').Icon('zoom-in').Tip('If it is not found: show it a text in these letters and say what it reads. Pixel fonts of games are read without a mistake then').OnClick(lambda()
       self.Point_(s, 'teach', ['text'], True, 0)))
@@ -621,7 +653,7 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     var picks := ['the best one', 'the largest', 'nearest to the mouse', 'nearest to the middle', 'the topmost', 'the leftmost', 'any of them']
     parts.Append(Titled_('If there are more of them, take', self.Choice(s, 'look.pick', picks, picks)))
     var around := self.Chart.Picture(s['look.around'])
-    if (kind = 'picture') and (around != '') and (s['look.pick'] = 'the best one') then
+    if (kind in ['picture', 'text']) and (around != '') and (s['look.pick'] = 'the best one') then
       parts.Append(Column([
         Text('The best one is where this is around it' + (if(s['look.title'] = '') '' else ', in the window "' + s['look.title'] + '"')).Style('hint'),
         new TSpotPicture(ShotFromText(around).ToImage()),
@@ -747,6 +779,54 @@ func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
         s['look.x'] := (p.Spot.X - (if(title = '') 0 else a.X1)).ToStr()
         s['look.y'] := (p.Spot.Y - (if(title = '') 0 else a.Y1)).ToStr()
   self.Change_(s, 'title', s['title'])
+  self.FShown := 0
+  self.ShowStep()
+
+func TFlowEditor.Reframe(s: TFlowStep; name, picture: String)
+  var from := ShotFromText(self.Chart.Picture(picture))
+  var hole: TArea := [0, 0, from.Width - 1, from.Height - 1]
+  var wide := False
+  var parts := FlowParts(s['look.hole'], ',')
+  if (name = 'look') and (s['look.around'] != '') and (parts.Len() = 4) then
+    // the recorder kept more of it
+    var known: TArea := [Int32(StrToInt(parts[0], 0)), Int32(StrToInt(parts[1], 0)), Int32(StrToInt(parts[2], 0)), Int32(StrToInt(parts[3], 0))]
+    if (known.X2 - known.X1 = hole.X2) and (known.Y2 - known.Y1 = hole.Y2) then
+      var small := from
+      from := ShotFromText(self.Chart.Picture(s['look.around']))
+      hole := known
+      wide := True
+      // as this one looks, if it is the one with the mouse on it
+      for(var y := 0; y < small.Height; y += 1) do
+        for(var x := 0; x < small.Width; x += 1) do from.Pixels[(y + hole.Y1) * from.Width + x + hole.X1] := small.Pixels[y * small.Width + x]
+  var picker := new TPicker(from, ['picture'], 'Reframe it', lambda(p: TPicked)
+    if p != nil then self.TakeFrame(s, name, picture, from, hole, p.Area, wide))
+  picker.Reframe(hole)
+  picker.Open()
+
+func TFlowEditor.TakeFrame(s: TFlowStep; name, picture: String; ref from: TShot; hole, frame: TArea; around: Bool)
+  frame := [Max(frame.X1, 0), Max(frame.Y1, 0), Min(frame.X2, from.Width - 1), Min(frame.Y2, from.Height - 1)]
+  if (frame.X2 - frame.X1 < 3) or (frame.Y2 - frame.Y1 < 3) then return
+  var all := ''
+  var wide := hole.X2 - hole.X1
+  var high := hole.Y2 - hole.Y1
+  for var o in FlowParts(s[name + '.picture'], '|') do
+    var now := o
+    var small := ShotFromText(self.Chart.Picture(o))
+    // the others are the same thing, with the mouse on it for one
+    if (small.Width - 1 = wide) and (small.Height - 1 = high) then
+      var whole := from.Part([0, 0, from.Width - 1, from.Height - 1])
+      for(var y := 0; y < small.Height; y += 1) do
+        for(var x := 0; x < small.Width; x += 1) do whole.Pixels[(y + hole.Y1) * whole.Width + x + hole.X1] := small.Pixels[y * small.Width + x]
+      var part := whole.Part(frame)
+      now := self.Chart.AddPicture('picture', TextOfShot(part))
+    all += (if(all = '') '' else '|') + now
+  s[name + '.picture'] := all
+  if name = 'look' then
+    // it is clicked where it was
+    s['look.dx'] := ((hole.X1 + hole.X2 + 1) div 2 + Round(FlowNumber(s['look.dx'], 0)) - (frame.X1 + frame.X2 + 1) div 2).ToStr()
+    s['look.dy'] := ((hole.Y1 + hole.Y2 + 1) div 2 + Round(FlowNumber(s['look.dy'], 0)) - (frame.Y1 + frame.Y2 + 1) div 2).ToStr()
+    if around then s['look.hole'] := frame.X1.ToStr() + ',' + frame.Y1.ToStr() + ',' + frame.X2.ToStr() + ',' + frame.Y2.ToStr()
+  self.Keep()
   self.FShown := 0
   self.ShowStep()
 

@@ -43,12 +43,13 @@ type
 
   // Something the user did
   TDeed = class
-    var Kind: String                // click, drag, type, press or copy
+    var Kind: String                // click, drag, type, press, copy or scroll
     var Time, Stop: Double
     var From, Into: TPoint
     var Button, Clicks: Int
     var Text: String                // that was typed, or the keys
     var Hold: Double
+    var Turns: Int                  // of the wheel, more than 0 is down
     var Rest, Seen, Prior, After_: TFrame
     var Gap: Double                 // seconds since the last one
     var Since: Double               // when that was
@@ -411,6 +412,23 @@ func TFlowRecorder.Took(e: array of Int32; now: Double)
         self.KeyDown_(e[2], time)
         __Tell('flow', 'deed ' + self.Deeds.Len().ToStr())
     case 4: self.KeyUp_(e[2], time)
+    case 5:
+      if (self.FHidden != 0) and (__WindowPID(__WindowAt(place, 0)) = self.FHidden) then return
+      if self.FHeld != nil then return
+      var last := self.Last()
+      // the same finger on the wheel, as long as nothing else is done
+      if (last != nil) and (last.Kind = 'scroll') and (time - last.Stop < 4000) and (Abs(place.X - last.From.X) + Abs(place.Y - last.From.Y) < 120) then
+        last.Turns += e[2]
+        last.Stop := time
+        last.After_ := nil
+        return
+      var d := self.Begin_('scroll', time)
+      d.From := place
+      d.Turns := e[2]
+      var w := __RootWindow(__WindowAt(place, self.FHidden))
+      d.Title := __WindowTitle(w)
+      d.Window := __WindowBounds(w)
+      __Tell('flow', 'deed ' + self.Deeds.Len().ToStr())
 
 // -- a deed as a step ------------------------------------------------------------------------------
 
@@ -569,6 +587,9 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
     // what the mouse changes is the thing, to its sides
     body := BodyOf(calm, pixels, d.From)
     // the line of a list can be lit up with the button that is on it
+    // and the item of a menu that was lit up before it lies next to it
+    var lit: TBox
+    if (body.X2 > 0) and ObjectAt(img, d.From, lit) and body.Expand(3).Contains(lit.TopLeft) and body.Expand(3).Contains(lit.BottomRight) and (body.Area * 10 > lit.Area * 13) then body := lit.Expand(-3)
     if (body.X2 > 0) and ThingAt(d.Rest.Image, calm, d.From, c) and c.Calm then
       if (body.Width > (c.R - c.L) * 3 + 60) or (body.Height > (c.B - c.T) * 3 + 24) then body := NO_BOX
     if body.X2 > 0 then
@@ -616,7 +637,7 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
   if d.Alike then d.Side := if(top) 'the topmost' else if(left) 'the leftmost' else ''
   // with the mouse on it there is no picture of now to compare with, or it is the same one
   if over and (d.Rest != nil) and (Changed_(d.Rest, d.Seen, [-1000, -1000], 0, thing) * 20 < thing.Area) then over := False
-  if over and (body.X2 > 0) then s['look.over'] := 'yes'
+  if over then s['look.over'] := 'yes'
   self.AroundOf(d, s, img, thing, look)
   s['look.title'] := d.Title
   if d.Window.X2 > d.Window.X1 then
@@ -640,7 +661,8 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
       if not (c in ['a'..'z', 'A'..'Z', '0'..'9', ' ', '-', '.', ',', '&', '!']) then fine := False
     for var l in self.FFlow.Reader.Lines do
       if l.Doubt > 0.7 then fine := False
-    if fine then s['title'] := (if(d.Kind = 'drag') 'Drag "' else 'Click "') + text + '"'
+    // the step is named after it, and it can be looked for instead
+    if fine then s['look.text'] := text
 
 // A text that came when the mouse went there. It moves with the mouse, or it is at a
 // fixed place of the window
@@ -877,6 +899,14 @@ func TFlowRecorder.Make(d: TDeed)
         if o.Kind.Name = 'copy' then n += 1
       if n > 1 then s['name'] := 'text' + n.ToStr()
       if d.Text.StartsWith('t') then self.LookFor(d, s)
+    case 'scroll':
+      s['steps'] := d.Turns.ToStr()
+      s['until'] := 'go on scrolling'
+      s['look.kind'] := 'place'
+      s['look.window'] := d.Title
+      var corner := if(d.Title = '') Point(0, 0) else d.Window.TopLeft
+      s['look.x'] := (d.From.X - corner.X).ToStr()
+      s['look.y'] := (d.From.Y - corner.Y).ToStr()
     case 'click':
       s['button'] := ['left', 'right', 'middle'][d.Button]
       if (d.Clicks > 1) and (d.Button = 0) then s['button'] := 'double'
@@ -929,6 +959,11 @@ func TFlowRecorder.Finish()
     self.FMade += 1
     self.Make(self.Deeds[self.FMade - 1])
   self.FFrames := []
+  // up and down again is nothing
+  for(var i := self.FSteps.High(); i >= 0; i -= 1) do
+    if (self.FOf[i].Kind = 'scroll') and (self.FOf[i].Turns = 0) then
+      self.FSteps.Delete(i)
+      self.FOf.Delete(i)
   var start := self.Chart.Add('start', 0, 0)
   var last := start
   for var s in self.FSteps do

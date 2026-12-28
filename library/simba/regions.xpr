@@ -221,9 +221,10 @@ func TRegions.Outline(i: Int): TBox
   return [Max(b.X1 - Max(1, Edge(b.X1, c.Y, -1, 0)), 0) + self.Part.X1, Max(b.Y1 - Max(1, Edge(c.X, b.Y1, 0, -1)), 0) + self.Part.Y1,
           Min(b.X2 + Max(2, Edge(b.X2, c.Y, 1, 0)), Int32(self.FWidth - 1)) + self.Part.X1, Min(b.Y2 + Max(2, Edge(c.X, b.Y2, 0, 1)), Int32(self.FHeight - 1)) + self.Part.Y1]
 
-// a faint frame needs a small one, and a fill that is not even a large one
+// What is drawn has edges from a difference of 2 on, as games with a small palette do, and
+// 25 is enough for most of what is not even. Here 1 is 4.4 of that
 // Below zero it is for soft edges
-const TOLERANCES: array of Single := [2.5, 6, 14, -4, -9]
+const TOLERANCES: array of Single := [0.45, 1.5, 3, 5.7, 14, -1.5, -4, -9]
 
 func ObjectAt(img: TImage; p: TPoint; ref box: TBox): Bool
   for var tolerance in TOLERANCES do
@@ -239,6 +240,8 @@ func ObjectAt(img: TImage; p: TPoint; ref box: TBox): Bool
       if part and (up >= 0) and not all.Items[up].AtBorder and (all.Items[up].Box.Width <= 420) and (all.Items[up].Box.Height <= 60) then
         i := up
         continue
+      // the bands of a gradient lie beside each other, and on nothing
+      if up < 0 then break
       if (b.Width < 12) or (b.Height < 10) or (all.Filled(i) < 0.8) then break
       box := all.Outline(i)
       return True

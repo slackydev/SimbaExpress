@@ -41,6 +41,8 @@ type
     private var FSays: TInput
     private var FFrom: TPlace
     private var FHeld, FHas: Bool
+    private var FSide: Int         // of the box that is pulled: 1 left, 2 top, 4 right, 8 bottom
+    private var FPart: Bool        // the shot is a small picture, and no screen
     private var FColors: array of Int32
     private var FDone: TPickedProc
     private var FTold: Bool
@@ -85,9 +87,18 @@ type
       return Button(TitleOf(k)).Icon(IconOfKind(k)).OnClick(lambda()
         self.Use(k))
 
+    // Starts with this box, to make it another one
+    func Reframe(area: TArea)
+      self.FPart := True
+      self.Now.Area := area
+      self.Now.Spot := [(area.X1 + area.X2) div 2, (area.Y1 + area.Y2) div 2]
+      self.FHas := True
+      self.FHint.Text := 'Pull the sides of the box, or drag a new one. The wheel zooms'
+      self.Update()
+
     func Open()
       self.win.Open()
-      self.win.State := EWindowState.Maximized
+      if not self.FPart then self.win.State := EWindowState.Maximized
       self.win.After(300, addr(self.FView.ShowAll))
 
     func Use(kind: String)
@@ -132,7 +143,11 @@ type
         case EPen.Down:
           self.FHeld := True
           self.FFrom := at_
+          self.FSide := self.SideAt(p.X, p.Y)
         case EPen.Move:
+          if self.FSide != 0 then
+            self.Pull(at_)
+            return
           if (self.Now.Kind in ['picture', 'text', 'area']) and (Abs(at_.X - self.FFrom.X) + Abs(at_.Y - self.FFrom.Y) > 3) then
             self.Now.Area := [Min(at_.X, self.FFrom.X), Min(at_.Y, self.FFrom.Y), Max(at_.X, self.FFrom.X), Max(at_.Y, self.FFrom.Y)]
             self.Now.Spot := [(self.Now.Area.X1 + self.Now.Area.X2) div 2, (self.Now.Area.Y1 + self.Now.Area.Y2) div 2]
@@ -140,8 +155,35 @@ type
             self.Update()
         case EPen.Up:
           self.FHeld := False
+          if self.FSide != 0 then
+            self.FSide := 0
+            return
           if Abs(at_.X - self.FFrom.X) + Abs(at_.Y - self.FFrom.Y) <= 3 then self.Clicked(at_)
           if (self.Now.Kind = 'text') and self.FHas then self.FSays.Focus()
+
+    // The side or the corner of the box that is near
+    func SideAt(x, y: Double): Int
+      if not self.FHas or not (self.Now.Kind in ['picture', 'text', 'area']) then return 0
+      var a := self.Now.Area
+      var near := 6 / Max(self.FView.Zoom, 0.01)
+      // half of a small box is left to click on
+      var nearX := Min(near, (a.X2 - a.X1 + 1) / 4)
+      var nearY := Min(near, (a.Y2 - a.Y1 + 1) / 4)
+      if (x < a.X1 - near) or (x > a.X2 + 1 + near) or (y < a.Y1 - near) or (y > a.Y2 + 1 + near) then return 0
+      if x < a.X1 + nearX then Result += 1
+      elif x > a.X2 + 1 - nearX then Result += 4
+      if y < a.Y1 + nearY then Result += 2
+      elif y > a.Y2 + 1 - nearY then Result += 8
+
+    func Pull(at_: TPlace)
+      var a := self.Now.Area
+      if (self.FSide and 1) != 0 then a.X1 := Min(at_.X, a.X2 - 3)
+      if (self.FSide and 2) != 0 then a.Y1 := Min(at_.Y, a.Y2 - 3)
+      if (self.FSide and 4) != 0 then a.X2 := Max(at_.X, a.X1 + 3)
+      if (self.FSide and 8) != 0 then a.Y2 := Max(at_.Y, a.Y1 + 3)
+      self.Now.Area := a
+      self.Now.Spot := [(a.X1 + a.X2) div 2, (a.Y1 + a.Y2) div 2]
+      self.Update()
 
     func Clicked(at_: TPlace)
       var shot := self.Now.Shot
@@ -186,13 +228,18 @@ type
       if not self.FHas then return
       if self.Now.Kind = 'place' then
         var p := self.FView.FromWorld(self.Now.Spot.X + 0.5, self.Now.Spot.Y + 0.5)
-        c.Circle(p.x, p.y, 9, $20FF4030, $FF4030, 2)
+        c.Circle(p.x, p.y, 9, Fade($FF4030, 0.12), $FF4030, 2)
         c.Circle(p.x, p.y, 2, $FF4030)
       elif self.Now.Kind != 'colour' then
         var a := self.Now.Area
         var p := self.FView.FromWorld(a.X1, a.Y1)
         var q := self.FView.FromWorld(a.X2 + 1, a.Y2 + 1)
-        c.Rect(p.x, p.y, q.x - p.x, q.y - p.y, $20FF4030, $FF4030, 2)
+        c.Rect(p.x, p.y, q.x - p.x, q.y - p.y, Fade($FF4030, 0.12), $FF4030, 2)
+        // to pull at
+        if q.x - p.x > 24 then
+          for var x in [p.x, (p.x + q.x) / 2, q.x] do
+            for var y in [p.y, (p.y + q.y) / 2, q.y] do
+              if (x != (p.x + q.x) / 2) or (y != (p.y + q.y) / 2) then c.Rect(x - 3, y - 3, 6, 6, $FFFFFF, $FF4030, 1)
 
     func Tell(p: TPicked)
       if self.FTold then return

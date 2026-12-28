@@ -82,16 +82,27 @@ type
       Result.Names := self.Names[0..self.Names.Len()]
       Result.Values := self.Values[0..self.Values.Len()]
 
+    // The wheel can be turned where the mouse is, and all others need to know their thing
+    func HasLook(): Bool
+      if self.Kind.Name != 'scroll' then return self.Kind.Has('look')
+      return (self['look.picture'] != '') or (self['look.color'] != '') or (self['look.text'] != '') or (self['look.x'] != '0') or (self['look.y'] != '0')
+
     // the name it was given, or what it does in a few words
     func Caption(): String
-      return if(self['title'] != '') self['title'] else self.Kind.Title
+      if self['title'] != '' then return self['title']
+      Result := self.Kind.Title
+      if self.Kind.Name = 'click' then
+        switch self['button'] of
+          case 'right', 'middle', 'double': Result := Chr(Ord(self['button'][0]) - 32) + self['button'][1..self['button'].Len()] + ' click'
+          case 'only point at it': Result := 'Point at'
+      if self.Kind.Has('look') and (self['look.kind'] = 'picture') and (self['look.text'] != '') then Result += ' "' + self['look.text'] + '"'
 
     func Detail(): String
       var s := self
       switch s.Kind.Name of
         case 'type':    return FirstLine(s['text'])
         case 'press':   return s['keys']
-        case 'scroll':  return s['steps']
+        case 'scroll':  return (if((s['steps'] != '') and (Ord(s['steps'][0]) = 45)) 'up ' + s['steps'][1..s['steps'].Len()] else 'down ' + s['steps'])
         case 'open':    return s['what']
         case 'wait':    return s['seconds'] + ' s'
         case 'compare': return s['a'] + ' ' + s['how'] + ' ' + s['b']
@@ -305,7 +316,7 @@ type
         places.Append(0)
       elif self.Start().Yes = 0 then Say(self.Start(), 'wire it to the first step')
       for var s in self.Steps do
-        if s.Kind.Has('look') and not ((s.Kind.Name = 'copy') and (s['select'][0] in ['n', 'C'])) then Look(s, 'look')
+        if s.Kind.Has('look') and s.HasLook() and not ((s.Kind.Name = 'copy') and (s['select'][0] in ['n', 'C'])) then Look(s, 'look')
         if s.Kind.Has('expect') and (s['expect.kind'] in ['a picture shows up', 'a picture goes away']) and (s['expect.picture'] = '') then
           Say(s, 'which picture tells that it worked?')
         if (s.Kind.Name = 'open') and (s['what'] = '') then Say(s, 'what should it open?')
@@ -423,7 +434,8 @@ func FlowKinds(): array of TFlowKind
   Kind('Do', 'drag', 'Drag', 'move', 'Takes hold of something, moves it and lets go', DONE, FAILED,
     [look, Field('dx', 'To the right, in pixels', 'number', '100'), Field('dy', 'Down, in pixels', 'number', '0'), expect, wait])
   Kind('Do', 'scroll', 'Scroll', 'down', 'Turns the mouse wheel', DONE, '',
-    [Field('steps', 'So many clicks of the wheel, up is less than 0', 'number', '3')])
+    [Field('look', 'With the mouse on', 'look'), Field('steps', 'So many clicks of the wheel, up is less than 0', 'number', '3'),
+     Field('until', 'If the next step does not see its thing then', 'go on scrolling|leave it at that', 'leave it at that')])
   Kind('Do', 'open', 'Open', 'link', 'Opens a website, a file or a program', DONE, FAILED,
     [Field('what', 'Website, file or program', 'line', '', 'https://example.org')])
   Kind('Do', 'wait', 'Wait a while', 'clock', 'It is better to wait for something: "Is it there?" does', DONE, '',
@@ -475,6 +487,7 @@ func DefaultOf(kind: TFlowKind; name: String): String
     case 'look.kind':     return 'picture'
     case 'look.match':    return '85'
     case 'look.pick':     return 'the best one'
+    case 'look.part':     return 'a part of it'
     case 'look.least':    return '20'
     case 'look.gap':      return '3'
     case 'look.dx', 'look.dy', 'look.x', 'look.y', 'look.tolerance': return '0'
@@ -539,6 +552,7 @@ func SameDeed(a, b: TFlowStep; same: TSameStep; ref differs: Bool): Bool
       differs := a['text'] != b['text']
       return True
     case 'press':  return a['keys'] = b['keys']
+    case 'scroll': return a['steps'] = b['steps']
     case 'click':  return (a['button'] = b['button']) and same(a, b)
     case 'drag':   return (Abs(FlowNumber(a['dx'], 0) - FlowNumber(b['dx'], 0)) < 12) and (Abs(FlowNumber(a['dy'], 0) - FlowNumber(b['dy'], 0)) < 12) and same(a, b)
     case 'open':   return a['what'] = b['what']

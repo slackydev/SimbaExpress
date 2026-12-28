@@ -55,6 +55,7 @@ type
     var Least: Int32                // so many pixels are one
     var Gap: Int32                  // and so far apart they still belong together
     var Text: String
+    var Part: String                // if the text is 'a part of it', 'all of it', 'its begin' or 'its end'
     var Near: String
     var Pick: String
     var Window: String              // only in a window with this title
@@ -176,6 +177,8 @@ func TFlow.GoTo(look: TLook)
 func TFlow.PointAt(look: TLook; seconds: Double): Bool
 func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
 func TFlow.Drag(look: TLook; dx, dy: Int32; seconds: Double): Bool
+// Turns the wheel, with the mouse where the step says
+func TFlow.Scroll(s: TFlowStep; steps: Int32): Bool
 func TFlow.TypeText(text: String)
 func TFlow.Press(keys: String; hold: Double = 0)
 func TFlow.Open(what: String): Bool
@@ -312,11 +315,12 @@ func FindBlobs(img: TImage; look: TLook): array of TFound
 
 // Lines of text on the screen are rows of edges that are near to each other
 func FindText(img: TImage; look: TLook): array of TFound
-  var least := Min(look.Match, 0.8)
+  // what is read has mistakes, so it is not taken too exactly unless somebody says so
+  var least := if(look.Match > 0.85) look.Match else Min(look.Match, 0.8)
   func Try_(b: TBox)
     var match: Single
     var f: TFound
-    f.Box := look.Reader.Find(img.Copy(b), look.Text, match)
+    f.Box := look.Reader.Find(img.Copy(b), look.Text, match, look.Part)
     f.Match := match
     if (match < least) or (f.Box.X2 < f.Box.X1) then return
     f.Box := f.Box.Offset(b.TopLeft)
@@ -548,6 +552,7 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   Result.Least := Int32(Round(FlowNumber(s[name + '.least'], 20)))
   Result.Gap := Int32(Round(FlowNumber(s[name + '.gap'], 3)))
   Result.Text := s[name + '.text']
+  Result.Part := s[name + '.part']
   Result.Near := s[name + '.near']
   Result.Pick := s[name + '.pick']
   Result.Window := s[name + '.window']
@@ -861,6 +866,30 @@ func TFlow.Drag(look: TLook; dx, dy: Int32; seconds: Double): Bool
     self.Screen.MouseUp(EMouseButton.LEFT)
   return True
 
+func TFlow.Scroll(s: TFlowStep; steps: Int32): Bool
+  if s.HasLook() then
+    var look := self.LookOf(s)
+    // it is the page that is scrolled, so a place that is not there any more is no reason to stop
+    if look.Kind = 'place' then
+      if self.FindOnce(look) then self.GoTo(look)
+    elif not self.PointAt(look, 10) then return False
+  self.Screen.MouseScroll(steps)
+  if s['until'] != 'go on scrolling' then return True
+  // a page can be longer than it was
+  var next := self.Chart.Step(s.Yes)
+  if (next = nil) or not next.HasLook() then return True
+  var look := self.LookOf(next)
+  if look.Kind = 'place' then return True
+  for(var n := 0; n < 12 + Abs(steps) * 2; n += 1) do
+    // it glides
+    for(var i := 0; i < 4; i += 1) do
+      Sleep(110)
+      if self.FindOnce(look) then
+        Sleep(150)
+        return True
+    self.Screen.MouseScroll(if(steps < 0) -1 else 1)
+  return True
+
 func TFlow.TypeText(text: String)
   // the keys go by letters of Latin 1, and the text is UTF-8
   var plain := ''
@@ -1043,7 +1072,7 @@ func TFlow.Act(s: TFlowStep): Bool
     case 'drag':  return self.Drag(self.LookOf(s), Int32(Round(Num('dx'))), Int32(Round(Num('dy'))), Num('wait'))
     case 'type':  self.TypeText(self.Fill(s['text']))
     case 'press': self.Press(self.Fill(s['keys']), Num('hold'))
-    case 'scroll': self.Screen.MouseScroll(Int32(Round(Num('steps'))))
+    case 'scroll': return self.Scroll(s, Int32(Round(Num('steps'))))
     case 'open':  return self.Open(s['what'])
     case 'wait':  Sleep(Round(Num('seconds') * 1000))
     case 'there': return self.Find(self.LookOf(s), Num('wait'))

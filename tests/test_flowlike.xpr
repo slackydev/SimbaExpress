@@ -25,38 +25,44 @@ func In_(name: String; x, y: Int32): TPoint
   return [b.X1 + x, b.Y1 + Int32(Max(0, Int(b.Height) - 220)) + y]
 
 var desk := new TTarget()
-func ClickAt(p: TPoint; look: Int)
+func ClickAt(p: TPoint; look: Int; button: Int32 = 0; away: Bool = True)
   ref desk
-  desk.MouseTeleport([1000, 700])
-  Sleep(600)
+  if away then
+    desk.MouseTeleport([1000, 700])
+    Sleep(600)
   desk.MouseTeleport(p)
   Sleep(look)
-  __MouseButton(0, True)
+  __MouseButton(button, True)
   Sleep(70)
-  __MouseButton(0, False)
+  __MouseButton(button, False)
   Sleep(700)
 
 func Told(): String
   return FileRead(LOG).Trim().Replace(#10, ' | ')
 
+type TWork = lambda()
+func RecordOf(what: TWork): String
+  ref desk, CHART
+  desk.MouseTeleport([1000, 700])
+  var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record'])
+  var told := ''
+  func Started(): Bool
+    told += recorder.ReadString()
+    return told.Contains('flow recording')
+  Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
+  Sleep(500)
+  what()
+  __Key(119, True)
+  Sleep(60)
+  __Key(119, False)
+  Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 30000), 'the recording ends')
+  return told + recorder.ReadString()
+
 var papers := Papers('Letter,Invoice,Notes')
-desk.MouseTeleport([1000, 700])
-var recorder := new TRunningProcess(__Arg(0), ['--run', CHART, '--record'])
-var told := ''
-func Started(): Bool
-  ref told, recorder
-  told += recorder.ReadString()
-  return told.Contains('flow recording')
-Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
-Sleep(500)
 // the second line, and the X after a long look at it
-ClickAt(In_('Invoice', 312, 110), 250)
-ClickAt(In_('Invoice', 338, 38), 3500)
-__Key(119, True)
-Sleep(60)
-__Key(119, False)
-Check(WaitUntil(lambda(): Bool => not recorder.IsRunning, 50, 30000), 'the recording ends')
-told += recorder.ReadString()
+var told := RecordOf(lambda()
+  ClickAt(In_('Invoice', 312, 110), 250)
+  ClickAt(In_('Invoice', 338, 38), 3500))
 Check(Told() = 'delete bread | closed Invoice', 'what was recorded: ' + Told())
 papers.Terminate()
 
@@ -98,6 +104,41 @@ papers := Papers('Letter,Memo,Notes')
 said := Play()
 Check(Told() = '', 'no other window was closed: ' + Told())
 Check(said.Contains('in another window'), 'why it stopped: ' + said)
+papers.Terminate()
+
+// a menu of the right button, and the wheel down to a button that is not seen before
+papers := Papers('Letter,Invoice,Notes')
+told := RecordOf(lambda()
+  ref desk
+  var at_ := In_('Letter', 80, 74)
+  ClickAt(at_, 400, 1)
+  // over the first item to the second
+  desk.MouseTeleport([at_.X + 30, at_.Y + 20])
+  Sleep(250)
+  ClickAt([at_.X + 50, at_.Y + 46], 400, 0, False)
+  desk.MouseTeleport(In_('Notes', 150, 140))
+  Sleep(300)
+  desk.MouseScroll(14)
+  Sleep(900)
+  ClickAt(In_('Notes', 62, 170), 400, 0, False))
+Check(Told() = 'rename Letter | signed', 'what was recorded: ' + Told())
+papers.Terminate()
+c := new TFlowChart()
+c.Load(FileRead(CHART))
+var kinds := ''
+var at_ := c.Step(c.Start().Yes)
+while at_ != nil do
+  kinds += at_.Kind.Name + (if(at_.Kind.Name = 'click') ' ' + at_['button'] else '') + ', '
+  if at_.Kind.Name = 'scroll' then Check(at_['steps'] = '14', 'how far it was scrolled: ' + at_['steps'])
+  at_ := c.Step(at_.Yes)
+Check(kinds = 'click right, click left, scroll, click left, ', 'the steps: ' + kinds)
+
+// the page is longer now, and the windows are elsewhere
+desk.MouseTeleport([1000, 700])
+papers := Papers('Notes,Letter,Invoice')
+said := Play()
+Check(Told() = 'rename Letter | signed', 'what was done with the menu and the wheel: ' + Told())
+if Told() != 'rename Letter | signed' then print said
 papers.Terminate()
 FileDelete(LOG)
 FileDelete(CHART)

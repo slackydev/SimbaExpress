@@ -35,8 +35,21 @@ func Paper(name: String; at_: Int; first: TWindow): TWindow
     for var what in (if(at_ = 1) ['apples', 'bread', 'milk'] else ['milk', 'cheese', 'bread']) do
       lines.Append(Row([Text(what).Grow(), Button('Delete').Style('del').OnClick(lambda()
         Note('delete ' + what))]).Css('pad: 4 14'))
+  elif name = 'Notes' then
+    // longer than its window, with a button at its end
+    var notes: array of TWidget
+    for(var i := 1; i <= (if(at_ = 2) 30 else 44); i += 1) do notes.Append(Text('Note ' + i.ToStr()))
+    notes.Append(Button('Sign').Style('del').OnClick(lambda()
+      Note('signed')))
+    lines.Append(Scroll(Column(notes).Css('pad: 14')).Grow())
   else
-    lines.Append(Text('This is the ' + name).Css('pad: 14'))
+    lines.Append(Text('This is the ' + name).Css('pad: 14').ContextMenu([
+      Command('Copy it', '', lambda()
+        Note('copy ' + name)),
+      Command('Rename it', '', lambda()
+        Note('rename ' + name)),
+      Command('Print it', '', lambda()
+        Note('print ' + name))]))
   win.PlaceAt([40, 460, 250][at_], [40, 90, 420][at_])
   win.Content(Column(lines).Css('gap: 0; pad: 0; align: stretch'))
   return win
