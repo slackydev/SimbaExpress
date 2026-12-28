@@ -18,7 +18,7 @@
     var reader := new TTextReader()
     print reader.Read(Target.GetImage([10, 10, 200, 30]))
 *)
-unit SimbaReading
+unit Reading
 
 interface
 {$hints off}

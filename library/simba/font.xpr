@@ -6,7 +6,7 @@
   Vera is a trademark of Bitstream, Inc. DejaVu changes are in public domain. The
   full notice is in LICENSE-DejaVu.txt.
 *)
-unit SimbaFont
+unit Font
 
 interface
 {$hints off}

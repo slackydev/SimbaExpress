@@ -12,7 +12,7 @@
   once more, one to the right and one down. Points after that are of the shadow, but are
   not looked at, as the pictures of the font do not have them.
 *)
-unit SimbaGameFont
+unit GameFont
 
 interface
 {$hints off}

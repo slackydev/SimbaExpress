@@ -3,7 +3,7 @@
 
   Time, files, other programs, and what a script tells the editor.
 *)
-unit SimbaMisc
+unit Misc
 
 interface
 {$hints off}

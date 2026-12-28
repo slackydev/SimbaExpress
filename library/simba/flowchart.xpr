@@ -8,7 +8,7 @@
   What a step can be is told by FlowKinds(). A new kind is an entry there, and a case
   in TFlow.Act.
 *)
-unit SimbaFlowChart
+unit FlowChart
 
 interface
 {$hints off}

@@ -12,7 +12,7 @@
     var box: TBox
     if ObjectAt(img, [200, 100], box) then img.Copy(box).Save('button.png')
 *)
-unit SimbaRegions
+unit Regions
 
 interface
 {$hints off}

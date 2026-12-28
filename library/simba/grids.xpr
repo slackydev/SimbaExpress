@@ -13,7 +13,7 @@
     if GridAt(img, [600, 300], grid) then
       for var b in grid.Boxes do print grid.CellOf(b.Center), b
 *)
-unit SimbaGrids
+unit Grids
 
 interface
 {$hints off}

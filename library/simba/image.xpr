@@ -4,7 +4,7 @@
   TImage: pixels in memory, and all that is drawn on them. The canvas of an image is
   the image itself, so img.DrawBox(b) and img.Canvas.DrawBox(b) are the same.
 *)
-unit SimbaImage
+unit Image
 
 interface
 {$hints off}
