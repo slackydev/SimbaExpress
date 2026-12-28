@@ -195,10 +195,10 @@ func TFlowRecorder.Thin()
 
 // The thing that is there: a button with its fill, or else a word or an icon that stands
 // on a page or a bar
-func ThingAt(img: TImage; ref pixels: TPixelsIn; place: TPoint; ref b: TBoxed): Bool
+func ThingAt(img: TImage; ref pixels: TPixelsIn; place: TPoint; ref b: TBoxed; quick: Bool = False): Bool
   Result := BoxAround(pixels, place.X, place.Y, b)
   var o: TBox
-  if not ObjectAt(img, place, o) then return Result
+  if not ObjectAt(img, place, o, quick) then return Result
   // a bar with a little X on it is not the X
   if Result and b.Calm and ((o.Width > (b.R - b.L) * 3 + 60) or (o.Height > (b.B - b.T) * 3 + 24)) then return True
   b.L := o.X1
@@ -213,7 +213,7 @@ func TFlowRecorder.FrameOfRest(seen: TFrame; place: TPoint; since: Double): TFra
   var pixels := PixelsIn(seen.Image.P.Pixels, seen.Image.Width, seen.Image.Height)
   var thing: TBox := Box(place, 16, 16)
   var b: TBoxed
-  if ThingAt(seen.Image, pixels, place, b) and b.Calm then
+  if ThingAt(seen.Image, pixels, place, b, True) and b.Calm then
     thing := [Min(thing.X1, Int32(b.L)), Min(thing.Y1, Int32(b.T)), Max(thing.X2, Int32(b.R)), Max(thing.Y2, Int32(b.B))]
   thing := thing.Expand(3)
   // it can take a moment to look calm again after the mouse was on it, so not one from
@@ -261,7 +261,7 @@ func TFlowRecorder.WasSame(rest, seen: TFrame; thing: TBox; since: Double): Bool
       ab += u * v
   var shape := if((aa < n) or (bb < n)) 0.0 else Abs(ab) / Sqrt(aa * bb)
   // nothing was clicked since: it is the mouse that changed it
-  if rest.Time > since + 300 then return (shape > 0.5) or (around > 0.75)
+  if rest.Time > since + 300 then return (shape > 0.5) or (around > (if(seen.Time - rest.Time < 1500) 0.55 else 0.75))
   return (shape > 0.7) and (around > 0.5)
 
 func TFlowRecorder.FrameBefore(time: Double; away: Bool = False; place: TPoint = [0, 0]): TFrame
@@ -589,7 +589,7 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
     // the line of a list can be lit up with the button that is on it
     // and the item of a menu that was lit up before it lies next to it
     var lit: TBox
-    if (body.X2 > 0) and ObjectAt(img, d.From, lit) and body.Expand(3).Contains(lit.TopLeft) and body.Expand(3).Contains(lit.BottomRight) and (body.Area * 10 > lit.Area * 13) then body := lit.Expand(-3)
+    if (body.X2 > 0) and FillAt(img, d.From, lit) and body.Expand(3).Contains(lit.TopLeft) and body.Expand(3).Contains(lit.BottomRight) and (body.Area * 10 > lit.Area * 13) then body := lit.Expand(-3)
     if (body.X2 > 0) and ThingAt(d.Rest.Image, calm, d.From, c) and c.Calm then
       if (body.Width > (c.R - c.L) * 3 + 60) or (body.Height > (c.B - c.T) * 3 + 24) then body := NO_BOX
     if body.X2 > 0 then

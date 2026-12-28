@@ -55,8 +55,16 @@ func TRegions.Filled(i: Int): Double
 // With its frame
 func TRegions.Outline(i: Int): TBox
 
-// The thing at a place that has a fill or a frame of its own: a button, not its letters
-func ObjectAt(img: TImage; p: TPoint; ref box: TBox): Bool
+// All that is one with what is at a place, when what lies under it is taken away: the
+// stripes of a sword are regions of their own, and lie on the same ground. X2 < 0 if it is
+// too large for a thing
+func TRegions.Body(p: TPoint; under: Int): TBox
+
+// The thing at a place that has a fill or a frame of its own: a button, not its letters.
+// quick: about where it is, in a fifth of the time
+func ObjectAt(img: TImage; p: TPoint; ref box: TBox; quick: Bool = False): Bool
+// The even fill at a place, without what is written on it: the lit item of a menu, not the menu
+func FillAt(img: TImage; p: TPoint; ref box: TBox): Bool
 // What this thing lies on: the line of a list, a dialog. False if it is the ground
 func GroundOf(img: TImage; thing: TBox; ref box: TBox): Bool
 
@@ -177,6 +185,41 @@ func TRegions.Solve(img: TImage; tolerance: Single; soft: Bool)
     self.Items[i].Z := z
     self.Items[i].Box := self.Items[i].Box.Offset(self.Part.TopLeft)
 
+func TRegions.Body(p: TPoint; under: Int): TBox
+  var w := self.FWidth
+  var ground: array of Bool
+  ground.SetLen(self.Items.Len())
+  for(var i := 0; i < ground.Len(); i += 1) do ground[i] := self.Items[i].AtBorder
+  var up := under
+  for(var n := 0; (n < 60) and (up >= 0); n += 1) do
+    ground[up] := True
+    up := self.Items[up].Parent
+  var from := Int(p.Y - self.Part.Y1) * w + p.X - self.Part.X1
+  Result := [0, 0, -1, -1]
+  if (self.FLabels[from] >= 0) and ground[self.FLabels[from]] then return Result
+  var done: array of Bool
+  done.SetLen(self.FLabels.Len())
+  var todo: array of Int32
+  todo += Int32(from)
+  done[from] := True
+  var b: TBox := [Int32(from % w), Int32(from div w), Int32(from % w), Int32(from div w)]
+  for(var k := 0; k < todo.Len(); k += 1) do
+    var i := Int(todo[k])
+    var x := i % w
+    var y := i div w
+    b := [Min(b.X1, Int32(x)), Min(b.Y1, Int32(y)), Max(b.X2, Int32(x)), Max(b.Y2, Int32(y))]
+    if (b.Width > 430) or (b.Height > 160) then return Result
+    for(var d := 0; d < 4; d += 1) do
+      var u := x + (if(d = 0) 1 else if(d = 1) -1 else 0)
+      var v := y + (if(d = 2) 1 else if(d = 3) -1 else 0)
+      if (u < 0) or (v < 0) or (u >= w - 1) or (v >= self.FHeight - 1) then continue
+      var j := v * w + u
+      if done[j] then continue
+      done[j] := True
+      if (self.FLabels[j] >= 0) and ground[self.FLabels[j]] then continue
+      todo += Int32(j)
+  return b.Offset(self.Part.TopLeft)
+
 func TRegions.Topmost(p: TPoint): Int
   var x := Int(p.X - self.Part.X1)
   var y := Int(p.Y - self.Part.Y1)
@@ -222,29 +265,113 @@ func TRegions.Outline(i: Int): TBox
           Min(b.X2 + Max(2, Edge(b.X2, c.Y, 1, 0)), Int32(self.FWidth - 1)) + self.Part.X1, Min(b.Y2 + Max(2, Edge(c.X, b.Y2, 0, 1)), Int32(self.FHeight - 1)) + self.Part.Y1]
 
 // What is drawn has edges from a difference of 2 on, as games with a small palette do, and
-// 25 is enough for most of what is not even. Here 1 is 4.4 of that
-// Below zero it is for soft edges
+// 25 is enough for most of what is not even. A ground of stone in a game takes more than that
+// Here 1 is 4.4 of it. Below zero it is for soft edges
 const TOLERANCES: array of Single := [0.45, 1.5, 3, 5.7, 14, -1.5, -4, -9]
+const FOR_THINGS: array of Single := [0.45, 1.5, 3, 5.7, 9, 14, 20, -1.5, -4, -9]
+const FOR_QUICK: array of Single := [3, 14]
 
-func ObjectAt(img: TImage; p: TPoint; ref box: TBox): Bool
-  for var tolerance in TOLERANCES do
-    var all := new TRegions(img, Abs(tolerance), [p.X - 440, p.Y - 140, p.X + 440, p.Y + 140], tolerance < 0)
+// 0..1, how much two boxes are the same
+func Overlap(a, b: TBox): Double
+  var x := Min(a.X2, b.X2) - Max(a.X1, b.X1) + 1
+  var y := Min(a.Y2, b.Y2) - Max(a.Y1, b.Y1) + 1
+  if (x <= 0) or (y <= 0) then return 0
+  return Double(x) * y / (Double(a.Width) * a.Height + Double(b.Width) * b.Height - x * y)
+
+// There is more in the same line close to it, as next to a letter in a word
+func InWord(img: TImage; b, within: TBox; near: Int): Bool
+  var ink := 0
+  for(var x := Max(b.X1 - near, within.X1 + 4); x <= Min(b.X2 + near, within.X2 - 4); x += 1) do
+    if (x >= b.X1 - 1) and (x <= b.X2 + 1) then continue
+    var low := 999
+    var high := -1
+    for(var y: Int := b.Y1; y <= b.Y2; y += 1) do
+      var p := img.P.Pixels[y * img.Width + x]
+      var v := Int((p shr 16) and 255) + Int((p shr 8) and 255) + Int(p and 255)
+      low := Min(low, v)
+      high := Max(high, v)
+    if high - low > 150 then ink += 1
+  return ink >= Min(4, near div 3)
+
+func ObjectAt(img: TImage; p: TPoint; ref box: TBox; quick: Bool = False): Bool
+  // no tolerance is the right one for all: with a low one the grain of a stone is a thing, and
+  // with a high one the button is one with its panel. What is really there is found with many
+  var boxes: array of TBox
+  var by: array of Int
+  var list := if(quick) FOR_QUICK else FOR_THINGS
+  for(var t := 0; t < list.Len(); t += 1) do
+    var all := new TRegions(img, Abs(list[t]), [p.X - 440, p.Y - 160, p.X + 440, p.Y + 160], list[t] < 0)
     var i := all.Topmost(p)
-    while (i >= 0) and not all.Items[i].AtBorder do
-      var b := all.Items[i].Box
-      if (b.Width > 420) or (b.Height > 130) then break
-      var up := all.Items[i].Parent
-      // a letter, or an icon that is most of its button
-      var part := (b.Width < 20) or (b.Height < 13)
-      if not part and (up >= 0) and not all.Items[up].AtBorder then part := all.Items[up].Box.Area < b.Area * 3
-      if part and (up >= 0) and not all.Items[up].AtBorder and (all.Items[up].Box.Width <= 420) and (all.Items[up].Box.Height <= 60) then
-        i := up
-        continue
-      // the bands of a gradient lie beside each other, and on nothing
+    if (i >= 0) and all.Items[i].AtBorder then continue
+    func Add(b: TBox)
+      if (b.Width < 12) or (b.Height < 10) or (b.Width > 420) or (b.Height > 160) then return
+      boxes += b
+      by += t
+    // with a fill of its own. The bands of a gradient lie beside each other, and on nothing
+    var k := i
+    while (k >= 0) and not all.Items[k].AtBorder and (all.Items[k].Parent >= 0) do
+      if (all.Items[k].Box.Width > 420) or (all.Items[k].Box.Height > 160) then break
+      if all.Filled(k) >= 0.8 then Add(all.Outline(k))
+      k := all.Items[k].Parent
+    // or all that is on the same ground
+    var up := if(i < 0) -1 else all.Items[i].Parent
+    for(var n := 0; n < 12; n += 1) do
+      var b := all.Body(p, up)
+      if b.X2 < 0 then break
+      Add(b)
       if up < 0 then break
-      if (b.Width < 12) or (b.Height < 10) or (all.Filled(i) < 0.8) then break
-      box := all.Outline(i)
-      return True
+      up := all.Items[up].Parent
+  if boxes.Len() = 0 then return False
+
+  var votes: array of Double
+  votes.SetLen(boxes.Len())
+  var best := 0
+  for(var i := 0; i < boxes.Len(); i += 1) do
+    var had := -1
+    var most := 0.0
+    var all := 0.0
+    for(var k := 0; k <= boxes.Len(); k += 1) do
+      if (k = boxes.Len()) or (by[k] != had) then
+        if had >= 0 then all += most * (if(list[had] < 0) 0.5 else 1.0)
+        most := 0
+        if k = boxes.Len() then break
+        had := by[k]
+      var same := Overlap(boxes[i], boxes[k])
+      if same >= 0.8 then most := Max(most, same)
+    votes[i] := all + Sqrt(Double(boxes[i].Width) * boxes[i].Height) * 0.003
+    // a letter
+    if (boxes[i].Width < 20) or (boxes[i].Height < 13) then votes[i] := votes[i] - 1.5
+    if votes[i] > votes[best] then best := i
+
+  // a word, or a large letter of it, is on something
+  var b := boxes[best]
+  if (b.Height <= 34) and not quick then
+    var up := -1
+    var bare := True
+    for(var i := 0; i < boxes.Len(); i += 1) do
+      var c := boxes[i]
+      if c.Contains(b.TopLeft) and c.Contains(b.BottomRight) and (c.Height > b.Height + 4) and (c.Height <= 72) then bare := False
+      if (votes[i] < 1.4) or (c.Height > 72) or (c.Height > b.Height * 7 div 2) or (c.Height < b.Height + 5) or (c.Width < b.Width + 8) then continue
+      if not c.Contains(b.TopLeft) or not c.Contains(b.BottomRight) then continue
+      if Abs((c.Y1 + c.Y2) - (b.Y1 + b.Y2)) * 5 > c.Height * 2 then continue
+      if (c.Width > b.Width * 3 + 60) and not InWord(img, b, c, b.Height * 3 div 2) then continue
+      if (up < 0) or (votes[i] > votes[up]) then up := i
+    if up >= 0 then best := up
+    // letters that touch, of a text that lies on nothing of its own
+    elif bare and (b.Height <= 20) and InWord(img, b, img.Bounds(), Max(3, b.Height div 2)) then return False
+  box := boxes[best]
+  return True
+
+func FillAt(img: TImage; p: TPoint; ref box: TBox): Bool
+  for var tolerance in TOLERANCES do
+    var all := new TRegions(img, Abs(tolerance), [p.X - 440, p.Y - 80, p.X + 440, p.Y + 80], tolerance < 0)
+    var i := all.Topmost(p)
+    while (i >= 0) and not all.Items[i].AtBorder and (all.Items[i].Parent >= 0) do
+      var b := all.Items[i].Box
+      if (b.Width >= 20) and (b.Height >= 13) and (all.Filled(i) >= 0.8) then
+        box := all.Outline(i)
+        return True
+      i := all.Items[i].Parent
   return False
 
 func GroundOf(img: TImage; thing: TBox; ref box: TBox): Bool

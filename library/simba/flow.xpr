@@ -157,6 +157,10 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
 func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
 // The same words are in one line with it, at any distance: a page can be wider now
 func TLook.SameLine(sight: TSight; hole, box, within: TBox): Double
+// -1..1 for each: is what sets it apart from the others what sets the thing apart? Of large
+// buttons most is the same, and only what is written on them is not. 4 if there is no doubt,
+// empty if they are all alike
+func TLook.Tells(sight: TSight; found: array of TFound): array of Double
 // How much this one is where the thing was, by its window and by what is around it
 func TLook.Fits(sight: TSight; f: TFound): Double
 func TFlow.Use(chart: TFlowChart)
@@ -498,6 +502,7 @@ func TLook.SameLine(sight: TSight; hole, box, within: TBox): Double
 
 func TLook.Fits(sight: TSight; f: TFound): Double
   self.Trust := 0.5
+  var words := 0.0
   var window: TWindowHandle
   var b := sight.Image.Bounds().Offset(sight.Offset)
   var spot := f.Spot + self.Beside + sight.Offset
@@ -513,10 +518,13 @@ func TLook.Fits(sight: TSight; f: TFound): Double
       hole := [Int32(Round(hole.X1 * self.Size)), Int32(Round(hole.Y1 * self.Size)), Int32(Round(hole.X2 * self.Size)), Int32(Round(hole.Y2 * self.Size))]
     else self.FBeside := self.Around
     self.Trust := Likeness(sight.Image, f.Box.Center - hole.Center, self.FBeside, hole)
+    words := self.Trust
     if self.Trust < 0.95 then
       var line := self.SameLine(sight, hole, f.Box, b.Offset(-sight.Offset.X, -sight.Offset.Y))
       self.Trust := Max(self.Trust, line * 0.9 + self.Trust * 0.1)
-  Result := self.Trust * 600
+      if line >= 0 then words := line
+  // the words in its line count most: they are what one would tell it by
+  Result := self.Trust * 600 + words * 300
   if self.Past or (self.WasIn.X = 0) then return Result
   // the same corner of its window: which one, if it has another size now?
   var x := Min(Abs(spot.X - b.X1 - self.Was.X), Abs((b.X2 + 1 - spot.X) - (self.WasIn.X - self.Was.X)))
@@ -588,16 +596,78 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
 
 const SIZES: array[0..7] of Double := [1.1, 0.9, 1.25, 0.8, 1.5, 0.67, 1.75, 2.0]
 
+func TLook.Tells(sight: TSight; found: array of TFound): array of Double
+  if (found.Len() < 2) or (self.Pictures.Len() = 0) then return Result
+  var templ := self.Pictures[0]
+  if self.Size != 1 then templ := templ.Resize(EImageResizeAlgo.BILINEAR, Round(templ.Width * self.Size), Round(templ.Height * self.Size))
+  var tone := Tone(templ, templ.Bounds())
+  var edge := Min(templ.Width, templ.Height) div 5
+  var inside := templ.Bounds().Expand(-edge)
+  if (inside.Width < 6) or (inside.Height < 6) then return Result
+  // those that look as it does without the mouse on them
+  var who: array of Int
+  for(var i := 0; i < found.Len(); i += 1) do
+    var b := found[i].Box
+    if (b.Width != templ.Width) or (b.Height != templ.Height) or (b.Clip(sight.Image.Bounds()) != b) then continue
+    if AlikeTone(Tone(sight.Image, b), tone) then who += i
+  if who.Len() < 2 then return Result
+  var bb: array of Double
+  var ab: array of Double
+  bb.SetLen(who.Len())
+  ab.SetLen(who.Len())
+  var aa := 0.0
+  var most := 0.0
+  var n := 0
+  for(var y: Int := inside.Y1; y <= inside.Y2; y += 1) do
+    for(var x: Int := inside.X1; x <= inside.X2; x += 1) do
+      var mean := 0.0
+      for var i in who do mean += sight.Image.Grey(Int32((found[i].Box.Y1 + y) * sight.Image.Width + found[i].Box.X1 + x))
+      mean /= who.Len()
+      var u := templ.Grey(Int32(y * templ.Width + x)) - mean
+      aa += u * u
+      n += 1
+      for(var k := 0; k < who.Len(); k += 1) do
+        var i := who[k]
+        var v := sight.Image.Grey(Int32((found[i].Box.Y1 + y) * sight.Image.Width + found[i].Box.X1 + x)) - mean
+        bb[k] := bb[k] + v * v
+        ab[k] := ab[k] + u * v
+  for var v in bb do most := Max(most, v)
+  if (most < n * 6) or (aa < n) then return Result
+  Result.SetLen(found.Len())
+  for(var k := 0; k < who.Len(); k += 1) do
+    if bb[k] > 0 then Result[who[k]] := ab[k] / Sqrt(aa * bb[k])
+  // only one of many is it, by what is written on it: more than what is around it can tell
+  var best := 0
+  var second := -1.0
+  for(var i := 1; i < found.Len(); i += 1) do
+    if Result[i] > Result[best] then best := i
+  for(var i := 0; i < found.Len(); i += 1) do
+    if i != best then second := Max(second, Result[i])
+  if (who.Len() > 2) and (Result[best] > 0.95) and (second < 0.7) then Result[best] := 4
+
 func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
   var found: array of TFound
   func Pictures_(size: Double)
     for var p in self.Pictures do
       var templ := if(size = 1) p else p.Resize(EImageResizeAlgo.BILINEAR, Max(4, Round(p.Width * size)), Max(4, Round(p.Height * size)))
       found += FindPicture(sight, templ, self.Match)
+  // a button has another edge when it was clicked last, or is the one for Enter
+  func Inner_()
+    for var p in self.Pictures do
+      if (p.Width < 24) or (p.Height < 20) then continue
+      var templ := p.Resize(EImageResizeAlgo.BILINEAR, Round(p.Width * self.Size), Round(p.Height * self.Size))
+      if (templ.Width < 24) or (templ.Height < 20) then continue
+      var edge := Min(templ.Width, templ.Height) div 4
+      var inside := templ.Bounds().Expand(-edge)
+      if Tone(templ, inside).Spread < 12 then continue
+      for var f in FindPicture(sight, templ.Copy(inside), Max(self.Match, 0.85)) do
+        f.Box := f.Box.Expand(edge)
+        found += f
   switch self.Kind of
     case 'picture':
       Pictures_(self.Size)
       if (found.Len() = 0) and (self.Size != 1) then Pictures_(1)
+      if found.Len() = 0 then Inner_()
       if (found.Len() = 0) and all then
         // one other size each time: a page that was zoomed, or a screen with other settings
         var size := SIZES[self.FTry % 8]
@@ -630,6 +700,8 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
   var middle: TPoint := [sight.Image.Width div 2, sight.Image.Height div 2]
   var mouse := __MousePosition() - sight.Offset
   var worth: array of Double
+  var tells: array of Double
+  if knows and (self.Kind = 'picture') then tells := self.Tells(sight, found)
   for(var i := 0; i < found.Len(); i += 1) do
     var f := found[i]
     var c := f.Spot
@@ -645,6 +717,7 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
         v := f.Match * 1000 + f.Box.Area * 0.000001
         if knows then
           v := f.Match * 100 + self.Fits(sight, f)
+          if tells.Len() > 0 then v += tells[i] * (if(found.Len() = 2) 150 else 250)
           trusts += self.Trust
     f.Spot := f.Spot + self.Beside + sight.Offset
     f.Box := f.Box.Offset(sight.Offset)

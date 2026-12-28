@@ -40,4 +40,19 @@ for(var blur := 0; blur < 4; blur += 1) do
   ground := [0, 0, 0, 0]
   Check(GroundOf(img, [300, 150, 399, 183], ground) and Near(ground, [100, 60, 599, 299], 5), 'the panel' + how + ': ' + ground.ToStr())
   Check(not ObjectAt(img, [40, 340], box), 'the ground is no thing' + how)
+
+// an item of a game: pieces of many colours in a dark line, on stone that is not even
+var stone := new TImage(700, 300)
+var seed := 7
+for(var i := 0; i < 700 * 300; i += 1) do
+  seed := (seed * 16807) % 2147483647
+  stone.P.Pixels[i] := $FF000000 or UInt32(80 + seed % 14) * $10000 or UInt32(70 + seed % 14) * $100 or UInt32(58 + seed % 14)
+Fill(stone, [300, 100, 329, 128], $FF000000)
+Fill(stone, [301, 101, 328, 108], $FFD8D8E0)
+Fill(stone, [301, 109, 312, 127], $FF8A5A20)
+Fill(stone, [313, 109, 328, 116], $FFB02020)
+Fill(stone, [313, 117, 328, 127], $FF30A040)
+for var p in [Point(306, 118), Point(320, 112), Point(312, 104)] do
+  var item: TBox := [0, 0, 0, 0]
+  Check(ObjectAt(stone, p, item) and Near(item, [300, 100, 329, 128], 3), 'all of the item: ' + item.ToStr())
 Done()
