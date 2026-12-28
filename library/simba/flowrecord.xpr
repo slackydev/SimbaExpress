@@ -442,7 +442,13 @@ func TFlowRecorder.ColorFor(d: TDeed; s: TFlowStep): Bool
   var img := d.Seen.Image
   var pixels := PixelsIn(img.P.Pixels, img.Width, img.Height)
   var own: TColorArray
-  for var c in OwnColors(pixels, d.From.X, d.From.Y) do
+  var seen := OwnColors(pixels, d.From.X, d.From.Y)
+  // the click was a little beside it, or it moved on
+  const BESIDE: array of TPoint := [[-5, 0], [5, 0], [0, -5], [0, 5], [-9, 0], [9, 0], [0, -9], [0, 9]]
+  for var off in BESIDE do
+    if seen.Len() >= 12 then break
+    seen := OwnColors(pixels, d.From.X + off.X, d.From.Y + off.Y)
+  for var c in seen do
     own += TColor(Int(((c and 255) shl 16) or (c and $FF00) or ((c shr 16) and 255)))
   if own.Len() < 12 then return False
   self.FOwn := own
@@ -459,7 +465,7 @@ func TFlowRecorder.ColorFor(d: TDeed; s: TFlowStep): Bool
   var nearest := 1e9
   for var g in groups do
     var p := g.NearestPoint(d.From)
-    if Hypot(Double(p.X - d.From.X), Double(p.Y - d.From.Y)) < 7 then
+    if Hypot(Double(p.X - d.From.X), Double(p.Y - d.From.Y)) < 12 then
       size := Max(size, g.Len())
       mine := g.Mean().DistanceTo(middle)
   if size < 12 then return False
