@@ -218,7 +218,7 @@ func TFlow.Read(look: TLook; width, height: Int32): String
 // Goes there, and follows it if it moves
 func TFlow.GoTo(look: TLook)
 // Waits as long as the thing slides or fades in: a click would miss it
-func TFlow.Settle(look: TLook)
+func TFlow.Settle(look: TLook; moves: Bool = False)
 // It began to move when the mouse was on its way. What it looks like under the mouse may not
 // be known, so it has to be seen at a place where there was none before
 func TFlow.HasMoved(look: TLook; before: TSight): Bool
@@ -1258,7 +1258,7 @@ func TFlow.SlidAway(look: TLook): Bool
     if (look.Trust > 0.75) and (look.Trust > before - 0.2) then Result := True
   look.Trust := before
 
-func TFlow.Settle(look: TLook)
+func TFlow.Settle(look: TLook; moves: Bool = False)
   if look.Restless then return
   // in a game nothing ever does, and there the mouse follows what it goes to
   var stop := MarkTime() + (if(look.Kind = 'colour') 400 else 2500)
@@ -1267,7 +1267,8 @@ func TFlow.Settle(look: TLook)
   func Now(): TSight
     return self.See(Box(look.Last.Spot, 6, 6).Combine(look.Last.Box.Expand(3)))
   var last := Now()
-  var enough := 2
+  // once it was seen to move, a moment without it may be a hitch
+  var enough := if(moves) 6 else 2
   while calm < enough do
     if MarkTime() > stop then
       // it only blinks
@@ -1279,8 +1280,7 @@ func TFlow.Settle(look: TLook)
       calm += 1
     else
       calm := 0
-      // once it was seen to move, a moment without it may be a hitch
-      enough := 4
+      enough := Max(enough, 4)
       // all of it, as it may have come from another place
       if look.Kind != 'place' then self.FindOnce(look)
       now := Now()
@@ -1328,7 +1328,7 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
   for(var n := 0; n < 14; n += 1) do
     if not self.Find(look, seconds) then return False
     for(var again := 0; again < 4; again += 1) do
-      self.Settle(look)
+      self.Settle(look, again > 0)
       look.Stray := StrayFrom(look)
       var sight := self.See(look.Last.Box)
       self.GoTo(look)
