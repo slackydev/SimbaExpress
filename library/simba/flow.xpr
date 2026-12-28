@@ -1703,6 +1703,9 @@ func TFlow.Surprise(): Bool
     if not self.FindOnce(look, False) then continue
     self.FBusy := True
     var at_ := self.FAt
+    // its steps look for changes of their own
+    var wants := self.FWantsBefore
+    var before := self.FBefore
     if self.Log then self.Say('  "' + s.Caption() + '" is there')
     self.Tell_('step ' + s.Id.ToStr())
     try
@@ -1710,6 +1713,8 @@ func TFlow.Surprise(): Bool
     finally
       self.FBusy := False
       self.FAt := at_
+      self.FWantsBefore := wants
+      self.FBefore := before
     if at_ != nil then self.Tell_('step ' + at_.Id.ToStr())
     Sleep(150)
     return True

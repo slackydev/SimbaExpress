@@ -1638,7 +1638,7 @@ func TFlowRecorder.BusyLevel(): Double
     var worth := (b - a) * (b - a) * i * (all.Len() - i)
     if (worth <= best) or (i < 4) or (all.Len() - i < 4) then continue
     best := worth
-    Result := if(b < a * 2.5 + 2) 0.0 else a + (b - a) * 0.4
+    Result := if(b < a * 2 + 1.5) 0.0 else a + (b - a) * 0.4
 
 func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Double): Bool
   var n := 0
@@ -1656,13 +1656,17 @@ func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Doub
 func TFlowRecorder.WaitUntilDone(s: TFlowStep; deeds: array of TDeed; level: Double): Bool
   var began, pause, till: Double
   var n := 0
+  var all := 0
   for var d in deeds do
+    // how long the last one took is not known
+    if d.Next = nil then continue
+    all += 1
     var over := 0.0
     if not self.WasBusy(d, level, began, pause, over) then continue
     n += 1
     till := Max(till, over)
     d.Next.Waited := over / 1000
-  if (n = 0) or (n * 10 < deeds.Len() * 6) or (s.Yes = 0) then return False
+  if (n = 0) or (n * 10 < all * 6) or (s.Yes = 0) then return False
   var w := self.Chart.Add('busy', 0, 0)
   w['level'] := Tenth(level)
   w['quiet'] := Tenth(Max(0.8, pause * 1.5 / 1000))

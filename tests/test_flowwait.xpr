@@ -60,6 +60,8 @@ desk.MouseMove(In_(50, 35))
 Sleep(200)
 desk.MouseClick()
 Sleep(2800)
+// a hand holds a key for so long
+desk.Options.KeyPressMin := 60
 desk.KeySend('abc')
 Sleep(400)
 desk.MouseMove(In_(54, 170))
