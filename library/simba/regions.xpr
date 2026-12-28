@@ -63,6 +63,10 @@ func TRegions.Body(p: TPoint; under: Int): TBox
 // to it, that may be a few pixels away. X2 < 0 if it is too large for a thing
 func TRegions.Drawn(p: TPoint): TBox
 
+// The boxes of what is left without the background, which is each even region that goes far.
+// What touches is one thing
+func TRegions.Groups(least, most: Int32): array of TBox
+
 // The thing at a place that has a fill or a frame of its own: a button, not its letters.
 // quick: about where it is, in a fifth of the time
 func ObjectAt(img: TImage; p: TPoint; ref box: TBox; quick: Bool = False): Bool
@@ -257,6 +261,36 @@ func TRegions.Drawn(p: TPoint): TBox
         todo += Int32(j)
   if not b.Expand(1).Contains([Int32(x), Int32(y)]) then return Result
   return b.Offset(self.Part.TopLeft)
+
+func TRegions.Groups(least, most: Int32): array of TBox
+  var w := self.FWidth
+  var h := self.FHeight
+  var done: array of Bool
+  done.SetLen(w * h)
+  for(var i := 0; i < w * h; i += 1) do
+    var id := Int(self.FLabels[i])
+    if id < 0 then continue
+    var b := self.Items[id].Box
+    done[i] := (b.Width * 100 > w * 45) or (b.Height * 100 > h * 45)
+  var todo: array of Int32
+  todo.SetLen(w * h)
+  for(var start := 0; start < w * h; start += 1) do
+    if done[start] then continue
+    var b: TBox := [Int32(start % w), Int32(start div w), Int32(start % w), Int32(start div w)]
+    var many := 1
+    todo[0] := Int32(start)
+    done[start] := True
+    for(var k := 0; k < many; k += 1) do
+      var x := Int(todo[k]) % w
+      var y := Int(todo[k]) div w
+      b := [Min(b.X1, Int32(x)), Min(b.Y1, Int32(y)), Max(b.X2, Int32(x)), Max(b.Y2, Int32(y))]
+      for(var v := Max(0, y - 1); v <= Min(h - 1, y + 1); v += 1) do
+        for(var u := Max(0, x - 1); u <= Min(w - 1, x + 1); u += 1) do
+          if done[v * w + u] then continue
+          done[v * w + u] := True
+          todo[many] := Int32(v * w + u)
+          many += 1
+    if (many >= 40) and (b.Width >= least) and (b.Height >= least) and (b.Width <= most) and (b.Height <= most) then Result += b.Offset(self.Part.TopLeft)
 
 func TRegions.Topmost(p: TPoint): Int
   var x := Int(p.X - self.Part.X1)
