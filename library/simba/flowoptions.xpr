@@ -1,0 +1,182 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  A click can be about a thing with a colour, about a picture, or about a place. The recorder
+  takes the one that fits best, and keeps the others in the step, so that the user can change
+  it later without showing it again:
+
+    as.colour.*  as.picture.*  as.place.*   the fields look.* for each of them
+    as.shot, as.at     how it looked there, and where in that picture it was clicked
+    as.texts           what was written about it, the likeliest first
+    as.saysin          where in the window that is written
+    as.guess           'yes' if the text that is expected is a guess
+    as.ask             'yes' until the user has decided
+*)
+unit FlowOptions
+
+interface
+{$hints off}
+import 'simba/flowchart.xpr' as *
+{$jit max}
+
+const OPTION_KINDS := ['colour', 'picture', 'place']
+
+// Keeps the look of from as one way to know the thing of the step
+func KeepOption(s: TFlowStep; kind: String; from: TFlowStep)
+func HasOption(chart: TFlowChart; s: TFlowStep; kind: String): Bool
+// The step with that look, as if it was the one that is used
+func OptionOf(chart: TFlowChart; s: TFlowStep; kind: String): TFlowStep
+// The step knows its thing by that from now on, and by what it was before if that is wanted again
+func UseOption(chart: TFlowChart; s: TFlowStep; kind: String)
+// The texts that were seen when it was clicked
+func TextsFor(s: TFlowStep): array of String
+// What the user decided: the way to know it, and the text that has to be written about it, or ''.
+// The object that it is about comes, goes, or gets another name with it
+func ChooseOption(chart: TFlowChart; s: TFlowStep; kind, text: String)
+// Whatever shows up at the mouse, it is clicked
+func ExpectNothing(chart: TFlowChart; s: TFlowStep)
+
+implementation
+{$hints off}
+
+// the text is the same, however the thing is known
+const COMMON := ['look.says', 'look.saysin', 'look.sign', 'look.kind', 'look.object']
+
+func Rest_(name, begin_: String): String
+  if name.Len() <= begin_.Len() then return ''
+  for(var i := 0; i < begin_.Len(); i += 1) do
+    if name[i] != begin_[i] then return ''
+  return name[begin_.Len()..name.Len()]
+
+func ForgetAll(s: TFlowStep; begin_: String)
+  for(var i := s.Names.Len() - 1; i >= 0; i -= 1) do
+    if (Rest_(s.Names[i], begin_) != '') and not (s.Names[i] in COMMON) then s.Forget(s.Names[i])
+
+func KeepOption(s: TFlowStep; kind: String; from: TFlowStep)
+  var begin_ := 'as.' + kind + '.'
+  ForgetAll(s, begin_)
+  // so that it is known to be there
+  s[begin_ + 'kept'] := 'yes'
+  for(var i := 0; i < from.Names.Len(); i += 1) do
+    var name := Rest_(from.Names[i], 'look.')
+    if (name = '') or (from.Names[i] in COMMON) then continue
+    s[begin_ + name] := from.Values[i]
+
+func HasOption(chart: TFlowChart; s: TFlowStep; kind: String): Bool
+  var now := chart.Seen(s)
+  if now['look.kind'] = kind then return True
+  // what is written on it was read from its picture
+  if kind = 'text' then return ((now['look.kind'] = 'picture') and (now['look.text'] != '')) or (s['as.picture.text'] != '')
+  if (kind = 'picture') and (now['look.kind'] = 'text') and (now['look.picture'] != '') then return True
+  return s['as.' + kind + '.kept'] != ''
+
+func OptionOf(chart: TFlowChart; s: TFlowStep; kind: String): TFlowStep
+  Result := chart.Seen(s).Copy()
+  Result.Kind := s.Kind
+  Result.Forget('look.object')
+  if Result['look.kind'] = kind then return Result
+  // a text and its picture are the same option
+  var from := if(kind = 'text') 'picture' else kind
+  if (Result['look.kind'] in ['picture', 'text']) and (from = 'picture') then
+    Result['look.kind'] := kind
+    return Result
+  ForgetAll(Result, 'look.')
+  Result['look.kind'] := kind
+  for(var i := 0; i < s.Names.Len(); i += 1) do
+    var name := Rest_(s.Names[i], 'as.' + from + '.')
+    if (name != '') and (name != 'kept') then Result['look.' + name] := s.Values[i]
+
+func UseOption(chart: TFlowChart; s: TFlowStep; kind: String)
+  var now := chart.Seen(s)['look.kind']
+  if (now = kind) or not HasOption(chart, s, kind) then return
+  chart.Detach(s)
+  var next := OptionOf(chart, s, kind)
+  if now = 'text' then now := 'picture'
+  if now in OPTION_KINDS then KeepOption(s, now, s)
+  ForgetAll(s, 'look.')
+  s['look.kind'] := kind
+  for(var i := 0; i < next.Names.Len(); i += 1) do
+    if (Rest_(next.Names[i], 'look.') != '') and not (next.Names[i] in COMMON) then s[next.Names[i]] := next.Values[i]
+
+func TextsFor(s: TFlowStep): array of String
+  if s['as.texts'] != '' then Result := FlowParts(s['as.texts'], '|')
+  // what showed up at the mouse, if all of it could be read
+  var tip := s['clue.text']
+  if tip = '' then return Result
+  for var c in tip do
+    if Ord(c) in [Ord('?'), Ord('|'), 10, 13] then return Result
+  if not (tip in Result) then Result.Append(tip)
+
+// The text of the step itself, or of its object
+func SetText(chart: TFlowChart; o, s: TFlowStep; text: String)
+  if o['look.says'] = text then return
+  o['look.says'] := text
+  var read := (s['as.texts'] != '') and (text in FlowParts(s['as.texts'], '|'))
+  if (text != '') and not read and ((s['clue.picture'] != '') or (o['look.sign'] != '')) then
+    // it says what is in that picture: the letters are learned from it
+    if s['clue.picture'] != '' then
+      chart.PictureOf(s['clue.picture']).Says := text
+      o['look.saysin'] := s['clue.area']
+    if o['look.sign'] != '' then chart.PictureOf(o['look.sign']).Says := text
+  else
+    o['look.sign'] := ''
+    if (text != '') and (o['look.saysin'] = '') then o['look.saysin'] := s['as.saysin']
+
+func ExpectNothing(chart: TFlowChart; s: TFlowStep)
+  var o := chart.Object_(s['look.object'])
+  for var name in ['clue.picture', 'clue.text', 'clue.area', 'look.sign'] do s.Forget(name)
+  if o != nil then o.Forget('look.sign')
+
+// A name that the object got by itself, and not from the user
+func IsGiven(name, says: String): Bool
+  if name = says then return True
+  var n := Rest_(name, 'Object ')
+  if n = '' then return False
+  for var c in n do
+    if not (c in ['0'..'9']) then return False
+  return True
+
+// The object that looks like this, and has that text
+func SameThing(chart: TFlowChart; o, but: TFlowStep; text: String): TFlowStep
+  for var k in chart.Objects do
+    if (k = but) or (k['look.says'] != text) or (k['look.kind'] != 'colour') then continue
+    if (k['look.color'] = o['look.color']) and (k['look.tolerance'] = o['look.tolerance']) and (k['look.mods'] = o['look.mods']) and (k['look.also'] = o['look.also']) then return k
+  return nil
+
+func NameFor(chart: TFlowChart; text: String): String
+  var n := 1
+  Result := if(text = '') 'Object 1' else text
+  while chart.Object_(Result) != nil do
+    n += 1
+    Result := (if(text = '') 'Object' else text) + ' ' + n.ToStr()
+
+func ChooseOption(chart: TFlowChart; s: TFlowStep; kind, text: String)
+  s.Forget('as.guess')
+  s.Forget('as.ask')
+  if not HasOption(chart, s, kind) then kind := chart.Seen(s)['look.kind']
+  var seen := chart.Seen(s)
+  if (seen['look.kind'] = kind) and (seen['look.says'] = text) then return
+  var name := s['look.object']
+  var o := chart.Object_(name)
+  var given := (o != nil) and (o['from'] = '') and IsGiven(name, o['look.says'])
+  if (o != nil) and (seen['look.kind'] = kind) and (o['from'] = '') and (chart.UsersOf(name).Len() = 1) and (SameThing(chart, o, o, text) = nil) then
+    // nothing else is about this object, so it is the object that is another one
+    s.Forget('look.says')
+    s.Forget('look.saysin')
+    SetText(chart, o, s, text)
+    if given then chart.RenameObject(o, NameFor(chart, text))
+    return
+  chart.Detach(s)
+  UseOption(chart, s, kind)
+  SetText(chart, s, s, text)
+  if kind = 'colour' then
+    // things with a colour are objects, and the same one is one
+    var known := SameThing(chart, s, nil, text)
+    if known != nil then
+      var pick := s.Own('look.pick')
+      var area := s.Own('look.area')
+      chart.Use(s, known['name'])
+      if pick != '' then s['look.pick'] := pick
+      if area != '' then s['look.area'] := area
+    else chart.KeepObject(s, NameFor(chart, text))
+  if given and (chart.UsersOf(name).Len() = 0) then chart.RemoveObject(name)

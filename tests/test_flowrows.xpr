@@ -5,6 +5,7 @@ import 'system/ui.xpr' as *
 import 'ide/settings.xpr' as *
 import 'ide/flowedit.xpr' as *
 import 'ide/flowshelf.xpr' as *
+import 'ide/flowpick.xpr' as *
 import 'ide/flowrow.xpr' as *
 import 'ide/flowsee.xpr' as *
 import 'ide/flowsift.xpr' as *
@@ -305,6 +306,33 @@ ed.win.Render(1)
 ed.Told('flow', 'step ' + last.Row[1].Id.ToStr())
 row := RowOf(TStage(ed.win.Inside).Root, last)
 Expect(row.Running = last.Row[1].Id, 'the step in the box is marked')
+
+// a click that was recorded, and is in a loop now: the other ways to know it stay
+var taken: Model::TFlowStep := nil
+for var o in ed.Chart.All() do
+  if (taken = nil) and (o.Kind.Name = 'click') and (ed.Chart.RowOf(o) != nil) and (ed.Chart.RowOf(o).Kind.Name = 'foreach') then taken := o
+Expect(taken != nil, 'there is a click in a loop')
+var shot: TShot
+shot.Width := 40
+shot.Height := 30
+for(var i := 0; i < 1200; i += 1) do shot.Pixels.Append(if(i % 40 < 25) $FFA86040 else $FF306020)
+taken['look.kind'] := 'colour'
+taken['look.color'] := '4219048'
+taken['look.tolerance'] := '3'
+taken['as.shot'] := ed.Chart.AddPicture('shot', TextOfShot(shot))
+taken['as.at'] := '20,15'
+taken['as.place.kept'] := 'yes'
+taken['as.place.x'] := '120'
+ed.Chart.KeepObject(taken, 'Rock')
+ed.GoTo_(taken)
+ed.win.Render(1)
+Push(ed, 'The one the loop is at')
+Expect((taken['look.kind'] = 'item') and (taken['look.object'] = ''), 'it is the one of the loop')
+ed.KnowBy(taken, 'place')
+Expect((taken['look.kind'] = 'place') and (taken['look.x'] = '120'), 'or the place that was recorded')
+ed.KnowBy(taken, 'item')
+ed.KnowBy(taken, 'colour')
+Expect((taken['look.kind'] = 'colour') and (taken['look.color'] = '4219048'), 'or the colour it had')
 
 // all of the forms, in both themes
 for var theme in ['dark', 'light'] do

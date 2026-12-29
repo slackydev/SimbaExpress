@@ -1,0 +1,202 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What was clicked: the thing with that colour, that picture, or that place? The recorder keeps
+  all of them, see library/simba/flowoptions.xpr, and here the user sees them and says which one
+  it is, and which text belongs to it.
+*)
+unit IDEFlowWhat
+
+interface
+{$hints off}
+import 'system/ui.xpr' as *
+import 'ide/host.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/flowoptions.xpr' as *
+{$jit max}
+
+type
+  // What the user chose for one step, before it is done
+  TWhat = class
+    var Chart: TFlowChart
+    var Step: TFlowStep
+    var Kind, Text: String
+    var Nothing: Bool               // it is said that no text matters
+    var OnChange: lambda()
+    private var FKinds: array of String
+    private var FButtons: array of TButton
+    private var FInput: TInput
+    private var FTexts: TWidget
+    constructor Create(chart: TFlowChart; s: TFlowStep)
+    func View(small: Bool = False): TWidget     // small: next to each other in a narrow place
+    func Choose(kind: String)
+    func Say(text: String)
+    func Apply()
+    func ApplyTo(s: TFlowStep)
+
+func CanChoose(chart: TFlowChart; s: TFlowStep): Bool
+// How it looked there, with what is found by it lit up
+func OptionPicture(chart: TFlowChart; s: TFlowStep; kind: String): TImage
+// About all clicks that were recorded since it was asked last. nil if there are none
+func WhatWindow(chart: TFlowChart; done: lambda()): TWindow
+
+implementation
+{$hints off}
+
+const NAMES := ['Object, by its colour', 'This picture', 'This place']
+const TIPS := ['It is found where the lit up colours are, also if it moved or was turned',
+  'It is found where it looks like this', 'It clicks at this pixel, whatever is there']
+
+func CanChoose(chart: TFlowChart; s: TFlowStep): Bool
+  return (s['as.shot'] != '') and (chart.Picture(s['as.shot']) != '')
+
+func OptionPicture(chart: TFlowChart; s: TFlowStep; kind: String): TImage
+  var shot := ShotFromText(chart.Picture(s['as.shot']))
+  var at_ := FlowParts(s['as.at'] + ',0', ',')
+  var x := FlowNumber(at_[0], 0)
+  var y := FlowNumber(at_[1], 0)
+  var o := OptionOf(chart, s, kind)
+  if kind = 'colour' then
+    var v: TSight
+    v.Pixels := shot.Pixels
+    v.Width  := shot.Width
+    v.Height := shot.Height
+    v.Area   := [0, 0, shot.Width - 1, shot.Height - 1]
+    var lit: array of Bool
+    lit.SetLen(shot.Pixels.Len())
+    var all := o['look.color'] + ',' + o['look.tolerance'] + ',' + o['look.mods']
+    if o['look.also'] != '' then all += '|' + o['look.also']
+    for var one in FlowParts(all, '|') do
+      var p := FlowParts(one + ',1,1,1', ',')
+      var m: TMatch
+      m.Color := Int32(Round(FlowNumber(p[0], 0)))
+      m.Tolerance := Single(FlowNumber(p[1], 0))
+      m.Space := ESpace.HSL
+      for(var i := 0; i < 3; i += 1) do m.Mods[i] := Single(FlowNumber(p[2 + i], 1))
+      for var f in FindMatch(v, m) do lit[f.Y * shot.Width + f.X] := True
+    // the rest is dark
+    for(var i := 0; i < lit.Len(); i += 1) do
+      if not lit[i] then shot.Pixels[i] := ((shot.Pixels[i] shr 2) and $3F3F3F) or $FF000000
+  if kind = 'picture' then
+    var first := FlowParts(o['look.picture'], '|')[0]
+    if first != '' then
+      var part := ShotFromText(chart.Picture(first))
+      // it is around the spot that was clicked
+      var left := Round(x - FlowNumber(o['look.dx'], 0)) - part.Width div 2
+      var top := Round(y - FlowNumber(o['look.dy'], 0)) - part.Height div 2
+      for(var py := 0; py < shot.Height; py += 1) do
+        for(var px := 0; px < shot.Width; px += 1) do
+          if (px >= left) and (px < left + part.Width) and (py >= top) and (py < top + part.Height) then continue
+          var i := py * shot.Width + px
+          shot.Pixels[i] := ((shot.Pixels[i] shr 2) and $3F3F3F) or $FF000000
+  Result := shot.ToImage()
+  var c := Result.Canvas
+  if kind = 'place' then
+    c.Line(x + 0.5, y - 12, x + 0.5, y + 13, $FF4030, 1)
+    c.Line(x - 12, y + 0.5, x + 13, y + 0.5, $FF4030, 1)
+  c.Circle(x + 0.5, y + 0.5, 3, $FF4030, $FFFFFF, 1)
+
+constructor TWhat.Create(chart: TFlowChart; s: TFlowStep)
+  self.Chart := chart
+  self.Step := s
+  self.Kind := chart.Seen(s)['look.kind']
+  self.Text := chart.Seen(s)['look.says']
+
+func TWhat.Choose(kind: String)
+  self.Kind := kind
+  for(var i := 0; i < self.FKinds.Len(); i += 1) do self.FButtons[i].SetStyle('primary', self.FKinds[i] = kind)
+  // at a place nothing is looked at
+  self.FTexts.Visible := kind != 'place'
+  if self.OnChange != nil then self.OnChange()
+
+func TWhat.Say(text: String)
+  if text != '' then self.Nothing := False
+  self.Text := text
+  if self.FInput.Text != text then self.FInput.Text := text
+  if self.OnChange != nil then self.OnChange()
+
+func TWhat.Apply()
+  self.ApplyTo(self.Step)
+
+func TWhat.ApplyTo(s: TFlowStep)
+  // it was removed meanwhile
+  if self.Chart.Step(s.Id) != s then return
+  ChooseOption(self.Chart, s, self.Kind, self.Text)
+  if self.Nothing then ExpectNothing(self.Chart, s)
+
+func TWhat.View(small: Bool = False): TWidget
+  var tiles: array of TWidget
+  func Tile(kind, name, tip: String)
+    var b := Button(name).Tip(name + '. ' + tip).OnClick(lambda()
+      self.Choose(kind))
+    self.FKinds.Append(kind)
+    self.FButtons.Append(b)
+    if small then b.Css('pad: 2 4; min-height: 24')
+    var img := Picture(OptionPicture(self.Chart, self.Step, if(kind = 'text') 'picture' else kind)).Css(if(small) 'width: 82; height: 53' else 'width: 140; height: 90').Tip(tip)
+    img.OnClick(lambda()
+      self.Choose(kind))
+    tiles.Append(Column([img, b]).Css('gap: 4; align: stretch'))
+  for(var i := 0; i < OPTION_KINDS.Len(); i += 1) do
+    if HasOption(self.Chart, self.Step, OPTION_KINDS[i]) then Tile(OPTION_KINDS[i], if(small) ['Object', 'Picture', 'Place'][i] else NAMES[i], TIPS[i])
+  if HasOption(self.Chart, self.Step, 'text') then Tile('text', if(small) 'Text' else 'What it says', 'It is found where "' + OptionOf(self.Chart, self.Step, 'text')['look.text'] + '" is written')
+  self.FInput := Input(self.Text).Hint('No text is expected')
+  self.FInput.OnChange(lambda(text: String)
+    self.Say(text))
+  if (self.Text = '') and (TextsFor(self.Step).Len() > 0) then self.FInput.Hint('Is it one of these?')
+  var texts: array of TWidget
+  func Heard(text: String)
+    texts.Append(Button(text).Css('pad: 2 8; min-height: 24').Tip('It was written there').OnClick(lambda()
+      self.Say(text)))
+  for var t in TextsFor(self.Step) do Heard(t)
+  texts.Append(Button('No text').Style('plain').Css('pad: 2 8; min-height: 24').Tip('It is clicked whatever is written there').OnClick(lambda()
+    self.Nothing := True
+    self.Say('')))
+  var tip := self.Chart.Picture(self.Step['clue.picture'])
+  var shown: TWidget := Text('')
+  shown.Visible := tip != ''
+  if tip != '' then
+    shown := Row([Text('This showed up at the mouse:').Style('hint'), Picture(ShotFromText(tip).ToImage())]).Css('gap: 8; align: center')
+    if self.Text = '' then self.FInput.Hint('Write what it says, and the letters are learned')
+  self.FTexts := Column([
+    Text(if(self.Step['as.guess'] != '') 'The text that has to show up at the mouse. This is a guess:' else 'The text that has to show up at the mouse').Style('muted'),
+    shown, self.FInput, Wrap(texts).Css('gap: 4')]).Css('gap: 4; align: stretch')
+  self.Choose(self.Kind)
+  return Column([Wrap(tiles).Css(if(small) 'gap: 6' else 'gap: 8'), self.FTexts]).Css('gap: 8; align: stretch')
+
+func WhatWindow(chart: TFlowChart; done: lambda()): TWindow
+  // clicks on the same object are asked about once
+  var all: array of TWhat
+  var more: array of array of TFlowStep
+  for var s in chart.Steps do
+    if (s['as.ask'] = '') or not CanChoose(chart, s) then continue
+    var name := s['look.object']
+    var k := 0
+    while (k < all.Len()) and ((name = '') or (all[k].Step['look.object'] != name)) do k += 1
+    if k = all.Len() then
+      all.Append(new TWhat(chart, s))
+      var none: array of TFlowStep
+      more.Append(none)
+    else more[k].Append(s)
+  if all.Len() = 0 then return nil
+  var w := Window('What did you click?', 680, 620)
+  var cards: array of TWidget
+  for(var i := 0; i < all.Len(); i += 1) do
+    var often := if(more[i].Len() = 0) '' else ', in ' + (more[i].Len() + 1).ToStr() + ' steps'
+    cards.Append(Column([Text(all[i].Step.Caption() + often).Style('heading'), all[i].View()]).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line'))
+  w.Content(Column([
+    Text('What did you click?').Style('title'),
+    Text('This is my guess for each click. Change what is not right, now or later in the step itself.').Style('muted'),
+    Scroll(Column(cards).Css('gap: 10; align: stretch')).Grow(),
+    Row([Spacer(), Button('Done').Style('primary').OnClick(lambda()
+      for(var i := 0; i < all.Len(); i += 1) do
+        all[i].Apply()
+        for var s in more[i] do all[i].ApplyTo(s)
+        // what showed up is a text now
+        if all[i].Text != '' then
+          for var name in ['clue.picture', 'clue.text', 'clue.area'] do
+            all[i].Step.Forget(name)
+            for var s in more[i] do s.Forget(name)
+      w.Hide()
+      w.Close()
+      done())])]).Css('gap: 10; align: stretch'))
+  return w

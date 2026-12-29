@@ -1,0 +1,24 @@
+SimbaExpress flowchart 1
+
+group 1 Trees
+from=myGame
+
+step 2 color
+in=1
+look.color=3443756
+
+step 3 cluster
+in=1
+gap=8
+
+step 4 erode
+in=1
+by=9
+outside.by=So many pixels
+
+step 5 cluster
+in=1
+
+step 6 grow
+in=1
+by=9

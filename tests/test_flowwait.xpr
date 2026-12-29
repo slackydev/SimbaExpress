@@ -56,7 +56,15 @@ func Started(): Bool
 Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
 Sleep(500)
 desk.Options.MouseSpeed := 20
-desk.MouseMove(In_(50, 35))
+// how fast that was: a machine with a lot to do is slower than what it is told
+var speeds: array of Double
+func Go(place: TPoint)
+  ref desk, speeds
+  var far := desk.MouseXY.DistanceTo(place)
+  var began := MarkTime()
+  desk.MouseMove(place)
+  speeds += (30 + far * 0.67) / (MarkTime() - began) * 10
+Go(In_(50, 35))
 Sleep(200)
 desk.MouseClick()
 Sleep(2800)
@@ -64,7 +72,7 @@ Sleep(2800)
 desk.Options.KeyPressMin := 60
 desk.KeySend('abc')
 Sleep(400)
-desk.MouseMove(In_(54, 170))
+Go(In_(54, 170))
 Sleep(200)
 desk.MouseClick()
 Sleep(500)
@@ -85,7 +93,10 @@ while at_ != nil do
   at_ := c.Step(at_.Yes)
 Check(kinds = 'click change type click ', 'it waits for the menu before it types: ' + kinds)
 var speed := FlowNumber(c.Start()['mouse'], 10)
-Check((speed > 12) and (speed < 32), 'the mouse is as fast as it was: ' + c.Start()['mouse'])
+var least := Min(speeds[0], speeds[1])
+var most := Max(speeds[0], speeds[1])
+print 'the mouse:', speed, 'was', least, 'to', most
+Check((speed > least * 0.7) and (speed < most * 1.4), 'the mouse is as fast as it was: ' + c.Start()['mouse'])
 
 func Play(chart: TFlowChart): Bool
   var flow := new TFlow(chart)
