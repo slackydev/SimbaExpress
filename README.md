@@ -65,6 +65,9 @@ press Record, do the work once or a few times, press F8, and there is a chart of
   record at least two on the same kind of thing. The shades of all rounds become one colour, and where on the thing you
   click is learned from them too. The shape counts as well: how much of it is filled, and the short and
   the long side of the smallest box around it, however it is turned.
+- **You say what each click is.** The recorder guesses, and keeps the others as well. When you stop, a window shows for each
+  click what is found by the colour of the object, by its picture, or at that place, and which texts were written about it.
+  Pick what is right, or correct the text. The same choice is in the step later on.
 - **It learns where to read.** While you record it reads what is new on the screen as the mouse moves. A place that says
   something else each time gets a green frame, and what it says is in the bar at the top. The bold letters with a shadow of
   old-school games are known already (`library/simba/gamefont.xpr`), so there a step knows by itself that it has to see

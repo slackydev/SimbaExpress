@@ -71,6 +71,8 @@ told += recorder.ReadString()
 if not FileExists(CHART) then
   print told
   game.Terminate()
+  Check(False, 'there is a chart')
+  Done()
 var c := new TFlowChart()
 c.Load(FileRead(CHART))
 var click, times: TFlowStep
@@ -82,6 +84,12 @@ if (c.Steps.Len() != 3) or (click['look.sign'] = '') then
   print told
 Check(CountOf('rock') = 3, 'three rocks were clicked while recording')
 Check((c.Steps.Len() = 3) and (click != nil) and (times != nil), 'three clicks are one step that is done three times')
+if (click = nil) or (times = nil) then
+  // its window would cover those of the next test
+  print told
+  for var s in c.Steps do print s.Kind.Name, s['look.kind'], s['look.color'], s['look.says']
+  game.Terminate()
+  Done()
 Check(click['look.kind'] = 'colour', 'it is known by its colour')
 Check(click['clue.picture'] != '', 'the text at the mouse was seen, though everything moved')
 Check(CountOf('goblin') = 0, 'the recording was on rocks only')
