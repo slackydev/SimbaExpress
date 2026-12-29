@@ -7,6 +7,10 @@
 
   What a step can be is told by FlowKinds(). A new kind is an entry there, and a case
   in TFlow.Act.
+
+  "For each" has a row of steps in it, and so has a group. The first ones of a row are filters:
+  they get points or a list of things, and make another one of it (simba/flowfilter.xpr). The
+  others act on one thing after the other. A group is a row with a name, that is used as one step.
 *)
 unit FlowChart
 
@@ -19,6 +23,8 @@ type
   //   a|b|c                              one of these
   //   look                               a thing on the screen: look.kind, look.picture ..
   //   expect                             what has to happen after it: expect.kind ..
+  //   colour                             a look that is a colour only
+  //   group                              the name of a group of this chart
   TFlowField = class
     var Name, Title, Kind, Default, Hint: String
 
@@ -27,6 +33,9 @@ type
     var Yes, No: String              // what is said at its two ways out. '' if it has none
     var Asks: Bool                   // no is an answer, and not a failure
     var Fields: array of TFlowField
+    var RowOnly: Bool                // it is of no use outside of a row
+    func IsFilter(): Bool            // it looks at points only, and touches nothing
+      return self.Group = 'Filter'
     func Has(kind: String): Bool
       for var f in self.Fields do
         if f.Kind = kind then return True
@@ -40,6 +49,7 @@ func FlowText(x: Double): String
 func FlowKinds(): array of TFlowKind
 func FlowKind(name: String): TFlowKind
 func ObjectKind(): TFlowKind     // what is in TFlowChart.Objects
+func GroupKind(): TFlowKind      // and in TFlowChart.Groups
 func DefaultOf(kind: TFlowKind; name: String): String
 func Find_(s, what: String; start: Int): Int
 func FirstLine(s: String): String
@@ -55,6 +65,10 @@ const MYSELF := 'Myself'         // the object that is the user, or what the use
 const PICTURES := ['look.picture', 'expect.picture', 'clue.picture', 'look.sign', 'look.around', 'look.forms',
   // the other ways to know it, see flowoptions.xpr
   'as.shot', 'as.picture.picture', 'as.picture.around', 'as.picture.forms', 'as.colour.forms']
+// The setting of a group that a step in it has: 'outside.gap' is the name that its gap has there.
+// A step that uses the group has its own value under 'set.' and that name
+const OUTSIDE := 'outside.'
+const SET := 'set.'
 // These a step can say otherwise than the object it uses
 const OWN := ['look.pick', 'look.area', 'look.near', 'look.spread', 'look.says', 'look.saysin']
 
@@ -66,6 +80,9 @@ type
     var Yes, No: Int                 // the steps that come after it, 0 for none
     var Names, Values: array of String
     var Also: array of Int           // the same step in other rounds, which this one stands for now
+    var Row: array of TFlowStep      // the steps in it, one after the other
+    var UsedBy: Int                  // it is done as a part of a group for this step
+    var Within: Int                  // (inside) while it is loaded: the step that it is in
     // what was filled in, or what it is without that
     property __index__(name: String): String
       for(var i := 0; i < self.Names.Len(); i += 1) do
@@ -103,6 +120,8 @@ type
       Result.No := self.No
       Result.Names := self.Names[0..self.Names.Len()]
       Result.Values := self.Values[0..self.Values.Len()]
+      Result.UsedBy := self.UsedBy
+      for var s in self.Row do Result.Row.Append(s.Copy())
 
     // The wheel can be turned where the mouse is, and all others need to know their thing
     func HasLook(): Bool
@@ -112,12 +131,13 @@ type
     // the name it was given, or what it does in a few words
     func Caption(): String
       if self['title'] != '' then return self['title']
+      if (self.Kind.Name = 'group') and (self['group'] != '') then return self['group']
       Result := self.Kind.Title
       if self.Kind.Name = 'click' then
         switch self['button'] of
           case 'right', 'middle', 'double': Result := Chr(Ord(self['button'][0]) - 32) + self['button'][1..self['button'].Len()] + ' click'
           case 'only point at it': Result := 'Point at'
-      if self.Kind.Has('look') and (self['look.object'] != '') then Result += ' "' + self['look.object'] + '"'
+      if (self.Kind.Has('look') or self.Kind.Has('colour')) and (self['look.object'] != '') then Result += ' "' + self['look.object'] + '"'
       elif self.Kind.Has('look') and (self['look.kind'] = 'picture') and (self['look.text'] != '') then Result += ' "' + self['look.text'] + '"'
 
     func Detail(): String
@@ -139,14 +159,34 @@ type
         case 'write':   return s['text'] + ' to ' + s['file']
         case 'say', 'stop': return s['text']
         case 'logic':   return FirstLine(s['code'])
+        case 'combine': return s['how'] + (if(s['how'] = 'only what is near it') ', ' + s['by'] + ' pixels' else '') + (if(s['other'] = '') '' else ': ' + s['other'])
+        case 'cluster': return 'up to ' + s['gap'] + ' apart, from ' + s['least'] + ' pixels on'
+        case 'edges':   return s['share'] + '% of it, or more'
+        case 'erode', 'grow': return s['by'] + (if(s['by'] = '1') ' pixel' else ' pixels')
+        case 'size':    return s['what'] + ' ' + (if(s['reach'] = '') 'any' else s['reach']) + (if(s['unit'] = 'pixels') '' else '%')
+        case 'shape':   return (if(s['dense'] = '') '' else s['dense'] + '% filled') + (if((s['dense'] = '') or (s['ratio'] = '')) '' else ', ') + (if(s['ratio'] = '') '' else s['ratio'] + ' times as long')
+        case 'share':   return s['reach'] + '% of it'
+        case 'near':    return s['reach'] + ' from ' + (if(s['to'] = 'an object') s['object'] else s['to'])
+        case 'pick', 'take': return s['which']
+        case 'group':   return ''
+        case 'foreach': return ''
+        case 'says':    return '"' + s['text'] + '"'
         case 'chart':   return s['file']
         case 'drag':    return s['dx'] + ', ' + s['dy'] + '  ' + LookText(s)
       return if(s.Kind.Has('look')) LookText(s) else ''
 
 
+  TTellStep = lambda(TFlowStep, String)
+
   TFlowPicture = class
     var Name, Data: String           // as TImage.SaveToString has it
     var Says: String                 // the text in it, for one that teaches to read
+
+  // A setting of a group that is changed where the group is used
+  TFlowSetting = record
+    Name: String
+    Step: TFlowStep                  // that has it
+    Field: String
 
   TFlowChart = class
     var Steps: array of TFlowStep
@@ -154,6 +194,7 @@ type
     // Things that steps look for by their name, in look.object. Each has the fields look.kind,
     // look.color .. of a step, its name is in 'name', and the library it is from in 'from'
     var Objects: array of TFlowStep
+    var Groups: array of TFlowStep   // rows of steps with a name, in 'name', that are used as one step
     var Folder: String               // where its files are, for one that was saved
     var LeftOut: Int                 // things that FoldLoops found to be no part of the loop
     var Varied: Int                  // and steps of it whose look was not kept, as another one fits most rounds
@@ -170,7 +211,32 @@ type
     func Step(id: Int): TFlowStep
       for var s in self.Steps do
         if s.Id = id then return s
+      for var s in self.All() do
+        if s.Id = id then return s
       return nil
+
+    // The steps in rows too, also those of groups
+    func All(): array of TFlowStep
+      Result := WithRows(self.Steps)
+      for var g in self.Groups do Result += WithRows(g.Row)
+
+    // The step or the group that has it in its row, or nil
+    func RowOf(s: TFlowStep): TFlowStep
+      for var o in self.All() do
+        for var k in o.Row do
+          if k = s then return o
+      for var g in self.Groups do
+        for var k in g.Row do
+          if k = s then return g
+      return nil
+
+    // A new one in a row, at a place of it
+    func AddTo(owner: TFlowStep; kind: String; place: Int = -1): TFlowStep
+      Result := self.Add(kind, 0, 0)
+      self.Steps.Delete(self.Steps.High())
+      if Result.Kind.Has('look') then Result['look.kind'] := 'item'
+      if (place < 0) or (place > owner.Row.Len()) then place := owner.Row.Len()
+      owner.Row := owner.Row[0..place].Concat([Result]).Concat(owner.Row[place..owner.Row.Len()])
 
     func Start(): TFlowStep
       for var s in self.Steps do
@@ -179,6 +245,11 @@ type
 
     // and all wires that go to it
     func Remove(s: TFlowStep)
+      var owner := self.RowOf(s)
+      if owner != nil then
+        for(var i := owner.Row.High(); i >= 0; i -= 1) do
+          if owner.Row[i] = s then owner.Row.Delete(i)
+        return
       var left: array of TFlowStep
       for var o in self.Steps do
         if o.Id = s.Id then continue
@@ -189,7 +260,8 @@ type
 
     func NewId(): Int
       Result := 1
-      for var s in self.Steps do Result := Max(Result, s.Id + 1)
+      for var s in self.All() do Result := Max(Result, s.Id + 1)
+      for var g in self.Groups do Result := Max(Result, g.Id + 1)
 
     // its name. The same picture is there once
     func AddPicture(name, data: String): String
@@ -259,8 +331,8 @@ type
         if After(seen.Names[i], 'look.') != '' then s[seen.Names[i]] := seen.Values[i]
 
     func UsersOf(name: String): array of TFlowStep
-      for var s in self.Steps do
-        if (s['look.object'] = name) or ((s['where'] = 'at an object') and (s['object'] = name)) then Result.Append(s)
+      for var s in self.All() do
+        if (s['look.object'] = name) or (((s['where'] = 'at an object') or (s['to'] = 'an object')) and (s['object'] = name)) then Result.Append(s)
 
     func RemoveObject(name: String)
       for var s in self.UsersOf(name) do self.Detach(s)
@@ -283,6 +355,11 @@ type
       if Result = nil then Result := self.AddObject(o['name'])
       Result.Names := o.Names[0..o.Names.Len()]
       Result.Values := o.Values[0..o.Values.Len()]
+      self.TakePictures(chart, Result)
+      self.Carry(chart, [Result])
+
+    // The pictures of a step that was copied from another chart
+    func TakePictures(chart: TFlowChart; o: TFlowStep)
       for var name in PICTURES do
         if o[name] = '' then continue
         var all := ''
@@ -297,7 +374,274 @@ type
             if p.Says != '' then self.PictureOf(known).Says := p.Says
           all += (if(n = 0) '' else '|') + known
           n += 1
-        Result[name] := all
+        o[name] := all
+
+    // What these steps of another chart use by its name comes along, unless it is here
+    func Carry(chart: TFlowChart; steps: array of TFlowStep)
+      for var s in WithRows(steps) do
+        var used := [s['look.object']]
+        if (s['where'] = 'at an object') or (s['to'] = 'an object') then used.Append(s['object'])
+        if (s['look.pick'] = 'nearest to Myself') or (s['which'] = 'nearest to Myself') or (s['to'] = MYSELF) then used.Append(MYSELF)
+        for var name in used do
+          if (name != '') and (chart.Object_(name) != nil) and (self.Object_(name) = nil) then self.PutObject(chart, chart.Object_(name))
+        for var name in GroupsIn(s) do
+          if (chart.GroupOf(name) != nil) and (self.GroupOf(name) = nil) then self.PutGroup(chart, chart.GroupOf(name))
+
+    // -- groups ----------------------------------------------------------------------
+
+    func GroupOf(name: String): TFlowStep
+      for var g in self.Groups do
+        if g['name'] = name then return g
+      return nil
+
+    func AddGroup(name: String): TFlowStep
+      Result := new TFlowStep()
+      Result.Kind := GroupKind()
+      Result.Id := self.NewId()
+      var free := name
+      var n := 1
+      while self.GroupOf(free) != nil do
+        n += 1
+        free := name + ' ' + n.ToStr()
+      Result['name'] := free
+      self.Groups.Append(Result)
+
+    // A group of another chart, with all that it uses. One with the same name is as this one then
+    func PutGroup(chart: TFlowChart; g: TFlowStep): TFlowStep
+      Result := self.GroupOf(g['name'])
+      if Result = nil then Result := self.AddGroup(g['name'])
+      var copy := g.Copy()
+      Result.Names := copy.Names
+      Result.Values := copy.Values
+      Result.Row := []
+      var id := self.NewId()
+      for var s in WithRows(copy.Row) do
+        s.Id := id
+        id += 1
+        self.TakePictures(chart, s)
+      Result.Row := copy.Row
+      self.Carry(chart, Result.Row)
+
+    // The steps and objects that use it
+    func UsersOfGroup(name: String): array of TFlowStep
+      for var s in self.All().Concat(self.Objects) do
+        if name in GroupsIn(s) then Result.Append(s)
+
+    func RenameGroup(g: TFlowStep; name: String): Bool
+      if g['name'] = name then return True
+      if (name = '') or (self.GroupOf(name) != nil) then return False
+      for var s in self.UsersOfGroup(g['name']) do
+        for var field in ['group', 'other', 'look.group'] do
+          if s.Own(field) = g['name'] then s[field] := name
+      g['name'] := name
+      return True
+
+    // False if something uses it
+    func RemoveGroup(name: String): Bool
+      if self.UsersOfGroup(name).Len() > 0 then return False
+      for(var i := self.Groups.High(); i >= 0; i -= 1) do
+        if self.Groups[i]['name'] = name then self.Groups.Delete(i)
+      return True
+
+    // It uses that group, or one that does
+    func Reaches(row: array of TFlowStep; name: String; deep: Int = 0): Bool
+      if deep > 20 then return True
+      for var s in WithRows(row) do
+        for var o in GroupsIn(s) do
+          if o = name then return True
+          if (self.GroupOf(o) != nil) and self.Reaches(self.GroupOf(o).Row, name, deep + 1) then return True
+      return False
+
+    // Only filters are in it, so it finds things and does nothing
+    func IsFilter(s: TFlowStep; deep: Int = 0): Bool
+      if s.Kind.Name != 'group' then return s.Kind.IsFilter()
+      var g := self.GroupOf(s['group'])
+      if (g = nil) or (g.Row.Len() = 0) or (deep > 20) then return False
+      for var o in g.Row do
+        if not self.IsFilter(o, deep + 1) then return False
+      return True
+    func OnlyFilters(name: String): Bool
+      var g := self.GroupOf(name)
+      if (g = nil) or (g.Row.Len() = 0) then return False
+      for var o in g.Row do
+        if not self.IsFilter(o) then return False
+      return True
+
+    // What a group lets others change
+    func Outside(g: TFlowStep): array of TFlowSetting
+      for var s in WithRows(g.Row) do
+        for(var i := 0; i < s.Names.Len(); i += 1) do
+          if (After(s.Names[i], OUTSIDE) = '') or (s.Values[i] = '') then continue
+          var one: TFlowSetting
+          one.Name := s.Values[i]
+          one.Step := s
+          one.Field := After(s.Names[i], OUTSIDE)
+          Result.Append(one)
+
+    // The row of a group as the step that uses it wants it
+    func RowFor(use: TFlowStep): array of TFlowStep
+      func Told(s: TFlowStep): TFlowStep
+        Result := s.Copy()
+        Result.UsedBy := use.Id
+        for(var i := 0; i < s.Names.Len(); i += 1) do
+          var field := After(s.Names[i], OUTSIDE)
+          if (field = '') or (s.Values[i] = '') then continue
+          var name := SET + s.Values[i]
+          if field != 'look' then
+            if use.Own(name) != '' then Result[field] := use.Own(name)
+            continue
+          // a colour is more than one value
+          var first := True
+          for(var k := 0; k < use.Names.Len(); k += 1) do
+            var part := After(use.Names[k], name + '.')
+            if (part = '') or (use.Values[k] = '') then continue
+            if first then
+              for(var j := Result.Names.High(); j >= 0; j -= 1) do
+                if (After(Result.Names[j], 'look.') != '') and (Result.Names[j] != 'look.area') then Result.Forget(Result.Names[j])
+            first := False
+            Result['look.' + part] := use.Values[k]
+        Result.Row := []
+        for var o in s.Row do Result.Row.Append(Told(o))
+      var g := self.GroupOf(use['group'])
+      if g = nil then return []
+      for var s in g.Row do Result.Append(Told(s))
+
+    // Steps that follow each other as one step. They are in the row of owner, or if that is nil
+    // steps of the chart in a line. nil if they are not
+    func MakeGroup(owner: TFlowStep; steps: array of TFlowStep; name: String): TFlowStep
+      var list := if(owner = nil) self.InLine(steps) else steps
+      if list.Len() = 0 then return nil
+      var place := 0
+      if owner != nil then
+        while (place < owner.Row.Len()) and (owner.Row[place] != list[0]) do place += 1
+        for(var i := 0; i < list.Len(); i += 1) do
+          if (place + i >= owner.Row.Len()) or (owner.Row[place + i] != list[i]) then return nil
+      var g := self.AddGroup(name)
+      if owner != nil then
+        for(var i := 0; i < list.Len(); i += 1) do owner.Row.Delete(place)
+        g.Row := list
+        Result := self.AddTo(owner, 'group', place)
+      else
+        Result := self.Add('group', list[0].X, list[0].Y)
+        Result.Yes := list[list.High()].Yes
+        for var s in self.Steps do
+          if s in list then continue
+          if s.Yes = list[0].Id then s.Yes := Result.Id
+          if s.No = list[0].Id then s.No := Result.Id
+        var left: array of TFlowStep
+        for var s in self.Steps do
+          if not (s in list) then left.Append(s)
+        self.Steps := left
+        for var s in list do s.Yes := 0
+        g.Row := list
+      Result['group'] := g['name']
+
+    // Steps of the chart that can be a row: the green wire of each goes to the next, and there is
+    // no other way in or out. In that order, or none
+    func InLine(list: array of TFlowStep): array of TFlowStep
+      var first: TFlowStep
+      for var s in list do
+        if (s.No != 0) or not CanBeInRow(s.Kind, True) then return []
+        var led := False
+        for var o in list do led := led or (o.Yes = s.Id)
+        if led then continue
+        if first != nil then return []
+        first := s
+      if first = nil then return []
+      var line := [first]
+      while line.Len() < list.Len() do
+        var next: TFlowStep
+        for var o in list do
+          if o.Id = line[line.High()].Yes then next := o
+        if (next = nil) or (next in line) then return []
+        line.Append(next)
+      for var o in self.Steps do
+        if o in list then continue
+        for(var i := 1; i < line.Len(); i += 1) do
+          if (o.Yes = line[i].Id) or (o.No = line[i].Id) then return []
+      return line
+
+    // The steps of the group take the place of the one that uses it
+    func Ungroup(use: TFlowStep)
+      var owner := self.RowOf(use)
+      var place := 0
+      if owner != nil then
+        while owner.Row[place] != use do place += 1
+      var row := self.RowFor(use)
+      if row.Len() = 0 then return
+      var id := self.NewId()
+      for var s in WithRows(row) do
+        s.Id := id
+        s.UsedBy := 0
+        id += 1
+        for(var i := s.Names.High(); i >= 0; i -= 1) do
+          if After(s.Names[i], OUTSIDE) != '' then s.Forget(s.Names[i])
+      if owner = nil then
+        // in a line, where the group was
+        for(var i := 0; i < row.Len(); i += 1) do
+          row[i].X := use.X + i * 260
+          row[i].Y := use.Y
+          row[i].Yes := if(i < row.High()) row[i + 1].Id else use.Yes
+          if row[i].Kind.No != '' then row[i].No := use.No
+        for var s in self.Steps do
+          if s.Yes = use.Id then s.Yes := row[0].Id
+          if s.No = use.Id then s.No := row[0].Id
+        for var s in row do
+          if s.Yes = use.Id then s.Yes := row[0].Id
+          if s.No = use.Id then s.No := row[0].Id
+        self.Remove(use)
+        self.Steps += row
+        return
+      owner.Row := owner.Row[0..place].Concat(row).Concat(owner.Row[place + 1..owner.Row.Len()])
+
+    // What comes out of a row that gets this: 'screen' is nothing yet, 'points' is one thing and
+    // 'list' is many. tell gets what does not fit
+    func Through(row: array of TFlowStep; from: String; tell: TTellStep; deep: Int = 0): String
+      var now := from
+      for var s in row do
+        if s.Kind.Name = 'group' then
+          var g := self.GroupOf(s['group'])
+          if (g = nil) or (deep > 20) then continue
+          var inside := lambda(o: TFlowStep; what: String)
+            if tell != nil then tell(s, o.Caption() + ' in it: ' + what)
+          now := self.Through(g.Row, now, inside, deep + 1)
+          continue
+        if not s.Kind.IsFilter() then continue
+        if s.Kind.Name = 'color' then
+          if (now != 'screen') and (tell != nil) then tell(s, 'it can only be the first one. "With another colour" goes on with what there is')
+        elif (now = 'screen') and (s.Kind.Name != 'edges') and (tell != nil) then
+          tell(s, 'something has to find things before it: "Find a colour" or "Objects by their edges"')
+        switch s.Kind.Name of
+          case 'color', 'pick', 'merge', 'take': now := 'points'
+          case 'cluster', 'edges': now := 'list'
+          else
+            if now = 'screen' then now := 'points'
+      return now
+
+    // How large such a thing is: as it was shown, or as the object that is looked for is known.
+    // 0 if nobody knows
+    func UsualSize(row: array of TFlowStep; s: TFlowStep; what: String): Double
+      if s['like.' + what] != '' then return FlowNumber(s['like.' + what], 0)
+      for var o in row do
+        if o.Kind.Name = 'group' then
+          var inside := self.UsualSize(self.RowFor(o), s, what)
+          if inside > 0 then return inside
+          continue
+        if not (o.Kind.Name in ['color', 'share']) then continue
+        var seen := self.Object_(o['look.object'])
+        if seen = nil then seen := o
+        if seen['like.' + what] != '' then return FlowNumber(seen['like.' + what], 0)
+        var short := MiddleOf(seen['look.short'])
+        var long := MiddleOf(seen['look.long'])
+        var dense := MiddleOf(seen['look.dense'])
+        if (short <= 0) or (long <= 0) then continue
+        switch what of
+          case 'short side': return short
+          case 'long side':  return long
+          case 'pixels':     return short * long * (if(dense > 0) dense / 100 else 0.75)
+      return 0
+
+    // -- objects from steps -----------------------------------------------------------
 
     // The look of a step as an object with a name, which the step is about from then on
     func KeepObject(s: TFlowStep; name: String): TFlowStep
@@ -340,17 +684,7 @@ type
       for var s in c.Steps do
         if not (s.Yes in ids) then s.Yes := 0
         if not (s.No in ids) then s.No := 0
-      for var s in self.Steps do
-        if not (s.Id in ids) then continue
-        var used := [s['look.object']]
-        if s['where'] = 'at an object' then used.Append(s['object'])
-        if s['look.pick'] = 'nearest to Myself' then used.Append(MYSELF)
-        for var name in used do
-          var o := self.Object_(name)
-          if o = nil then continue
-          c.PutObject(self, o)
-          if o['look.pick'] = 'nearest to Myself' then
-            if self.Object_(MYSELF) != nil then c.PutObject(self, self.Object_(MYSELF))
+      c.Carry(self, c.Steps)
       var pictures := c.UsedPictures()
       for var p in self.Pictures do
         if (p.Name in pictures) and (c.PictureOf(p.Name) = nil) then c.Pictures.Append(p)
@@ -360,7 +694,7 @@ type
       func Of_(s: TFlowStep)
         for(var i := 0; i < s.Names.Len(); i += 1) do
           if s.Names[i] in PICTURES then Result += FlowParts(s.Values[i], '|')
-      for var s in self.Steps do Of_(s)
+      for var s in self.All() do Of_(s)
       for var o in self.Objects do Of_(o)
 
     // Puts the steps of another chart into this one, and says which they are. The one that
@@ -379,6 +713,15 @@ type
           c.RenameObject(o, free)
           o.Forget('from')
         self.PutObject(c, o)
+      for var g in c.Groups do
+        var known := self.GroupOf(g['name'])
+        if (known != nil) and (SameGroup(self, known, c, g) or ((g['from'] != '') and (known['from'] = g['from']))) then continue
+        if known != nil then
+          var free := g['name'] + ' 2'
+          while (c.GroupOf(free) != nil) or (self.GroupOf(free) != nil) do free += '*'
+          c.RenameGroup(g, free)
+          g.Forget('from')
+        self.PutGroup(c, g)
       if c.Steps.Len() = 0 then return ids
       var left := c.Steps[0].X
       var top := c.Steps[0].Y
@@ -408,8 +751,10 @@ type
         if o.No != 0 then o.No += more
         o.X += x - left
         o.Y += y - top
-        for var name in PICTURES do
-          if o[name] != '' then o[name] := Renamed(o[name])
+        for var k in WithRows(o.Row) do k.Id += more
+        for var k in WithRows([o]) do
+          for var name in PICTURES do
+            if k[name] != '' then k[name] := Renamed(k[name])
         self.Steps.Append(o)
         ids.Append(o.Id)
       var first := if(c.Start() = nil) 0 else c.Start().Yes + more
@@ -422,13 +767,19 @@ type
     // without the pictures that nothing uses
     func Save(): String
       var used := self.UsedPictures()
-      Result := HEAD + NL
-      for var s in self.Steps do
-        Result += NL + 'step ' + s.Id.ToStr() + ' ' + s.Kind.Name + NL
-        Result += 'at=' + Int(Round(s.X)).ToStr() + ',' + Int(Round(s.Y)).ToStr() + NL
+      func Told(s: TFlowStep; within: Int): String
+        Result := NL + 'step ' + s.Id.ToStr() + ' ' + s.Kind.Name + NL
+        if within != 0 then Result += 'in=' + within.ToStr() + NL
+        else Result += 'at=' + Int(Round(s.X)).ToStr() + ',' + Int(Round(s.Y)).ToStr() + NL
         if s.Yes != 0 then Result += 'yes=' + s.Yes.ToStr() + NL
         if s.No != 0 then Result += 'no=' + s.No.ToStr() + NL
         Result += self.Filled(s)
+        for var o in s.Row do Result += Told(o, s.Id)
+      Result := HEAD + NL
+      for var s in self.Steps do Result += Told(s, 0)
+      for var g in self.Groups do
+        Result += NL + 'group ' + g.Id.ToStr() + ' ' + Pack(g['name']) + NL + self.Filled(g)
+        for var s in g.Row do Result += Told(s, g.Id)
       for var o in self.Objects do Result += NL + 'object ' + Pack(o['name']) + NL + self.Filled(o)
       for var p in self.Pictures do
         if (p.Name in used) or (p.Says != '') then
@@ -437,7 +788,7 @@ type
     func Filled(s: TFlowStep): String
       Result := ''
       for(var i := 0; i < s.Names.Len(); i += 1) do
-        if s.Kind.Name = 'object' then
+        if s.Kind.Name in ['object', 'groupdef'] then
           if s.Names[i] = 'name' then continue
         // the best one is something else than what the object says
         var tells := (s.Names[i] = 'look.pick') and (s['look.object'] != '') and (s.Values[i] != '')
@@ -447,6 +798,7 @@ type
     func Load(text: String)
       self.Steps := []
       self.Objects := []
+      self.Groups := []
       self.Pictures := []
       var s: TFlowStep
       var p: TFlowPicture
@@ -470,6 +822,7 @@ type
           switch name of
             case 'yes': s.Yes := Int(Round(FlowNumber(value, 0)))
             case 'no':  s.No  := Int(Round(FlowNumber(value, 0)))
+            case 'in':  s.Within := Int(Round(FlowNumber(value, 0)))
             case 'at':
               var xy := FlowParts(value + ',0', ',')
               s.X := FlowNumber(xy[0], 0)
@@ -479,6 +832,11 @@ type
           var parts := FlowParts(line + '  ', ' ')
           s := self.Add(parts[2], 0, 0)
           s.Id := Int(Round(FlowNumber(parts[1], 0)))
+        elif After(line, 'group ') != '' then
+          var rest := After(line, 'group ')
+          var k := Find_(rest, ' ', 0)
+          s := self.AddGroup(Unpack(rest[k + 1..rest.Len()]))
+          s.Id := Int(Round(FlowNumber(rest[0..k], 0)))
         elif After(line, 'object ') != '' then
           s := self.AddObject(Unpack(After(line, 'object ')))
         elif After(line, 'picture ') != '' then
@@ -487,6 +845,16 @@ type
           self.Pictures.Append(p)
         else
           raise new Exception('Line ' + (i + 1).ToStr() + ' of the flowchart cannot be read')
+      // each one into the row that it is in
+      var flat := self.Steps
+      self.Steps := []
+      for var o in flat do
+        if o.Within = 0 then
+          self.Steps.Append(o)
+          continue
+        for var owner in flat.Concat(self.Groups) do
+          if (owner.Id = o.Within) and (owner != o) then owner.Row.Append(o)
+        o.Within := 0
       // a wire to nowhere is none
       for var o in self.Steps do
         if self.Step(o.Yes) = nil then o.Yes := 0
@@ -505,6 +873,12 @@ type
           if o = nil then Say(s, 'there is no object "' + s['look.object'] + '" any more')
           elif not IsShown(o) then Say(s, 'show it how "' + o['name'] + '" looks')
           return
+        if s[name + '.kind'] = 'item' then
+          if self.RowOf(s) = nil then Say(s, 'only steps in a "For each" can be about the thing that it is at')
+          return
+        if s[name + '.kind'] = 'group' then
+          if not self.OnlyFilters(s['look.group']) then Say(s, 'choose a group that finds something')
+          return
         if s[name + '.kind'] = 'colour' then
           if s[name + '.color'] = '' then Say(s, 'click "Take from the screen" to choose a colour')
         elif s[name + '.kind'] = 'text' then
@@ -516,7 +890,60 @@ type
         list.Append('There is no Start')
         places.Append(0)
       elif self.Start().Yes = 0 then Say(self.Start(), 'wire it to the first step')
-      for var s in self.Steps do
+      // what is in a row
+      var used := self.Steps[0..self.Steps.Len()]
+      var known: array of String
+      var todo := self.Steps.Concat(self.Objects)
+      while todo.Len() > 0 do
+        var next: array of TFlowStep
+        for var s in WithRows(todo) do
+          for var name in GroupsIn(s) do
+            if name in known then continue
+            known.Append(name)
+            var g := self.GroupOf(name)
+            if g = nil then
+              Say(s, if(name = '') 'which group?' else 'there is no group "' + name + '" any more')
+              continue
+            if self.Reaches(g.Row, name) then
+              Say(s, 'the group "' + name + '" goes around in a circle')
+              at_ := places
+              return list
+            if g.Row.Len() = 0 then Say(s, 'the group "' + name + '" is empty')
+            used += g.Row
+            next += g.Row
+        todo := next
+      func Row_(owner: TFlowStep; row: array of TFlowStep)
+        self.Through(row, 'screen', lambda(s: TFlowStep; what: String)
+          Say(s, what))
+        for var s in WithRows(row) do
+          if (s.Kind.Name = 'size') and (s['unit'] != 'pixels') and (s['reach'] != '') and (self.UsualSize(row, s, s['what']) <= 0) then
+            Say(s, 'show it one of the right size in the preview, or say the size in pixels')
+      for var s in WithRows(used) do
+        if s.Kind.Name = 'foreach' then
+          if s.Row.Len() = 0 then Say(s, 'it is empty')
+          else Row_(s, s.Row)
+          for var o in s.Row do
+            if o.Kind.Name = 'foreach' then Say(o, 'it can only be in another one as a part of a group')
+        if (s.Kind.Name = 'group') and (self.RowOf(s) = nil) and (self.GroupOf(s['group']) != nil) then
+          self.Through([s], 'screen', lambda(o: TFlowStep; what: String)
+            Say(s, what))
+        if s.Kind.RowOnly and (self.RowOf(s) = nil) then Say(s, 'it can only be in a "For each"')
+        if s.Kind.Has('colour') then
+          if (s.Kind.Name = 'combine') and (s['other'] != '') then
+            if not self.OnlyFilters(s['other']) then Say(s, 'the group "' + s['other'] + '" does more than to find something')
+          elif (s['look.object'] != '') and (self.Object_(s['look.object']) = nil) then Say(s, 'there is no object "' + s['look.object'] + '" any more')
+          elif self.Seen(s)['look.color'] = '' then Say(s, 'click "Take it from the screen" to choose a colour')
+        if (s.Kind.Name = 'near') and (s['to'] in ['an object', MYSELF]) then
+          var name := if(s['to'] = MYSELF) MYSELF else s['object']
+          var o := self.Object_(name)
+          if (o = nil) or not IsShown(o) then Say(s, 'show it how "' + name + '" looks')
+        if (s['which'] = 'nearest to Myself') and ((self.Object_(MYSELF) = nil) or not IsShown(self.Object_(MYSELF))) then Say(s, 'show it how "Myself" looks')
+        if (s.Kind.Name = 'says') and (s['text'] = '') then Say(s, 'which text should be there?')
+      for var o in self.Objects do
+        if (o['look.kind'] = 'group') and (self.UsersOf(o['name']).Len() > 0) and not self.OnlyFilters(o['look.group']) then
+          list.Append(o['name'] + ': choose a group that finds something')
+          places.Append(0)
+      for var s in WithRows(used) do
         if s.Kind.Has('look') and s.HasLook() and not ((s.Kind.Name = 'copy') and (s['select'][0] in ['n', 'C'])) then Look(s, 'look')
         if s.Kind.Has('expect') and (s['expect.kind'] in ['a picture shows up', 'a picture goes away']) and (s['expect.picture'] = '') then
           Say(s, 'which picture tells that it worked?')
@@ -530,6 +957,40 @@ type
         if (s.Kind.Name = 'each') and (s['list'] = '') then Say(s, 'the list is empty')
       at_ := places
       return list
+
+    // What works, but not as one would think. '' if there is nothing
+    func Warning(s: TFlowStep): String
+      var owner := self.RowOf(s)
+      if owner = nil then return ''
+      if (s.Kind.Name = 'says') and (owner.Kind.Name = 'foreach') then
+        for var o in owner.Row do
+          if o = s then break
+          if not self.IsFilter(o) and (o.Kind.Has('look') or (o.Kind.Name = 'group')) then return ''
+        return 'The mouse is not on the thing yet. A "Click" before it that says "only point at it" goes there'
+      if not self.IsFilter(s) then return ''
+      for var o in owner.Row do
+        if o = s then return ''
+        if not self.IsFilter(o) then return 'It comes after a step that moves or clicks, so it looks at the thing as it was then, one after the other. Filters go first'
+      return ''
+
+// Steps with those in their rows
+func WithRows(list: array of TFlowStep): array of TFlowStep
+// The groups that a step uses by their names
+func GroupsIn(s: TFlowStep): array of String
+// If such a step can be in a row. A loop in a loop has to be in a group
+func CanBeInRow(k: TFlowKind; ofGroup: Bool): Bool
+// 12-40 is from 12 to 40, and 12 is 12 or more
+type
+  // At least and at most. 0 and 0 is anything
+  TReach = record
+    Least, Most: Double
+func ReachFrom(text: String): TReach
+func ReachText(least, most: Double): String
+func TReach.Has(x: Double): Bool
+func TReach.IsAny(): Bool
+func MiddleOf(reach: String): Double     // 0 if it has no end
+// If two groups do the same. Their numbers can differ
+func SameGroup(a: TFlowChart; x: TFlowStep; b: TFlowChart; y: TFlowStep): Bool
 
 // If it is known how it looks
 func IsShown(o: TFlowStep): Bool
@@ -575,8 +1036,62 @@ func IsShown(o: TFlowStep): Bool
   switch o['look.kind'] of
     case 'colour': return o['look.color'] != ''
     case 'text':   return o['look.text'] != ''
-    case 'place':  return True
+    case 'place', 'item':  return True
+    case 'group':  return o['look.group'] != ''
   return o['look.picture'] != ''
+
+func WithRows(list: array of TFlowStep): array of TFlowStep
+  for var s in list do
+    Result.Append(s)
+    if s.Row.Len() > 0 then Result += WithRows(s.Row)
+
+func GroupsIn(s: TFlowStep): array of String
+  if s.Kind.Name = 'group' then Result.Append(s['group'])
+  if (s.Kind.Name = 'combine') and (s['other'] != '') then Result.Append(s['other'])
+  if (s['look.kind'] = 'group') and (s['look.object'] = '') then Result.Append(s['look.group'])
+
+func CanBeInRow(k: TFlowKind; ofGroup: Bool): Bool
+  if k.Name = 'foreach' then return ofGroup
+  return not (k.Group in ['Begin', 'Repeat'])
+
+func ReachFrom(text: String): TReach
+  var plain := ''
+  for var c in text do
+    if Ord(c) != 32 then plain += c
+  if plain = '' then return Result
+  var i := Find_(plain, '-', 0)
+  if i < 0 then
+    Result.Least := FlowNumber(plain, 0)
+    Result.Most := 1e9
+  else
+    Result.Least := FlowNumber(plain[0..i], 0)
+    Result.Most := FlowNumber(plain[i + 1..plain.Len()], 1e9)
+
+func ReachText(least, most: Double): String
+  return FlowText(Max(0.0, Floor(least))) + '-' + FlowText(Ceil(most))
+
+func TReach.IsAny(): Bool
+  return (self.Least <= 0) and (self.Most <= 0)
+func TReach.Has(x: Double): Bool
+  return self.IsAny() or ((x >= self.Least) and (x <= self.Most))
+
+func MiddleOf(reach: String): Double
+  var r := ReachFrom(reach)
+  return if(r.IsAny() or (r.Most >= 1e9)) 0.0 else (r.Least + r.Most) / 2
+
+func SameGroup(a: TFlowChart; x: TFlowStep; b: TFlowChart; y: TFlowStep): Bool
+  func Told(c: TFlowChart; s: TFlowStep): String
+    Result := s.Kind.Name + '('
+    for(var i := 0; i < s.Names.Len(); i += 1) do
+      if s.Values[i] = DefaultOf(s.Kind, s.Names[i]) then continue
+      Result += s.Names[i] + '='
+      if s.Names[i] in PICTURES then
+        for var p in FlowParts(s.Values[i], '|') do Result += c.Picture(p) + '|'
+      else Result += Pack(s.Values[i])
+      Result += NL
+    for var o in s.Row do Result += Told(c, o)
+    Result += ')'
+  return Told(a, x) = Told(b, y)
 
 func SameObject(a: TFlowChart; x: TFlowStep; b: TFlowChart; y: TFlowStep): Bool
   func Told(c: TFlowChart; o: TFlowStep; name: String): String
@@ -808,6 +1323,13 @@ func FlowKinds(): array of TFlowKind
     [Field('every', 'Every so many times', 'number', '2', '2 is every second time'),
      Field('first', 'The first time is', 'number', '', 'Empty: the same number, so the 2nd, 4th, 6th ..')]).Asks := True
 
+  Kind('Ask', 'says', 'Does it say this?', 'text', 'Waits a moment for a text at the mouse, such as what a program writes about the thing that the mouse is on', 'yes', 'no',
+    [Field('text', 'The text', 'line', '', 'A part of it is enough'), Field('wait', 'Wait for it up to, in seconds', 'number', '1')]).Asks := True
+
+  Kind('Repeat', 'foreach', 'For each', 'layers', 'Finds things, and does the steps in it with one after the other. What a filter turns down, or a step that fails, means the next one', 'done', 'none left',
+    [Field('most', 'Try at most so many', 'number', '50'),
+     Field('time', 'And no longer than, in seconds', 'number', '120'),
+     Field('wait', 'If there are none, wait up to, in seconds', 'number', '2')]).Asks := True
   Kind('Repeat', 'each', 'Next from a list', 'list', 'Takes one line after the other. Wire the last step back to it', 'next', 'no more',
     [Field('list', 'The list, a line each', 'text'), Field('name', 'Keep it as', 'line', 'item', 'Used as %item%')]).Asks := True
   Kind('Repeat', 'times', 'So many times', 'refresh', 'Wire the last step back to it', 'again', 'enough',
@@ -827,6 +1349,40 @@ func FlowKinds(): array of TFlowKind
 
   Kind('End', 'stop', 'Stop', 'stop', 'Ends here', '', '',
     [Field('text', 'And say', 'line')])
+  Kind('End', 'break', 'Break', 'stop', 'It is done: the others are not looked at, and "For each" is left by its green way', '', '', []).RowOnly := True
+
+  func Filter(name, title, icon, hint: String; fields: array of TFlowField)
+    Kind('Filter', name, title, icon, hint, '', '', fields).RowOnly := True
+  const ORDER := 'nearest to Myself|nearest to the mouse|nearest to the middle|the largest|the smallest|the topmost|the leftmost|as they are found|in any order'
+  var colour := Field('look', 'The colour', 'colour')
+  Filter('color', 'Find a colour', 'pipette', 'All pixels of the screen that have a colour. A row begins with it', [colour])
+  Filter('edges', 'Objects by their edges', 'rect', 'The whole things that the pixels are on, as their edges say, also the parts that have another colour. As the first step it takes all things on the screen',
+    [Field('share', 'So much of it has to be found, in %', 'number', '30'),
+     Field('tolerance', 'How strong an edge is', 'number', '6', '6 is usual. Less finds weaker ones'),
+     Field('least', 'At least so many pixels', 'number', '40'),
+     Field('most', 'At most so many pixels', 'number', '', 'Empty is a quarter of the screen')])
+  Filter('combine', 'With another colour', 'plus', 'Makes one thing of two colours, or takes away what is something else',
+    [Field('how', 'What to do with it', 'add it|only where both are|leave it out|only what is near it', 'add it'),
+     Field('by', 'So near, in pixels', 'number', '5'),
+     Field('other', 'What', 'group'), colour])
+  Filter('cluster', 'Cluster', 'grid', 'Pixels that are near to each other are one thing. After "Erode" it makes a thing of each piece',
+    [Field('gap', 'So far apart they still belong together', 'number', '3'), Field('least', 'At least so many pixels', 'number', '5')])
+  Filter('erode', 'Erode', 'minus', 'Takes away the outer pixels, so that what hardly touches comes apart, and small things go', [Field('by', 'So many pixels', 'number', '1')])
+  Filter('grow', 'Grow', 'plus', 'Adds pixels all around', [Field('by', 'So many pixels', 'number', '1')])
+  Filter('size', 'Size', 'crop', 'Only what is as large as that',
+    [Field('what', 'What is measured', 'pixels|width|height|short side|long side', 'pixels'),
+     Field('reach', 'From - to', 'line', '60-140', 'Empty is any size'),
+     Field('unit', 'In', '% of its usual size|pixels', '% of its usual size')])
+  Filter('shape', 'Shape', 'circle', 'Only what has that shape, whichever way it is turned',
+    [Field('dense', 'So much of its outline is filled, in %', 'line', '', '50-100'), Field('ratio', 'So many times as long as it is wide', 'line', '', '1-1.5 is about a square or a circle')])
+  Filter('share', 'Has a colour in it', 'fill', 'Only what has enough of another colour in the box around it', [colour, Field('reach', 'So much of it, in %', 'line', '10-100')])
+  Filter('near', 'Distance', 'pin', 'Only what is so far from something',
+    [Field('to', 'From', 'Myself|the mouse|the middle|an object', 'the middle'), Field('object', 'The object', 'object', MYSELF), Field('reach', 'So many pixels', 'line', '0-300')])
+  Filter('pick', 'Take one', 'star', 'One of them, and the others are left out. After "Cluster" the largest piece, for one', [Field('which', 'Which one', ORDER, 'the largest')])
+  Filter('merge', 'All as one', 'layers', 'Everything that was found is one thing', [])
+  Filter('take', 'Get next', 'right', 'From here on it is about one thing after the other, in this order', [Field('which', 'In this order', ORDER, 'nearest to the middle')])
+
+  Kind('More', 'group', 'A group', 'layers', 'Steps that were given a name, and are used as one step', DONE, FAILED, [Field('group', 'Which one', 'group')])
   Kind('More', 'logic', 'Logic', 'code', 'A few lines in words: set, add, if, repeat, say ..', 'yes', 'no',
     [Field('code', 'What to do', 'logic', 'if text contains "ready"' + NL + '  answer yes' + NL + 'otherwise' + NL + '  answer no')]).Asks := True
   Kind('More', 'chart', 'Do another chart', 'layers', 'Goes through a chart that was saved, and comes back', DONE, FAILED,
@@ -846,6 +1402,18 @@ func ObjectKind(): TFlowKind
     _object.Fields := [Field('look', 'How it is known', 'look')]
   return _object
 
+var _group: TFlowKind
+func GroupKind(): TFlowKind
+  ref _group
+  if _group = nil then
+    _group := new TFlowKind()
+    _group.Name := 'groupdef'
+    _group.Title := 'Group'
+    _group.Icon := 'layers'
+    _group.Group := 'Group'
+    _group.Hint := 'Steps with a name, that are used as one step. What is changed here counts wherever it is used'
+  return _group
+
 func FlowKind(name: String): TFlowKind
   for var k in FlowKinds() do
     if k.Name = name then return k
@@ -857,7 +1425,7 @@ func DefaultOf(kind: TFlowKind; name: String): String
   for var f in kind.Fields do
     if f.Name = name then return f.Default
   switch name of
-    case 'look.kind':     return 'picture'
+    case 'look.kind':     return if(kind.Has('colour')) 'colour' else 'picture'
     case 'look.match':    return '85'
     case 'look.pick':     return 'the best one'
     case 'look.part':     return 'a part of it'
@@ -881,6 +1449,8 @@ func LookText(s: TFlowStep): String
   switch s['look.kind'] of
     case 'picture': return if(s['look.picture'] = '') 'no picture yet' else ''
     case 'text':    return if(s['look.text'] = '') 'no text yet' else '"' + s['look.text'] + '"' + (if(s['look.near'] = '') '' else ' ' + s['look.near'])
+    case 'item':    return ''
+    case 'group':   return s['look.group']
     case 'colour':  return if(s['look.color'] = '') 'no colour yet' else s['look.pick']
   return if(s['look.window'] = '') 'at ' + s['look.x'] + ', ' + s['look.y'] else s['look.window'] + ' at ' + s['look.x'] + ', ' + s['look.y']
 
@@ -1259,19 +1829,24 @@ func Arrange(chart: TFlowChart)
   const HIGH := 190.0
   const COLUMNS := 4
   var placed: array of Int
-  var row := 0
+  var top := 40.0
+  var high := HIGH
+  func Next_(ref column: Int)
+    column := 0
+    top += high
+    high := HIGH
   func Follow(s: TFlowStep)
     var column := 0
     while (s != nil) and not (s.Id in placed) do
-      if column = COLUMNS then
-        column := 0
-        row += 1
+      if column = COLUMNS then Next_(column)
       s.X := 40 + column * WIDE
-      s.Y := 40 + row * HIGH
+      s.Y := top
+      // one with steps in it is as high as they are
+      if s.Kind.Name = 'foreach' then high := Max(high, 140.0 + s.Row.Len() * 26)
       placed.Append(s.Id)
       column += 1
       s := chart.Step(s.Yes)
-    if column > 0 then row += 1
+    if column > 0 then Next_(column)
 
   if chart.Start() != nil then Follow(chart.Start())
   // then what the red wires go to, and what is left

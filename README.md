@@ -78,8 +78,22 @@ press Record, do the work once or a few times, press F8, and there is a chart of
   have names, and steps are about "Tree" and not about a colour of their own: change the tree once, and all steps know it.
   One object is Myself, who or what you steer. "Wait until it is done" can go along with it, and a step can take what is
   nearest to it.
-- **Libraries.** Steps (Ctrl+K), whole charts and objects can be kept in a library such as "myGame", and other charts are
-  made from them without recording anything. Steps are copied. An object stays the same in all charts that use it. A
+- **For each.** A box with steps in it, that are done with one thing after the other. The first ones are filters: find a
+  colour, cluster, erode, grow, size, shape, distance, one colour with or without another one, whole objects by their edges.
+  "Get next" takes what is left one by one, and what follows can click, ask what the mouse is on, and break. What a step
+  turns down means the next one, and none left is a way out of its own. Just before the click the thing is looked for again,
+  near to where it was. After "Erode" you say what becomes of the pieces: cluster again, or only the largest. The size can be
+  in % of how large the thing usually is.
+- **See what it finds** shows the screen with what each step leaves, in green, and what was turned down, in red with the
+  reason. Click a thing that is right and say that this is the size.
+- **Groups** are steps with a name that are used as one step, as functions are. Select them (Shift and click) and press
+  Ctrl+G. You tick what of it can be changed where it is used, such as the colour or how much is taken off. A group can have
+  others in it, and a loop in a loop is one in a group. A click can be on "What a group finds" without any loop.
+
+  ![What the steps of a For each find](docs/filters.png)
+
+- **Libraries.** Steps (Ctrl+K), whole charts, objects and groups can be kept in a library such as "myGame", and other charts are
+  made from them without recording anything. Steps are copied. An object or a group stays the same in all charts that use it. A
   library is a folder in `libraries`, next to the settings, that can be given to others.
 - **Everything can be changed**: the wires, the fields, the pictures. Pull either end of a wire to another box, or select two
   boxes and connect them from the menu of the right button. A picture can be reframed, and a text that was read wrong can
