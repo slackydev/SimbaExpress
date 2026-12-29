@@ -1988,7 +1988,15 @@ func TFlowRecorder.WaitAfter(s: TFlowStep; deeds: array of TDeed)
     all := if(all.X2 < all.X1) area else all.Combine(area)
     // what comes next does not look for anything
     if (d.Next != nil) and (d.Next.Kind in ['type', 'press']) then blind := True
-  if (late < 400) and (long < 350) and not (blind and (all.Width * all.Height > 20000)) then
+  // the thing itself, that goes down and up again, says nothing: it is not looked at when the
+  // chart waits, see TFlow.Click
+  var own := Box([0, 0], 40, 40)
+  if s['look.kind'] = 'picture' then
+    var img := self.FFlow.LookOf(s).Pictures[0]
+    var o := Box([Int32(-s['look.dx'].ToInt(0)), Int32(-s['look.dy'].ToInt(0))], Int32(img.Width div 2), Int32(img.Height div 2))
+    if (img.Width < 420) and (img.Height < 130) then own := own.Combine(o.Expand(6))
+  var only := own.Contains(all.TopLeft) and own.Contains(all.BottomRight)
+  if only or ((late < 400) and (long < 350) and not (blind and (all.Width * all.Height > 20000))) then
     for var d in deeds do
       if d.Next != nil then d.Next.Waited := 0
     return
