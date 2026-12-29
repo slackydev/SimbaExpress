@@ -1267,14 +1267,16 @@ func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
     if not sure then
       s['look.says'] := ''
       s['look.saysin'] := ''
-  if (d.Rest = nil) or (d.Seen = nil) or (d.Rest.Image.Width != d.Seen.Image.Width) then return
+  if d.Seen = nil then return
+  // the first click can be faster than the first picture without the mouse on it
+  var compare := (d.Rest != nil) and (d.Rest.Image.Width = d.Seen.Image.Width)
   if (s['look.kind'] = 'colour') and (self.FGlances.Len() < 150) then
     var g := new TGlance()
     g.Step := s
     g.Own := self.FOwn
     g.Heard := heard
     g.Sure := sure
-    if self.FGlances.Len() < 9 then
+    if compare and (self.FGlances.Len() < 9) then
       g.Rest := d.Rest
       g.Seen := d.Seen
       g.Land := d.Land
@@ -1286,6 +1288,7 @@ func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
       g.Seen.Image := d.Seen.Image.Copy(part)
       g.Seen.Mouse := d.From - part.TopLeft
     self.FGlances.Append(g)
+  if not compare then return
   // what came because of the last click is no tooltip
   if d.Rest.Time < d.Since + 300 then return
   var a := d.Rest.Image
