@@ -506,13 +506,11 @@ type
 
     // Steps that follow each other as one step. They are in the row of owner, or if that is nil
     // steps of the chart in a line. nil if they are not
-    func MakeGroup(owner: TFlowStep; list: array of TFlowStep; name: String): TFlowStep
+    func MakeGroup(owner: TFlowStep; steps: array of TFlowStep; name: String): TFlowStep
+      var list := if(owner = nil) self.InLine(steps) else steps
       if list.Len() = 0 then return nil
       var place := 0
-      if owner = nil then
-        list := self.InLine(list)
-        if list.Len() = 0 then return nil
-      else
+      if owner != nil then
         while (place < owner.Row.Len()) and (owner.Row[place] != list[0]) do place += 1
         for(var i := 0; i < list.Len(); i += 1) do
           if (place + i >= owner.Row.Len()) or (owner.Row[place + i] != list[i]) then return nil
@@ -564,10 +562,11 @@ type
     // The steps of the group take the place of the one that uses it
     func Ungroup(use: TFlowStep)
       var owner := self.RowOf(use)
-      if owner = nil then return
       var place := 0
-      while owner.Row[place] != use do place += 1
+      if owner != nil then
+        while owner.Row[place] != use do place += 1
       var row := self.RowFor(use)
+      if row.Len() = 0 then return
       var id := self.NewId()
       for var s in WithRows(row) do
         s.Id := id
@@ -575,6 +574,22 @@ type
         id += 1
         for(var i := s.Names.High(); i >= 0; i -= 1) do
           if After(s.Names[i], OUTSIDE) != '' then s.Forget(s.Names[i])
+      if owner = nil then
+        // in a line, where the group was
+        for(var i := 0; i < row.Len(); i += 1) do
+          row[i].X := use.X + i * 260
+          row[i].Y := use.Y
+          row[i].Yes := if(i < row.High()) row[i + 1].Id else use.Yes
+          if row[i].Kind.No != '' then row[i].No := use.No
+        for var s in self.Steps do
+          if s.Yes = use.Id then s.Yes := row[0].Id
+          if s.No = use.Id then s.No := row[0].Id
+        for var s in row do
+          if s.Yes = use.Id then s.Yes := row[0].Id
+          if s.No = use.Id then s.No := row[0].Id
+        self.Remove(use)
+        self.Steps += row
+        return
       owner.Row := owner.Row[0..place].Concat(row).Concat(owner.Row[place + 1..owner.Row.Len()])
 
     // What comes out of a row that gets this: 'screen' is nothing yet, 'points' is one thing and
@@ -944,7 +959,13 @@ type
     // What works, but not as one would think. '' if there is nothing
     func Warning(s: TFlowStep): String
       var owner := self.RowOf(s)
-      if (owner = nil) or not self.IsFilter(s) then return ''
+      if owner = nil then return ''
+      if (s.Kind.Name = 'says') and (owner.Kind.Name = 'foreach') then
+        for var o in owner.Row do
+          if o = s then break
+          if not self.IsFilter(o) and (o.Kind.Has('look') or (o.Kind.Name = 'group')) then return ''
+        return 'The mouse is not on the thing yet. A "Click" before it that says "only point at it" goes there'
+      if not self.IsFilter(s) then return ''
       for var o in owner.Row do
         if o = s then return ''
         if not self.IsFilter(o) then return 'It comes after a step that moves or clicks, so it looks at the thing as it was then, one after the other. Filters go first'
@@ -1346,7 +1367,7 @@ func FlowKinds(): array of TFlowKind
     [Field('gap', 'So far apart they still belong together', 'number', '3'), Field('least', 'At least so many pixels', 'number', '5')])
   Filter('erode', 'Erode', 'minus', 'Takes away the outer pixels, so that what hardly touches comes apart, and small things go', [Field('by', 'So many pixels', 'number', '1')])
   Filter('grow', 'Grow', 'plus', 'Adds pixels all around', [Field('by', 'So many pixels', 'number', '1')])
-  Filter('size', 'Size', 'select', 'Only what is as large as that',
+  Filter('size', 'Size', 'crop', 'Only what is as large as that',
     [Field('what', 'What is measured', 'pixels|width|height|short side|long side', 'pixels'),
      Field('reach', 'From - to', 'line', '60-140', 'Empty is any size'),
      Field('unit', 'In', '% of its usual size|pixels', '% of its usual size')])
@@ -1806,19 +1827,24 @@ func Arrange(chart: TFlowChart)
   const HIGH := 190.0
   const COLUMNS := 4
   var placed: array of Int
-  var row := 0
+  var top := 40.0
+  var high := HIGH
+  func Next_(ref column: Int)
+    column := 0
+    top += high
+    high := HIGH
   func Follow(s: TFlowStep)
     var column := 0
     while (s != nil) and not (s.Id in placed) do
-      if column = COLUMNS then
-        column := 0
-        row += 1
+      if column = COLUMNS then Next_(column)
       s.X := 40 + column * WIDE
-      s.Y := 40 + row * HIGH
+      s.Y := top
+      // one with steps in it is as high as they are
+      if s.Kind.Name = 'foreach' then high := Max(high, 140.0 + s.Row.Len() * 26)
       placed.Append(s.Id)
       column += 1
       s := chart.Step(s.Yes)
-    if column > 0 then row += 1
+    if column > 0 then Next_(column)
 
   if chart.Start() != nil then Follow(chart.Start())
   // then what the red wires go to, and what is left

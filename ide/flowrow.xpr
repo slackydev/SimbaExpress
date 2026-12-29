@@ -1,0 +1,248 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The steps in a "For each" or in a group, one below the other. It is in the box of the chart,
+  in the form at the right and in the preview. A click takes a step, Shift and a click all up to
+  there, and a drag puts it elsewhere.
+*)
+unit IDEFlowRow
+
+interface
+{$hints off}
+import 'system/ui/widget.xpr' as *
+import 'system/ui/icons.xpr' as *
+import 'ide/host.xpr' as *
+import 'simba/flowchart.xpr' as *
+{$jit max}
+
+const LINE: Double := 26
+
+type
+  TRowProc = lambda(TFlowRow)
+  TRowMove = lambda(TFlowRow, Int, Int)
+  TRowMenu = lambda(TFlowRow): array of TCommand
+
+  TFlowRow = class(TWidget)
+    var Chart: TFlowChart
+    var Owner: TFlowStep            // the step or the group that they are in
+    var Picked: array of Int        // the ids of those that are selected
+    var Running: Int                // the one that is done now
+    var Counts: array of Int        // so many things each of them has left, if it is known
+    var Wrong: array of Int         // these cannot be done
+    var WrongWhy: array of String
+    var CanAdd: Bool                // there is a line at the end that adds one
+    var OnPick: TRowProc            // another one is selected
+    var OnMoved: TRowMove           // from this place to that
+    var OnMenu: TRowMenu
+    var OnAdd: TRowProc             // the last line was clicked
+    var OnRemove: TRowProc          // Del
+    var Late: Bool                  // OnPick waits until the button is up: the form that it is in goes then
+    private var FFrom, FTo: Int     // what is dragged, and where it would be
+    private var FHeld: Bool
+    private var FOver: Int
+
+    constructor Create(chart: TFlowChart; owner: TFlowStep)
+      inherited('flow-row')
+      self.Role := 'list'
+      self.Focusable := True
+      self.ByMouse := True
+      self.Chart := chart
+      self.Owner := owner
+      self.CanAdd := True
+      self.FFrom := -1
+      self.FOver := -1
+      self.Fill := True
+      self.Wide := True
+
+    func Lines_(): Int
+      return self.Owner.Row.Len() + (if(self.CanAdd) 1 else 0)
+
+    @override
+    func Measure(maxWidth: Double): TPoint
+      return [Min(maxWidth, 400.0), Max(1, self.Lines_()) * LINE]
+
+    // The line at this height
+    func LineAt(y: Double): Int
+      return Int(Floor(y / LINE))
+
+    func PlaceOf(id: Int): Int
+      for(var i := 0; i < self.Owner.Row.Len(); i += 1) do
+        if self.Owner.Row[i].Id = id then return i
+      return -1
+
+    // The steps that are selected, in their order
+    func PickedSteps(): array of TFlowStep
+      for var s in self.Owner.Row do
+        if s.Id in self.Picked then Result.Append(s)
+
+    // What is wrong with it, or ''
+    func WrongWith(s: TFlowStep): String
+      for(var i := 0; i < self.Wrong.Len(); i += 1) do
+        if self.Wrong[i] = s.Id then return self.WrongWhy[i]
+      return self.Chart.Warning(s)
+
+    func Pick_(place: Int; more: Bool)
+      if (place < 0) or (place >= self.Owner.Row.Len()) then return
+      var from := place
+      if more and (self.Picked.Len() > 0) then
+        from := self.PlaceOf(self.Picked[0])
+        if from < 0 then from := place
+      self.Picked := [self.Owner.Row[from].Id]
+      for(var i := Min(from, place); i <= Max(from, place); i += 1) do
+        if i != from then self.Picked.Append(self.Owner.Row[i].Id)
+      self.Repaint()
+      if (self.OnPick != nil) and not (self.Late and self.FHeld) then self.OnPick(self)
+
+    func Move_(from, to_: Int)
+      if (from < 0) or (to_ < 0) or (to_ >= self.Owner.Row.Len()) or (from = to_) then return
+      if self.OnMoved != nil then self.OnMoved(self, from, to_)
+
+    // They are others now, or say something else
+    func Again()
+      self.Relayout()
+      self.Repaint()
+
+    @override
+    func Input(e: TInputEvent)
+      switch e.Kind of
+        case EEvent.MouseDown:
+          var i := self.LineAt(e.Pos.y)
+          e.Handled := e.Button = EButton.Left
+          if i >= self.Owner.Row.Len() then
+            if (e.Button = EButton.Left) and (self.OnAdd != nil) then self.OnAdd(self)
+            return
+          self.Focus()
+          // the menu is about all that are selected
+          if (e.Button != EButton.Left) and (self.Owner.Row[Max(0, i)].Id in self.Picked) then return
+          self.FHeld := e.Button = EButton.Left
+          self.FFrom := i
+          self.FTo := i
+          self.Pick_(i, e.Shift)
+        case EEvent.MouseMove:
+          if self.FHeld then
+            var to_ := Max(0, Min(self.Owner.Row.High(), self.LineAt(e.Pos.y)))
+            if to_ != self.FTo then
+              self.FTo := to_
+              self.Repaint()
+            e.Handled := True
+          elif self.LineAt(e.Pos.y) != self.FOver then
+            self.FOver := self.LineAt(e.Pos.y)
+            self.Repaint()
+        case EEvent.MouseLeave:
+          self.FOver := -1
+          self.Repaint()
+        case EEvent.MouseUp:
+          if not self.FHeld then return
+          self.FHeld := False
+          e.Handled := True
+          self.Repaint()
+          if self.FFrom != self.FTo then self.Move_(self.FFrom, self.FTo)
+          elif self.Late and (self.OnPick != nil) then self.OnPick(self)
+        case EEvent.KeyDown:
+          if self.Picked.Len() = 0 then return
+          var i := self.PlaceOf(self.Picked[0])
+          switch e.Keys of
+            case 'Up':        self.Pick_(i - 1, False)
+            case 'Down':      self.Pick_(i + 1, False)
+            case 'Alt+Up':    self.Move_(i, i - 1)
+            case 'Alt+Down':  self.Move_(i, i + 1)
+            case 'Delete':
+              if self.OnRemove != nil then self.OnRemove(self)
+            else return
+          e.Handled := True
+
+    @override
+    func MenuAt(x, y: Double): array of TCommand
+      if self.OnMenu != nil then return self.OnMenu(self)
+      return []
+
+    @override
+    func TipAt(x, y: Double): String
+      var i := self.LineAt(y)
+      if i >= self.Owner.Row.Len() then return 'Add a step after the last one'
+      if i < 0 then return ''
+      var s := self.Owner.Row[i]
+      var wrong := self.WrongWith(s)
+      if wrong != '' then return wrong
+      if (i < self.Counts.Len()) and (self.Counts[i] >= 0) then return s.Kind.Hint + '. ' + self.Counts[i].ToStr() + ' left'
+      return s.Kind.Hint
+
+    @override
+    func Describe(s: TSpoken)
+      inherited(s)
+      s.Name := ''
+      for var o in self.Owner.Row do s.Name := s.Name + (if(s.Name = '') '' else ', ') + o.Caption()
+
+    @override
+    func Paint(c: TCanvas)
+      var look := self.Shown
+      var w := self.Box.w
+      var deep := False
+      for(var i := 0; i < self.Owner.Row.Len(); i += 1) do
+        var s := self.Owner.Row[i]
+        var y := i * LINE
+        // what follows "Get next" is done with one after the other
+        var left := if(deep) 12.0 else 0.0
+        if deep then c.Rect(4, y, 2, LINE, Fade(GroupColor('Repeat'), 0.8))
+        if s.Kind.Name = 'take' then deep := True
+        var back := Fade(GroupColor(s.Kind.Group), if(s.Id in self.Picked) 0.55 else if(i = self.FOver) 0.32 else 0.2)
+        c.RoundRect(left, y + 1.5, w - left, LINE - 3, 5, back, if(s.Id = self.Running) TColor($E5C04B) else if(s.Id in self.Picked) self.Color('accent') else NO_COLOR, if(s.Id = self.Running) 2 else 1.5)
+        DrawIcon(c, s.Kind.Icon, left + 6, y + 6, 14, look.Color, True)
+        var right := w - 7
+        if self.WrongWith(s) != '' then
+          right -= 16
+          DrawIcon(c, 'warning', right, y + 5, 16, $E5A03B, True)
+          right -= 4
+        elif (i < self.Counts.Len()) and (self.Counts[i] >= 0) then
+          var n := self.Counts[i].ToStr()
+          var size := c.TextSize(n, look.Font)
+          right -= size.w
+          c.Text(right, y + (LINE - size.h) / 2, n, if(self.Counts[i] = 0) TColor($E5645F) else TColor($4FB477), look.Font)
+          right -= 6
+        var seen := self.Chart.Seen(s)
+        if (s.Kind.Has('colour') or (s.Kind.Has('look') and (seen['look.kind'] = 'colour'))) and (seen['look.color'] != '') then
+          right -= 14
+          c.RoundRect(right, y + 6.5, 13, 13, 3, TColor(SwapRed(StrToInt(seen['look.color'], 0))), Fade(look.Color, 0.4), 1)
+          right -= 5
+        var x := left + 26
+        var name := Elide(self, s.Caption(), Max(10.0, right - x))
+        var high := c.TextSize('X', look.Font).h
+        c.Text(x, y + (LINE - high) / 2, name, look.Color, look.Font)
+        x += c.TextSize(name, look.Font).w + 8
+        var more := s.Detail()
+        if (more != '') and (right - x > 24) then
+          more := Elide(self, more, right - x)
+          c.Text(x, y + (LINE - high) / 2, more, self.Color('muted'), look.Font)
+      if self.FHeld and (self.FTo != self.FFrom) then
+        var y := (if(self.FTo > self.FFrom) self.FTo + 1 else self.FTo) * LINE
+        c.Rect(0, y - 1.5, w, 3, self.Color('accent'))
+      if self.CanAdd then
+        var y := self.Owner.Row.Len() * LINE
+        if self.FOver = self.Owner.Row.Len() then c.RoundRect(0, y + 1.5, w, LINE - 3, 5, Fade(look.Color, 0.1))
+        DrawIcon(c, 'plus', 6, y + 6, 14, self.Color('muted'), True)
+        c.Text(26, y + (LINE - c.TextSize('X', look.Font).h) / 2, 'Add a step', self.Color('muted'), look.Font)
+
+    @override
+    func Forget()
+      inherited()
+      self.OnPick := nil
+      self.OnMoved := nil
+      self.OnMenu := nil
+      self.OnAdd := nil
+      self.OnRemove := nil
+
+func GroupColor(group: String): TColor
+
+implementation
+{$hints off}
+
+func GroupColor(group: String): TColor
+  switch group of
+    case 'Begin':  return $3D8B5F
+    case 'Do':     return $3F6FB5
+    case 'Ask':    return $A9752F
+    case 'Repeat': return $7A5BB0
+    case 'Filter': return $3E8E9E
+    case 'Keep':   return $2F8C86
+    case 'End':    return $A04848
+  return $5F6B80

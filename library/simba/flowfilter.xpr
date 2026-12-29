@@ -31,6 +31,7 @@ type
     Box: TBox
     Step: Int                       // the step that turned it down, or 0
     What: String                    // why, in a few words
+    Thing: TPointArray              // as it was then, in the picture
 
   TPlaceProc = lambda(String): TPoint
 
@@ -115,6 +116,7 @@ func TSieve.Drop(tpa: TPointArray; s: TFlowStep; what: String)
   f.Box := tpa.Bounds().Offset(self.Offset)
   f.Step := if(self.FTold != 0) self.FTold else s.Id
   f.What := what
+  f.Thing := tpa
   self.Fates += f
 
 func TSieve.ColorPoints(s: TFlowStep; area: TBox): TPointArray
@@ -323,6 +325,7 @@ func TSieve.Run(row: array of TFlowStep): T2DPointArray
   for var t in Result do
     var f: TFate
     f.Box := t.Bounds().Offset(self.Offset)
+    f.Thing := t
     self.Fates += f
 
 func TSieve.RunOn(row: array of TFlowStep; thing: TPointArray): T2DPointArray

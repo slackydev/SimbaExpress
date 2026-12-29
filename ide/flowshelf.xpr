@@ -5,9 +5,9 @@
   that other charts are made of. A library can be copied to another computer as it is.
 
     myGame/Open the bag.flow      steps, or a whole chart if it has a Start
-    myGame/objects.flow           a chart without steps: only the objects
+    myGame/objects.flow           a chart without steps: only the objects and the groups
 
-  Steps are copied into a chart. An object stays the same thing in all charts that use it:
+  Steps are copied into a chart. An object or a group stays the same thing in all charts that use it:
   they have a copy, so that they can be run anywhere, and the editor keeps that up to date.
 *)
 unit IDEFlowShelf
@@ -59,6 +59,19 @@ type
       var all := self.Objects()
       all.RemoveObject(name)
       WriteFile(JoinPath(self.Folder, OBJECTS), all.Save())
+
+    func PutGroup(chart: TFlowChart; g: TFlowStep)
+      self.Make()
+      var all := self.Objects()
+      all.PutGroup(chart, g)
+      WriteFile(JoinPath(self.Folder, OBJECTS), all.Save())
+
+    // False if another one of the library needs it
+    func RemoveGroup(name: String): Bool
+      var all := self.Objects()
+      if not all.RemoveGroup(name) then return False
+      WriteFile(JoinPath(self.Folder, OBJECTS), all.Save())
+      return True
 
     func Make()
       if not FolderExists(FolderOf(self.Folder)) then MakeFolder(FolderOf(self.Folder))

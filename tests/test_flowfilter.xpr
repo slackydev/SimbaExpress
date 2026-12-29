@@ -99,6 +99,11 @@ Check((loop.Row.Len() = 9) and (Sizes() = before), 'the steps are back: ' + Size
 chart.AddTo(loop, 'click', 2)
 Check((chart.Warning(near) != '') and (chart.Warning(loop.Row[1]) = ''), 'filters go first')
 
+var asks := chart.AddTo(loop, 'says', 1)
+Check(chart.Warning(asks) != '', 'a text at the mouse, and nothing went there')
+chart.AddTo(loop, 'click', 1)
+Check(chart.Warning(asks) = '', 'now the mouse is on it')
+
 // a crown and a trunk are a tree, if they are near to each other
 loop.Row := []
 Colour('color', $80, $40, $10)

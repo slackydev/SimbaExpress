@@ -1,0 +1,326 @@
+// Steps in steps in the chart editor: "For each", groups, and the preview of what filters find.
+// The mouse and the keys are made up, and the screen is a picture
+{$hints off}
+import 'system/ui.xpr' as *
+import 'ide/settings.xpr' as *
+import 'ide/flowedit.xpr' as *
+import 'ide/flowshelf.xpr' as *
+import 'ide/flowrow.xpr' as *
+import 'ide/flowsee.xpr' as *
+import 'ide/flowsift.xpr' as *
+import 'ide/host.xpr' as *
+import 'simba/flowchart.xpr' as Model
+
+var failed := 0
+func Expect(ok: Bool; what: String)
+  ref failed
+  if ok then return
+  failed += 1
+  print 'FAILED:', what
+
+var folder := 'flowrows-test-' + ProcessId().ToStr()
+MakeFolder(folder)
+var settings := new TSettings()
+settings.Folder := folder
+
+func NewEditor(): TFlowEditor
+  ref settings, folder
+  Result := new TFlowEditor('', settings, folder)
+  Result.win.Render(1)
+func ButtonNamed(w: TWidget; caption: String): TButton
+  if (w is TButton) and (TButton(w).Caption = caption) then return TButton(w)
+  for var k in w.Kids do
+    var b := ButtonNamed(k, caption)
+    if b != nil then return b
+  return nil
+func Push(ed: TFlowEditor; caption: String)
+  var b := ButtonNamed(TStage(ed.win.Inside).Root, caption)
+  if b = nil then raise new Exception('There is no button ' + caption)
+  ed.win.Click(b)
+  ed.win.Advance(20)
+  ed.win.Render(1)
+func RowIn(w: TWidget): TFlowRow
+  if w is TFlowRow then return TFlowRow(w)
+  for var k in w.Kids do
+    var r := RowIn(k)
+    if r != nil then return r
+  return nil
+func RowOf(w: TWidget; owner: Model::TFlowStep): TFlowRow
+  if (w is TFlowRow) and (TFlowRow(w).Owner = owner) then return TFlowRow(w)
+  for var k in w.Kids do
+    var r := RowOf(k, owner)
+    if r != nil then return r
+  return nil
+func Names(s: Model::TFlowStep): String
+  Result := ''
+  for var o in s.Row do Result += (if(Result = '') '' else ' ') + o.Kind.Name
+func Mouse(r: TFlowRow; kind: EEvent; line: Int; shift: Bool = False)
+  var e := new TInputEvent()
+  e.Kind := kind
+  e.Button := EButton.Left
+  e.Shift := shift
+  e.Pos := [40.0, (line + 0.5) * 26]
+  r.Input(e)
+func Click(ed: TFlowEditor; r: TFlowRow; line: Int; shift: Bool = False)
+  Mouse(r, EEvent.MouseDown, line, shift)
+  Mouse(r, EEvent.MouseUp, line, shift)
+  ed.win.Advance(20)
+  ed.win.Render(1)
+
+// -- a For each -----------------------------------------------------------------------------
+
+var ed := NewEditor()
+Push(ed, 'For each')
+var loop := ed.Chart.Step(ed.Chart.Start().Yes)
+Expect((loop != nil) and (loop.Kind.Name = 'foreach'), 'it comes after the start')
+Expect(Names(loop) = 'color cluster take click break', 'with the usual steps in it: ' + Names(loop))
+var row := RowIn(TStage(ed.win.Inside).Root)
+Expect(row != nil, 'the box shows them')
+Expect(ed.Step() = loop, 'the box is selected')
+// a click with the real mouse: in the middle of the six lines is the fourth or the third
+ed.win.Click(row)
+ed.win.Advance(20)
+ed.win.Render(1)
+Expect(ed.Step().Kind.Name in ['take', 'click'], 'a click takes a step in the box: ' + ed.Step().Kind.Name)
+Click(ed, row, 1)
+Expect(ed.Step() = loop.Row[1], 'another one')
+ed.AddNext('erode')
+Expect(Names(loop) = 'color cluster erode take click break', 'a filter comes after it: ' + Names(loop))
+ed.AddNext('cluster')
+ed.AddNext('grow')
+ed.win.Render(1)
+Expect(Names(loop) = 'color cluster erode cluster grow take click break', 'one after the other: ' + Names(loop))
+Expect(ed.Chart.Steps.Len() = 2, 'and nothing beside them in the chart')
+Push(ed, 'Type a text')
+Expect(Names(loop) = 'color cluster erode cluster grow type take click break', 'other steps too, if they are wanted there')
+Expect((ed.Chart.Warning(loop.Row[6]) != '') and (row.WrongWith(loop.Row[6]) != ''), 'but what finds is not to come after what does')
+var before := ed.Chart.Save()
+ed.win.Key('Ctrl+Z')
+Expect(ed.Chart.Save() != before, 'undone')
+ed.win.Key('Ctrl+Y')
+Expect(ed.Chart.Save() = before, 'and done again')
+// all of it is new after that
+loop := ed.Chart.Step(ed.Chart.Start().Yes)
+ed.win.Render(1)
+row := RowIn(TStage(ed.win.Inside).Root)
+Expect(row.Owner = loop, 'the box is about the new ones')
+Mouse(row, EEvent.MouseDown, 5)
+Mouse(row, EEvent.MouseMove, 7)
+Mouse(row, EEvent.MouseUp, 7)
+ed.win.Advance(20)
+Expect(Names(loop) = 'color cluster erode cluster grow take click type break', 'dragged: ' + Names(loop))
+ed.win.Render(1)
+row.Focus()
+ed.win.Key('Delete')
+ed.win.Advance(20)
+ed.win.Render(1)
+Expect(Names(loop) = 'color cluster erode cluster grow take click break', 'and deleted: ' + Names(loop))
+Expect((ed.Chart.Steps.Len() = 2) and (ed.Step() != nil) and (ed.Step().Kind.Name = 'break'), 'only that one, and the next one is selected')
+Push(ed, 'For each')
+Expect((ed.Chart.Steps.Len() = 3) and (loop.Yes != 0), 'a loop in a loop is a box of its own')
+ed.win.Key('Ctrl+Z')
+
+// -- what it finds ----------------------------------------------------------------------------
+
+loop := ed.Chart.Step(ed.Chart.Start().Yes)
+var img := new TImage(640, 480)
+func Draw()
+  ref img
+  var c := img.Canvas
+  c.Rect(0, 0, 640, 480, $8A7A50)
+  // two of them touch
+  for var at_ in [200, 245, 400] do c.Circle(at_, 240, 24, $2C8C34)
+  c.Circle(500, 100, 9, $2C8C34)
+  c.Circle(100, 100, 60, $2C8C34)
+  c.Circle(200, 280, 4, $D02020)
+Draw()
+img.Save(folder + '/shot.png')
+var shot := LoadShot(folder + '/shot.png')
+loop.Row[0]['look.color'] := SwapRed($2C8C34).ToStr()
+loop.Row[2]['by'] := '9'
+loop.Row[4]['by'] := '9'
+var see := ed.See(loop, 0)
+see.SetShot(shot, [1000, 500], [1400, 740], 640 * 480)
+see.win.Render(1)
+Expect(see.Found.Count() = 4, 'two of the three that touch are apart, the small one is gone: ' + see.Found.Count().ToStr())
+Expect((see.Row.Counts[1] = 4) and (see.Row.Counts[2] = 3) and (see.Row.Counts[3] = 4), 'what each step left')
+ed.GoTo_(loop.Row[2])
+see.win.Render(1)
+Expect((see.Found.Count() = 3) and (see.Row.Counts[3] = -1), 'only up to the step that is selected')
+var small: array of Int
+for var t in see.Found.Things do small.Append(t.Step)
+Expect(loop.Row[2].Id in small, 'and the step that turned one down')
+Click(ed, see.Row, 4)
+Expect(ed.Step() = loop.Row[4], 'a click in the preview takes the step in the chart')
+var one := see.ThingAt(400, 240)
+Expect((one != nil) and (one.Step = 0) and (Abs(one.Size('width') - 48) < 5), 'how large one is')
+var press := new TPenPoint()
+press.Kind := EPen.Up
+press.X := 400
+press.Y := 240
+see.Pen(press)
+Expect(see.Picked = one, 'a click takes it')
+see.win.Click(ButtonNamed(TStage(see.win.Inside).Root, 'This is the right size'))
+see.win.Advance(400)
+Expect(Names(loop) = 'color cluster erode cluster grow size take click break', 'that is a step before they are taken one by one: ' + Names(loop))
+Expect(see.Found.Count() = 3, 'and the large one is not one of them: ' + see.Found.Count().ToStr())
+ed.win.Render(1)
+Expect(ed.Step().Kind.Name = 'size', 'what it says can be changed')
+ed.Change_(ed.Step(), 'reach', '0-1')
+see.win.Advance(400)
+Expect(see.Found.Count() = 0, 'it looks again when something is changed')
+ed.Change_(ed.Step(), 'reach', '60-140')
+// a distance is from places of the screen
+ed.AddNext('near')
+ed.Step()['to'] := 'the mouse'
+ed.Change_(ed.Step(), 'reach', '0-45')
+see.win.Advance(400)
+Expect(see.Found.Count() = 1, 'the one at the mouse: ' + see.Found.Count().ToStr())
+see.win.Render(1)
+var red := ed.Chart.AddObject('Lamp')
+red['look.kind'] := 'colour'
+red['look.color'] := SwapRed($D02020).ToStr()
+red['look.tolerance'] := '2'
+ed.Step()['object'] := 'Lamp'
+ed.Change_(ed.Step(), 'to', 'an object')
+see.win.Advance(400)
+Expect(see.Found.Count() = 1, 'the one at the lamp: ' + see.Found.Count().ToStr())
+for(var i := 0; i < 3; i += 1) do ed.win.Key('Ctrl+Z')
+see.win.Advance(400)
+Expect(see.Found.Count() = 3, 'also when it was undone: ' + see.Found.Count().ToStr())
+
+// -- a group ------------------------------------------------------------------------------------
+
+loop := ed.Chart.Step(ed.Chart.Start().Yes)
+ed.win.Render(1)
+row := RowIn(TStage(ed.win.Inside).Root)
+Click(ed, row, 0)
+Click(ed, row, 4, True)
+Expect(row.PickedSteps().Len() = 5, 'five of them')
+Expect(ButtonNamed(TStage(ed.win.Inside).Root, 'Make a group ..') != nil, 'they can be a group')
+var use := ed.MakeGroup(loop, row.PickedSteps(), 'Trees')
+ed.win.Render(1)
+Expect(Names(loop) = 'group size take click break', 'one step now: ' + Names(loop))
+Expect(ed.Step() = use, 'it is selected')
+var def := ed.Chart.GroupOf('Trees')
+see.win.Advance(400)
+Expect(see.Found.Count() = 4, 'it finds the same: ' + see.Found.Count().ToStr())
+// into it, and out of it again
+var form := RowIn(ButtonNamed(TStage(ed.win.Inside).Root, 'Take it apart').Parent.Parent)
+Expect(form.Owner = def, 'its steps are at the right')
+Click(ed, form, 2)
+Expect(ed.Step() = def.Row[2], 'a step in it')
+see.win.Advance(400)
+Expect((see.Row.Owner = def) and (see.Found.Count() = 3), 'which the preview shows as well')
+func Ticks(w: TWidget): array of TCheck
+  if w is TCheck then Result.Append(TCheck(w))
+  for var k in w.Kids do
+    for var b in Ticks(k) do Result.Append(b)
+ed.win.Click(Ticks(TStage(ed.win.Inside).Root)[0])
+ed.win.Advance(20)
+Expect((ed.Chart.Outside(def).Len() = 1) and (ed.Chart.Outside(def)[0].Name = 'So many pixels'), 'that can be changed from outside now')
+ed.win.Render(1)
+func WithTip(w: TWidget; tip: String): TWidget
+  if w.TipText = tip then return w
+  for var k in w.Kids do
+    var b := WithTip(k, tip)
+    if b != nil then return b
+  return nil
+ed.win.Click(WithTip(TStage(ed.win.Inside).Root, 'The steps that it is one of'))
+ed.win.Advance(20)
+Expect(ed.Step() = use, 'and back to where it is used')
+use[SET + 'So many pixels'] := '12'
+ed.Change_(use, 'title', '')
+Expect(ed.Chart.RowFor(use)[2]['by'] = '12', 'its own number')
+ed.GoTo_(def.Row[2])
+ed.AddNext('foreach')
+Expect((Names(def) = 'color cluster erode foreach cluster grow') and (def.Row[3].Row.Len() = 5), 'a loop can be in a group: ' + Names(def))
+ed.win.Render(1)
+ed.win.Key('Ctrl+Z')
+ed.win.Render(1)
+def := ed.Chart.GroupOf('Trees')
+loop := ed.Chart.Step(ed.Chart.Start().Yes)
+Expect(Names(def) = 'color cluster erode cluster grow', 'and out of it')
+ed.GoTo_(def.Row[1])
+ed.StepOfGroup('Trees')
+Expect(Names(def) = 'color cluster erode cluster grow', 'but it is never in itself')
+ed.win.Key('Ctrl+Z')
+
+// a click can be on what a group finds, without a loop
+ed.AddNext('click')
+ed.Change_(ed.Step(), 'look.kind', 'group')
+ed.Change_(ed.Step(), 'look.group', 'Trees')
+ed.win.Render(1)
+Expect(ed.Chart.UsersOfGroup('Trees').Len() = 2, 'two use it')
+def := ed.Chart.GroupOf('Trees')
+ed.ShowGroup('Trees')
+ed.win.Render(1)
+Expect(ButtonNamed(TStage(ed.win.Inside).Root, 'Use it') != nil, 'a group has a form')
+
+// -- in a library ----------------------------------------------------------------------------------
+
+def['from'] := 'myGame'
+ed.Change_(def.Row[1], 'gap', '4')
+var shelf := ShelfOf(settings, 'myGame')
+Expect((shelf.Objects().GroupOf('Trees') != nil) and (shelf.Objects().GroupOf('Trees').Row[1]['gap'] = '4'), 'it is in the library')
+var two := NewEditor()
+two.Chart.PutGroup(shelf.Objects(), shelf.Objects().GroupOf('Trees'))
+two.StepOfGroup('Trees')
+two.win.Render(1)
+var other := two.Chart.Step(two.Chart.Start().Yes)
+Expect((other.Kind.Name = 'foreach') and (Names(other) = 'group take click break'), 'it brings a loop along: ' + Names(other))
+two.Refresh(False)
+ed.Change_(ed.Chart.GroupOf('Trees').Row[1], 'gap', '6')
+Expect(two.Chart.GroupOf('Trees').Row[1]['gap'] = '6', 'what is changed in one chart counts in the other')
+Expect(shelf.Objects().GroupOf('Trees').Row[1]['gap'] = '6', 'and in the library')
+two.Path := folder + '/two.flow'
+Expect(two.DoSave(), 'saved')
+ed.Change_(ed.Chart.GroupOf('Trees').Row[1], 'gap', '8')
+var three := new TFlowEditor(folder + '/two.flow', settings, folder)
+Expect(three.Chart.GroupOf('Trees').Row[1]['gap'] = '8', 'a chart that is opened later has it as it is there')
+
+two.ShowShelf()
+var user := two.Chart.Step(two.Chart.Start().Yes).Row[0]
+two.TakeApart(user)
+other := two.Chart.Step(two.Chart.Start().Yes)
+Expect(Names(other) = 'color cluster erode cluster grow take click break', 'apart again: ' + Names(other))
+Expect(two.Step() = other.Row[0], 'the first of them is selected')
+
+// steps of the chart in a line can be a group as well, and come apart
+var four := NewEditor()
+four.AddNext('press')
+four.AddNext('type')
+four.AddNext('say')
+var list := four.Chart.Steps[1..3]
+var g := four.MakeGroup(nil, list, 'Write it')
+four.win.Render(1)
+Expect((four.Chart.Steps.Len() = 3) and (four.Chart.Start().Yes = g.Id) and (four.Chart.Step(g.Yes).Kind.Name = 'say'), 'a box for two')
+four.TakeApart(g)
+four.win.Render(1)
+Expect((four.Chart.Steps.Len() = 4) and (four.Step().Kind.Name = 'press') and (four.Chart.Step(four.Step().Yes).Kind.Name = 'type') and (four.Chart.Step(four.Chart.Step(four.Step().Yes).Yes).Kind.Name = 'say'), 'and two boxes again')
+
+// where it is while it runs
+var last := ed.Chart.Step(ed.Chart.Start().Yes)
+ed.win.Render(1)
+ed.Told('flow', 'step ' + last.Row[1].Id.ToStr())
+row := RowOf(TStage(ed.win.Inside).Root, last)
+Expect(row.Running = last.Row[1].Id, 'the step in the box is marked')
+
+// all of the forms, in both themes
+for var theme in ['dark', 'light'] do
+  UseTheme(theme)
+  for var s in ed.Chart.All() do
+    ed.GoTo_(s)
+    ed.win.Render(0.5)
+  see.win.Render(0.5)
+  ed.ShowShelf()
+UseTheme('dark')
+see.win.Close()
+
+func Empty(path: String)
+  for var f in ListFolder(path) do
+    if f.IsFolder then Empty(f.Path)
+    else EraseFile(f.Path)
+  EraseFile(path)
+Empty(folder)
+if failed > 0 then raise new Exception(failed.ToStr() + ' checks failed')
