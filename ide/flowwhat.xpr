@@ -142,6 +142,7 @@ func TWhat.View(small: Bool = False): TWidget
   self.FInput := Input(self.Text).Hint('No text is expected')
   self.FInput.OnChange(lambda(text: String)
     self.Say(text))
+  if (self.Text = '') and (TextsFor(self.Step).Len() > 0) then self.FInput.Hint('Is it one of these?')
   var texts: array of TWidget
   func Heard(text: String)
     texts.Append(Button(text).Css('pad: 2 8; min-height: 24').Tip('It was written there').OnClick(lambda()

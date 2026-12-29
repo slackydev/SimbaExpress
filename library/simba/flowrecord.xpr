@@ -1055,6 +1055,9 @@ func TFlowRecorder.AroundOf(d: TDeed; s: TFlowStep; img: TImage; thing: TBox; lo
   s['look.around'] := self.Chart.AddPicture('around', look.Around.SaveToString())
   s['look.hole'] := TextOfBox(look.Hole)
 
+// This text came when the mouse came
+const SURE := 100
+
 func TDeed.Hear(text: String; worth: Int; area: String)
   if text = '' then return
   if area != '' then self.HeardIn := area
@@ -1070,7 +1073,7 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
   if d.Seen != nil then
     var spot: TBox
     var text := self.FocusText(d.Seen, spot)
-    if text != '' then d.Hear(text, if(self.IsFresh(text, d.Land, d.Seen, d.Landed)) 4 else 1, if(spot.X2 > 0) TextOfBox(spot) else '')
+    if text != '' then d.Hear(text, if(self.IsFresh(text, d.Land, d.Seen, d.Landed)) SURE else 1, if(spot.X2 > 0) TextOfBox(spot) else '')
     if (d.After_ != nil) and (d.After_.Mouse.DistanceTo(d.From) < 25) and (d.After_.Time > d.Stop + 60) then
       text := self.FocusText(d.After_, spot)
       d.Hear(text, 2, if(spot.X2 > 0) TextOfBox(spot) else '')
@@ -1579,7 +1582,7 @@ func TFlowRecorder.TipsOfGame(alike: TSameStep)
     g.Heard := g.Step['look.says']
     g.Sure := self.IsFresh(g.Heard, g.Land, g.Seen, g.Landed)
     for(var i := 0; i < self.FSteps.Len(); i += 1) do
-      if self.FSteps[i] = g.Step then self.FOf[i].Hear(g.Heard, if(g.Sure) 4 else 1, g.Step['look.saysin'])
+      if self.FSteps[i] = g.Step then self.FOf[i].Hear(g.Heard, if(g.Sure) SURE else 1, g.Step['look.saysin'])
     if g.Sure then continue
     g.Step['look.says'] := ''
     g.Step['look.saysin'] := ''
@@ -2111,6 +2114,8 @@ func TFlowRecorder.TextsOf()
     s['as.texts'] := texts.Join('|')
     s['as.saysin'] := area
     if not self.Game or (s['look.kind'] = 'place') or (says != '') or (s['look.sign'] != '') then continue
+    // it said that already before the mouse came: the user is asked, but it is not taken for granted
+    if worth[0] < SURE then continue
     // it is the best guess, and the user is asked
     s['look.says'] := texts[0]
     s['look.saysin'] := area

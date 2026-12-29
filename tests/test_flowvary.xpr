@@ -83,6 +83,7 @@ if times != nil then
   sign := c.Step(times.Yes)
   figure := c.Step(sign.Yes)
   if figure.Kind.Name != 'click' then figure := c.Step(figure.Yes)
+  if times['count'].ToInt(0) < 9 then print kinds
   Check((times['count'] = '10') or (times['count'] = '9'), 'all the rounds are in it: ' + times['count'])
   Check((figure['look.kind'] = 'colour') and (figure['look.says'].StartsWith('Cast Wind Strike')), 'the figure is known by its colour, and by what is written about it: ' + figure['look.says'])
   var forms := FlowParts(figure['look.seen'], '|')
