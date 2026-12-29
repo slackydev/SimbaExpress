@@ -144,7 +144,7 @@ type
     private var FStirs: array of TStir
     private var FAll: array of TDeed          // what each step was made of, by its number
     private var FMouseAt, FMovedFrom: TPoint  // the way that the mouse is on, or was on the last time
-    private var FMoveStart, FMoveEnd, FSampled: Double
+    private var FMoveStart, FMoveEnd, FMoveUntil, FSampled: Double
     private var FSpeeds, FSways: array of Double   // of the mouse, as TTargetOptions counts them
     private var FWay: TPointArray             // that the mouse took
     private var FChars, FShifted, FAlted: array of String   // what a key types
@@ -340,15 +340,17 @@ func TFlowRecorder.Track(now: Double)
       self.FMovedFrom := self.FMouseAt
       self.FWay := []
       // a picture was taken just now: then it is not known when it began
-      self.FMoveStart := if(now - self.FSampled > 70) 0.0 else self.FSampled
+      self.FMoveStart := if(now - self.FSampled > 70) 0.0 else (now + self.FSampled) / 2
     self.FMouseAt := p
     self.FWay += p
     self.FMoveEnd := now
+    // it was seen now, and came there at some time since the last look
+    self.FMoveUntil := (now + self.FSampled) / 2
   self.FSampled := now
 
 func TFlowRecorder.TravelTo(place: TPoint; since: Double): Double
-  if (self.FMoveStart = 0) or (self.FMoveStart < since) or (self.FMoveEnd <= self.FMoveStart) then return 0
-  var took := self.FMoveEnd - self.FMoveStart
+  if (self.FMoveStart = 0) or (self.FMoveStart < since) or (self.FMoveUntil <= self.FMoveStart) then return 0
+  var took := self.FMoveUntil - self.FMoveStart
   Result := took / 1000
   var far := Hypot(Double(place.X - self.FMovedFrom.X), Double(place.Y - self.FMovedFrom.Y))
   // so long it takes with the usual speed, which is 10. A look around on the way is no speed
