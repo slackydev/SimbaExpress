@@ -2055,7 +2055,7 @@ func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Doub
     last := s.Time
   till := last - d.Stop
   // a slow machine sees less of it, but as long
-  return ((n > 3) or ((n > 1) and (till - began_ > 900))) and (d.Next.Time - last > 200)
+  return ((n > 3) or ((n = 3) and (till - began_ > 1400))) and (d.Next.Time - last > 200)
 
 func TFlowRecorder.WaitUntilDone(s: TFlowStep; deeds: array of TDeed; level: Double): Bool
   var began, pause, till: Double
