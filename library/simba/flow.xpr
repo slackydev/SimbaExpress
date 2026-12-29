@@ -126,6 +126,7 @@ type
     private var FTouched: TBox      // what was clicked: it changes under the mouse
     private var FWantsBefore: Bool  // somebody will ask what changed
     private var FDoneAt: Double     // when the last step was done
+    private var FWas: TSight        // the screen before that, if the step looked at it
     private var FReason: String     // why the step failed
     private var FStarted: array of Pointer
     private var FDeep: Int
@@ -210,6 +211,7 @@ func TFlow.See(area: TBox; whole: Bool = False): TSight
 func TFlow.LookOf(s: TFlowStep): TLook
 // Looks until it is there, and takes care of what is in the way
 func TFlow.Find(look: TLook; seconds: Double): Bool
+func TFlow.IsNew(look: TLook): Bool
 func TFlow.FindOnce(look: TLook; all: Bool = True): Bool
 // Not where it was the last time, or a little beside it
 func TFlow.IsReached(look: TLook): Bool
@@ -1050,6 +1052,18 @@ func TFlow.IsReached(look: TLook): Bool
   self.Focus()
   return False
 
+// The last step made it come, a moment ago. That can be over before the first look at it, and
+// it may be sliding in still
+func TFlow.IsNew(look: TLook): Bool
+  if (self.FWas = nil) or not (look.Kind in ['picture', 'text']) or (MarkTime() - self.FDoneAt > 2000) then return False
+  // the place as it was then: by now it may have slid on, and left it as empty as before
+  var all := self.FWas.Image.Bounds()
+  var b := look.Last.Box.Expand(6).Offset(-self.FWas.Offset.X, -self.FWas.Offset.Y).Clip(all)
+  if (b.Width < look.Last.Box.Width) or (b.Height < look.Last.Box.Height) then return True
+  var trust := look.Trust
+  Result := look.Matches(new TSight(self.FWas.Image.Copy(b), self.FWas.Offset + b.TopLeft), False).Len() = 0
+  look.Trust := trust
+
 func TFlow.Find(look: TLook; seconds: Double): Bool
   self.FReason := ''
   var stop := MarkTime() + seconds * 1000
@@ -1060,6 +1074,7 @@ func TFlow.Find(look: TLook; seconds: Double): Bool
     if self.FindOnce(look) then
       var b := look.Last.Box
       self.Tell_('found ' + b.X1.ToStr() + ',' + b.Y1.ToStr() + ',' + b.X2.ToStr() + ',' + b.Y2.ToStr())
+      if not look.Came then look.Came := self.IsNew(look)
       return True
     look.Came := True
     if MarkTime() >= stop then break
@@ -1865,6 +1880,7 @@ func TFlow.Next(s: TFlowStep): Int
     var did := self.Act(s)
     if s.Kind.Has('expect') or (s.Kind.Name in ['type', 'press', 'scroll', 'open', 'copy', 'change', 'still', 'busy', 'wait']) then self.FDoneAt := MarkTime()
     if did and (not checks or self.Expects(s, look)) then
+      self.FWas := self.FBefore
       if not waits then self.FBefore := nil
       self.FDone += s.Id
       if self.FDone.Len() > 50 then self.FDone.Delete(0)

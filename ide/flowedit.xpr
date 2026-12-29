@@ -17,9 +17,11 @@ import 'ide/settings.xpr' as *
 import 'ide/target.xpr' as *
 import 'ide/flowpick.xpr' as *
 import 'ide/flowshelf.xpr' as *
+import 'ide/flowwhat.xpr' as *
 import 'simba/flowchart.xpr' as *
 import 'simba/flowlogic.xpr' as *
 import 'simba/flowloop.xpr' as *
+import 'simba/flowoptions.xpr' as *
 {$jit max}
 
 type
@@ -53,6 +55,7 @@ type
     private var FOutside: Int                    // what was done in other windows than the target
     private var FOutsideOf: String
     private var FRecord, FRun, FStop, FUndo, FRedo, FStay: TCommand
+    private var FQuestion: TWindow           // that is open after a recording
     private var FShown: Int                  // the step at the right
     private var FAimer: TTargetButton
 
@@ -93,6 +96,12 @@ func TFlowEditor.ExpectForm(s: TFlowStep): TWidget
 func TFlowEditor.FormOf(o: TFlowStep; form: Int): TWidget
 func TFlowEditor.FormsWindow(): TWindow     // about what was not the same in all rounds. nil if there is nothing
 func TFlowEditor.AskForms()
+func TFlowEditor.ClicksWindow(): TWindow          // about each click that was recorded. nil if there is nothing
+func TFlowEditor.AskClicks()
+// One question at a time, and none while the screen is needed
+func TFlowEditor.Question_(w: TWindow)
+func TFlowEditor.EndQuestion()
+func TFlowEditor.WhatForm(s: TFlowStep): TWidget
 func TFlowEditor.LoopWindow(ids: array of Int): TWindow      // what the loop of these steps would be. nil if it cannot be one
 func TFlowEditor.MakeLoop()
 func TFlowEditor.LogicForm(s: TFlowStep; f: TFlowField): TWidget
@@ -593,7 +602,7 @@ func TFlowEditor.ShowStep()
   for var f in s.Kind.Fields do
     var field := self.FieldFor(s, f)
     if field != nil then self.FForm.Add(field)
-  if s['clue.picture'] != '' then self.FForm.Add(self.ClueForm(s))
+  if (s['clue.picture'] != '') and not (CanChoose(self.Chart, s) and s.Kind.Has('look')) then self.FForm.Add(self.ClueForm(s))
   elif s['look.sign'] != '' then self.FForm.Add(self.SignForm(s))
 
 func TFlowEditor.FieldFor(s: TFlowStep; f: TFlowField): TWidget
@@ -736,7 +745,8 @@ func TFlowEditor.LooksOf(s: TFlowStep): array of TWidget
   if names.Len() > 1 then
     Result.Append(Titled_('The object', Select(says, now).OnChange(lambda(i: Int)
       if i = 0 then self.Chart.Detach(s)
-      else self.Chart.Use(s, names[i])
+      // it can have another name by now
+      elif self.Chart.Object_(names[i]) != nil then self.Chart.Use(s, names[i])
       again())))
   if s['look.object'] = '' then
     if IsShown(s) and (s['look.kind'] != 'place') then
@@ -828,8 +838,54 @@ func TFlowEditor.FormsWindow(): TWindow
   return w
 
 func TFlowEditor.AskForms()
-  var w := self.FormsWindow()
-  if w != nil then w.Open()
+  self.Question_(self.FormsWindow())
+
+func TFlowEditor.AskClicks()
+  var w := self.ClicksWindow()
+  if w = nil then self.AskForms()
+  else self.Question_(w)
+
+func TFlowEditor.Question_(w: TWindow)
+  self.EndQuestion()
+  if w = nil then return
+  self.FQuestion := w
+  w.OnClose(lambda(): Bool
+    if self.FQuestion = w then self.FQuestion := nil
+    return True)
+  w.Open()
+
+func TFlowEditor.EndQuestion()
+  var w := self.FQuestion
+  self.FQuestion := nil
+  if w = nil then return
+  w.Hide()
+  w.Close()
+
+func TFlowEditor.ClicksWindow(): TWindow
+  return WhatWindow(self.Chart, lambda()
+    self.Rebuild()
+    self.Keep()
+    self.ShowShelf()
+    self.FShown := 0
+    self.ShowStep()
+    self.AskForms())
+
+// The ways to know it that the recorder has seen
+func TFlowEditor.WhatForm(s: TFlowStep): TWidget
+  var what := new TWhat(self.Chart, s)
+  var view := what.View(True)
+  var kind := what.Kind
+  what.OnChange := lambda()
+    var again := kind != what.Kind
+    var was := s['look.object']
+    what.Apply()
+    kind := what.Kind
+    self.Change_(s, 'title', s['title'])
+    if was != s['look.object'] then self.ShowShelf()
+    if not again then return
+    self.FShown := 0
+    self.win.After(1, addr(self.ShowStep))
+  return view
 
 // The same thing, a little lighter, or cut out a little larger
 func AlikePictures(a, b: String): Bool
@@ -968,6 +1024,8 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     case 'text':    has := s['look.text'] != ''
     case 'place':   has := s['look.x'] != '0'
   parts.Append(Text(title).Style('heading'))
+  var asked := (s.Kind.Name != 'object') and CanChoose(self.Chart, s)
+  if asked then parts.Append(self.WhatForm(s))
   if s.Kind.Name != 'object' then
     for var w in self.LooksOf(s) do parts.Append(w)
     if s['look.object'] != '' then return Column(parts).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line')
@@ -983,7 +1041,7 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
         if k != kind then order.Append(k)
       self.Point_(s, 'look', order, False, 3)),
     Button('Find it').Icon('search').Tip('Shows where it is on the screen now').OnClick(addr(self.Try_))]).Css('gap: 4'))
-  parts.Append(Titled_('Known by', self.Choice(s, 'look.kind', kinds, ['How it looks', 'Its colour', 'What it says', 'Only its place'], True)))
+  if not asked then parts.Append(Titled_('Known by', self.Choice(s, 'look.kind', kinds, ['How it looks', 'Its colour', 'What it says', 'Only its place'], True)))
   if kind = 'picture' then
     if has then
       for var p in FlowParts(s['look.picture'], '|') do parts.Append(self.PictureRow(s, 'look', p))
@@ -1056,7 +1114,7 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
           self.Keep()
           self.FShown := 0
           self.win.After(1, addr(self.ShowStep)))]).Css('gap: 6; align: stretch'))
-    parts.Append(Titled_('Only when this text shows up at the mouse', self.Line_(s, 'look.says', 'Empty if there is none')))
+    if not asked then parts.Append(Titled_('Only when this text shows up at the mouse', self.Line_(s, 'look.says', 'Empty if there is none')))
     parts.Append(Row([
       Text(if(s['look.area'] = '') 'Anywhere on the screen' else 'Only in a part of the screen').Style('muted').Grow(),
       if(s['look.area'] = '') Button('Only in a part ..').Style('plain').OnClick(lambda()
@@ -1296,6 +1354,7 @@ func TFlowEditor.MayClose(): Bool
       case 'Throw away': pass
       else return False
   if self.FScript != nil then self.FScript.Cancel()
+  self.EndQuestion()
   for(var i := _editors.High(); i >= 0; i -= 1) do
     if _editors[i] = self then _editors.Delete(i)
   self.FSettings.Save()
@@ -1679,7 +1738,7 @@ func TFlowEditor.Record_(game: Bool)
       self.PasteSteps(ordered.Save())
       self.ShowAim()
     self.FStatus.Text := 'Press Run to see it do the same'
-    self.AskForms())
+    self.AskClicks())
 
 func TFlowEditor.DoRun()
   if self.FScript != nil then return
@@ -1701,6 +1760,8 @@ func TFlowEditor.DoRun()
 
 func TFlowEditor.Begin_(args: array of String; bar: String; ended: TUIJob)
   if self.FScript != nil then return
+  // it would be in the way. It is asked again after the next recording
+  self.EndQuestion()
   if not FolderExists(self.FSettings.Folder) then MakeFolder(self.FSettings.Folder)
   var trying := (args.Len() > 0) and Begins(args[0], '--try=')
   var recording := (args.Len() > 0) and (args[0] = '--record')

@@ -52,7 +52,9 @@ const NL := Chr(10) + ''
 const HEAD := 'SimbaExpress flowchart 1'
 const MYSELF := 'Myself'         // the object that is the user, or what the user steers
 // These are pictures by their names
-const PICTURES := ['look.picture', 'expect.picture', 'clue.picture', 'look.sign', 'look.around', 'look.forms']
+const PICTURES := ['look.picture', 'expect.picture', 'clue.picture', 'look.sign', 'look.around', 'look.forms',
+  // the other ways to know it, see flowoptions.xpr
+  'as.shot', 'as.picture.picture', 'as.picture.around', 'as.picture.forms', 'as.colour.forms']
 // These a step can say otherwise than the object it uses
 const OWN := ['look.pick', 'look.area', 'look.near', 'look.spread', 'look.says', 'look.saysin']
 
