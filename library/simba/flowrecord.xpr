@@ -130,6 +130,8 @@ type
     private var FOf: array of TDeed // what each step was made of
     private var FGlances: array of TGlance
     private var FOwn: TColorArray
+    private var FLater: array of TFlowStep    // the other ways to know these are not made yet
+    private var FLaterOf: array of TDeed
     private var FAside: Bool        // it is about another way to know a thing, and not about the step
     private var FMade: Int          // so many deeds are steps now
     private var FDown: array of Int // keys
@@ -206,10 +208,14 @@ func TFlowRecorder.Make(d: TDeed)
 func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
 func TFlowRecorder.LookAs(d: TDeed; s: TFlowStep; only: String)
 func TFlowRecorder.Options(d: TDeed; s: TFlowStep)
+func TFlowRecorder.OptionsOf(i: Int)
+func TFlowRecorder.Waiting(): Int      // pixels that are kept for it
 func TFlowRecorder.PlaceFor(d: TDeed; s: TFlowStep)
 func TFlowRecorder.AnyColorFor(d: TDeed; s: TFlowStep)
 // What was written about the things, for the user to choose from
 func TFlowRecorder.TextsOf()
+// It was in the way of something, or its picture is a little late: but it is one of the others
+func TFlowRecorder.JoinOthers(s: TFlowStep; alike: TSameStep)
 func TFlowRecorder.ColorFor(d: TDeed; s: TFlowStep; loose: Int = 0): Bool
 func TFlowRecorder.TipOf(d: TDeed; s: TFlowStep; thing: TBox)
 func TFlowRecorder.TipsOfGame(alike: TSameStep)
@@ -1068,7 +1074,8 @@ func TFlowRecorder.LookFor(d: TDeed; s: TFlowStep)
     if (d.After_ != nil) and (d.After_.Mouse.DistanceTo(d.From) < 25) and (d.After_.Time > d.Stop + 60) then
       text := self.FocusText(d.After_, spot)
       d.Hear(text, 2, if(spot.X2 > 0) TextOfBox(spot) else '')
-  self.Options(d, s)
+  self.FLater += s
+  self.FLaterOf += d
 
 // All other ways to know the thing are kept, as only the user knows which one is meant
 func TFlowRecorder.Options(d: TDeed; s: TFlowStep)
@@ -1098,6 +1105,22 @@ func TFlowRecorder.Options(d: TDeed; s: TFlowStep)
     self.FOwn := own
     d.Alike := alike
     d.Side := side
+
+// It is the turn of one that was put off
+func TFlowRecorder.OptionsOf(i: Int)
+  var d := self.FLaterOf[i]
+  self.FFlow.Reader.Hurry(300)
+  self.Options(d, self.FLater[i])
+  self.FFlow.Reader.Hurry(0)
+  d.Rest := nil
+  d.Seen := nil
+  self.FLater.Delete(i)
+  self.FLaterOf.Delete(i)
+
+func TFlowRecorder.Waiting(): Int
+  for var d in self.FLaterOf do
+    if d.Seen != nil then Result += d.Seen.Image.Width * d.Seen.Image.Height
+    if d.Rest != nil then Result += d.Rest.Image.Width * d.Rest.Image.Height
 
 func TFlowRecorder.PlaceFor(d: TDeed; s: TFlowStep)
   // so far from the corner of its window
@@ -1719,10 +1742,12 @@ func TFlowRecorder.Make(d: TDeed)
       self.LookFor(d, s)
       s['dx'] := (d.Into.X - d.From.X).ToStr()
       s['dy'] := (d.Into.Y - d.From.Y).ToStr()
-  d.Rest := nil
   d.Land := nil
-  d.Seen := nil
   d.Prior := nil
+  // these are needed for the other ways to know it, for which there is time later
+  if (self.FLaterOf.Len() = 0) or (self.FLaterOf[self.FLaterOf.High()] != d) then
+    d.Rest := nil
+    d.Seen := nil
   d.After_ := nil
 
 // -- all of it -----------------------------------------------------------------------------------------
@@ -1763,6 +1788,8 @@ func TFlowRecorder.Run()
         self.FFlow.Reader.Hurry(300)
         self.Make(self.Deeds[self.FMade - 1])
         self.FFlow.Reader.Hurry(0)
+        while self.Waiting() > 60000000 do self.OptionsOf(0)
+      elif (self.FLater.Len() > 0) and (now - self.FLast > 900) then self.OptionsOf(0)
       else Sleep(6)
   finally
     __WatchInput(False)
@@ -1827,13 +1854,11 @@ func TFlowRecorder.Finish()
     return False
   // one that looks like the others by its colour is known by it as well
   if self.Game then
+    for(var i := self.FLater.High(); i >= 0; i -= 1) do
+      if self.FLater[i]['look.kind'] != 'colour' then self.OptionsOf(i)
     for var s in self.FSteps do
-      if not s.Kind.Has('look') or (s['look.kind'] in ['colour', '']) or not HasOption(self.Chart, s, 'colour') then continue
-      var o := OptionOf(self.Chart, s, 'colour')
-      for var b in self.FSteps do
-        if (b.Kind != s.Kind) or (b['look.kind'] != 'colour') or not Alike(o, b) then continue
-        UseOption(self.Chart, s, 'colour')
-        break
+      if s.Kind.Has('look') and not (s['look.kind'] in ['colour', '']) then self.JoinOthers(s, lambda(a, b: TFlowStep): Bool
+        return Alike(a, b))
   self.TipsOfGame(lambda(a, b: TFlowStep): Bool
     return Alike(a, b))
   self.SeenTwice(lambda(a, b: TFlowStep): Bool
@@ -1877,6 +1902,9 @@ func TFlowRecorder.Finish()
   FoldLoops(self.Chart, same, akin, agree)
   self.FGlances := []
   self.FAll := s_
+  // the other rounds are gone, only what is left is asked about
+  for(var i := self.FLater.High(); i >= 0; i -= 1) do
+    if self.Chart.Step(self.FLater[i].Id) = self.FLater[i] then self.OptionsOf(i)
   self.LearnTimes()
   self.TextsOf()
   Arrange(self.Chart)
@@ -2019,6 +2047,27 @@ func TFlowRecorder.LearnTimes()
     if s.Kind.Name != 'copy' then s['pause'] := UsualPause(pauses)
     // the user waited for it
     if s.Kind.Has('look') and (longest > 7) then s['wait'] := Min(300, Round(longest * 1.5) + 5).ToStr()
+
+func TFlowRecorder.JoinOthers(s: TFlowStep; alike: TSameStep)
+  if HasOption(self.Chart, s, 'colour') then
+    var o := OptionOf(self.Chart, s, 'colour')
+    for var b in self.FSteps do
+      if (b.Kind != s.Kind) or (b['look.kind'] != 'colour') or not alike(o, b) then continue
+      UseOption(self.Chart, s, 'colour')
+      return
+  // is there enough of the colour of another one at the mouse?
+  for var g in self.FGlances do
+    if g.Step != s then continue
+    var img := g.Seen.Image
+    var near := Box(g.Seen.Mouse, 18, 18).Clip(img.Bounds())
+    for var b in self.FSteps do
+      if (b.Kind != s.Kind) or (b['look.kind'] != 'colour') then continue
+      var look := LookFrom(self.Chart, b, 'look', nil)
+      var there := img.Finder.FindColor(look.Color, near).Len()
+      if (there < 25) or (there * 2 < look.Least) then continue
+      KeepOption(s, 'colour', b)
+      UseOption(self.Chart, s, 'colour')
+      return
 
 func TFlowRecorder.TextsOf()
   for var s in self.Chart.Steps do

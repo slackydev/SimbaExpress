@@ -92,6 +92,7 @@ if times != nil then
     var color := FlowParts(one, ',')[0].ToInt(0)
     blue := blue or (((color shr 16) and 255) > (color and 255) + 60)
   Check(blue, 'the blue coat is one of them: ' + figure['look.also'])
+  if sign['look.ask'] != '' then print sign['look.kind'], sign['look.color'], sign['look.tolerance'], sign['look.seen'], sign['look.also'], sign['look.says'], sign['as.texts']
   Check(sign['look.ask'] = '', 'the sign was the same each time: ' + sign['look.ask'])
   // only the loop, five times
   times['count'] := '5'

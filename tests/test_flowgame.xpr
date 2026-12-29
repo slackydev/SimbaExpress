@@ -87,7 +87,7 @@ Check((c.Steps.Len() = 3) and (click != nil) and (times != nil), 'three clicks a
 if (click = nil) or (times = nil) then
   // its window would cover those of the next test
   print told
-  for var s in c.Steps do print s.Kind.Name, s['look.kind'], s['look.color'], s['look.says']
+  for var s in c.Steps do print s.Kind.Name, s['look.kind'], s['look.color'], s['look.says'], s['as.colour.color'], s['as.colour.tolerance'], s['as.at']
   game.Terminate()
   Done()
 Check(click['look.kind'] = 'colour', 'it is known by its colour')
