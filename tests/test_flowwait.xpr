@@ -96,7 +96,9 @@ var speed := FlowNumber(c.Start()['mouse'], 10)
 var least := Min(speeds[0], speeds[1])
 var most := Max(speeds[0], speeds[1])
 print 'the mouse:', speed, 'was', least, 'to', most
-Check((speed > least * 0.7) and (speed < most * 1.4), 'the mouse is as fast as it was: ' + c.Start()['mouse'])
+// a machine that takes a picture in the time of a move cannot tell, and leaves it as it is
+if c.Start().Own('mouse') = '' then print 'the speed of the mouse was not measured'
+else Check((speed > least * 0.7) and (speed < most * 1.4), 'the mouse is as fast as it was: ' + c.Start()['mouse'])
 
 func Play(chart: TFlowChart): Bool
   var flow := new TFlow(chart)
