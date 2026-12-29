@@ -148,6 +148,7 @@ func TFlowEditor.ObjectRow(chart: TFlowChart; o: TFlowStep; click: TUIJob; menu:
 func TFlowEditor.NewObject(name: String)
 func TFlowEditor.KeepObjectIn(o: TFlowStep)
 func TFlowEditor.StepWith(kind, name: String)      // a new step that is about the object
+func TFlowEditor.RadiusField(s: TFlowStep): TWidget      // so far from the spot it may click
 func TFlowEditor.LooksOf(s: TFlowStep): array of TWidget
 
 // -- steps in steps: ide/flowrow.xpr shows them
@@ -910,6 +911,15 @@ func TFlowEditor.PictureRow(s: TFlowStep; name, picture: String): TWidget
 
 const WHICH_ONES := ['the best one', 'the largest', 'nearest to the mouse', 'nearest to the middle', 'nearest to Myself', 'the topmost', 'the leftmost', 'any of them']
 
+func TFlowEditor.RadiusField(s: TFlowStep): TWidget
+  var hint := if(s['look.kind'] = 'place') '2' else 'As much as fits on it'
+  // the step does not say it, but its object does
+  var o := self.Chart.Object_(s['look.object'])
+  if (o != nil) and (o['look.spread'] != '') then hint := o['look.spread'] + ', as it is said for the object'
+  var line := self.Line_(s, 'look.spread', hint)
+  line.Tip('So many pixels from the spot it can click, another one each time. 0 is always the same pixel')
+  return Titled_('Click radius, in pixels', line)
+
 // Which object it is about, and what the step says of it by itself
 func TFlowEditor.LooksOf(s: TFlowStep): array of TWidget
   var names := ['']
@@ -962,6 +972,7 @@ func TFlowEditor.LooksOf(s: TFlowStep): array of TWidget
       s.Forget('look.pick')
       self.Change_(s, 'title', s['title'])
     else self.Change_(s, 'look.pick', picks[i]))))
+  if s.Kind.Name in ['click', 'drag', 'scroll'] then Result.Append(self.RadiusField(s))
   Result.Append(Row([
     Text(if(s['look.area'] = '') 'Anywhere on the screen' else 'Only in a part of the screen').Style('muted').Grow(),
     if(s['look.area'] = '') Button('Only in a part ..').Style('plain').OnClick(lambda()
@@ -1245,7 +1256,7 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
           self.win.After(1, lambda()
             self.ShowGroup(s['look.group']))))
       if owner = nil then parts.Append(Titled_('If there are more of them, take', self.Choice(s, 'look.pick', WHICH_ONES, WHICH_ONES)))
-    parts.Append(Titled_('Click so far around the spot, in pixels', self.Line_(s, 'look.spread', 'As much as fits on it')))
+    parts.Append(self.RadiusField(s))
     parts.Append(Titled_('Only when this text shows up at the mouse', self.Line_(s, 'look.says', 'Empty if there is none')))
     return Column(parts).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line')
   var asked := (s.Kind.Name != 'object') and CanChoose(self.Chart, s)
@@ -1329,9 +1340,10 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
   if kind = 'place' then
     parts.Append(Row([Titled_('From the left', self.Line_(s, 'look.x', '0')).Grow(), Titled_('From the top', self.Line_(s, 'look.y', '0')).Grow()]))
     parts.Append(Titled_('Of the window', self.Line_(s, 'look.window', 'Empty is the whole screen')))
+    parts.Append(self.RadiusField(s))
     parts.Append(Text('It goes there without looking. It is better to say how the thing looks.').Style('hint'))
   else
-    parts.Append(Titled_('Click so far around the spot, in pixels', self.Line_(s, 'look.spread', 'As much as fits on it')))
+    parts.Append(self.RadiusField(s))
     var picks := WHICH_ONES
     parts.Append(Titled_('If there are more of them, take', self.Choice(s, 'look.pick', picks, picks)))
     var around := self.Chart.Picture(s['look.around'])

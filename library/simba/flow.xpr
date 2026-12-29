@@ -139,7 +139,8 @@ type
     private var FDone: array of Int // the last steps, the newest at the end
     private var FHost: TLogicHost
     private var FAt: TFlowStep
-    private var FBefore: TSight     // the screen, right before the click
+    private var FBefore: TSight     // the screen, right before the last step that did something
+    private var FHasBefore: Bool    // it was looked at. There may have been no window to see
     private var FTouched: TBox      // what was clicked: it changes under the mouse
     private var FWantsBefore: Bool  // somebody will ask what changed
     private var FDoneAt: Double     // when the last step was done
@@ -244,6 +245,8 @@ func TFlow.HasMoved(look: TLook; before: TSight): Bool
 // It is not where it was clicked, but at another place, with the same things around it
 func TFlow.SlidAway(look: TLook): Bool
 // So many seconds, by '0.3 - 0.5 - 1.2'. Most are near to the usual one, in the middle
+// How far from its spot it is clicked, another way each time
+func StrayFrom(look: TLook): TPoint
 func PauseFrom(text: String): Double
 // So many pixels are others in the second one. The box is not looked at, and counted from the screen
 func Shifted(a, b: TSight; without: TBox): Int
@@ -259,6 +262,12 @@ func Bustle(a, b: TImage): Double
 // The area goes along with look, if that moves
 func TFlow.IsDone(area: TBox; level, quiet, within, seconds: Double; look: TLook = nil): Bool
 // Something in there is not as it was before the last click
+// Its window is not there: it was closed, or is not open yet
+func TFlow.IsGone(): Bool
+// Another picture than before the last step that did something
+func TFlow.IsOther(area: TBox): Bool
+func TFlow.LookBefore(touched: TBox)
+func TFlow.WaitsForChange(): Bool          // some step of the chart does
 func TFlow.HasChanged(area: TBox; seconds: Double): Bool
 // Nothing in there moved for so long
 func TFlow.StandsStill(area: TBox; quiet, seconds: Double): Bool
@@ -708,7 +717,8 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   Result.Part := s[name + '.part']
   Result.Near := s[name + '.near']
   Result.Pick := s[name + '.pick']
-  Result.Spread := FlowNumber(s[name + '.spread'], 0)
+  // 0 is the spot itself, and not as much as fits
+  if s[name + '.spread'] != '' then Result.Spread := Max(0.1, FlowNumber(s[name + '.spread'], 0))
   Result.Window := s[name + '.window']
   Result.Title := s[name + '.title']
   Result.Over := s[name + '.over'] = 'yes'
@@ -1232,13 +1242,31 @@ const A_CARET := 60                     // so many pixels are no change
 
 func TFlow.HasChanged(area: TBox; seconds: Double): Bool
   var stop := MarkTime() + seconds * 1000
-  if self.FBefore = nil then
-    self.FBefore := self.See([0, 0, -1, -1])
-    self.FTouched := Box(__MousePosition(), 40, 40)
+  // no step has done anything yet
+  if not self.FHasBefore then self.LookBefore(Box(__MousePosition(), 40, 40))
   while True do
-    if Shifted(self.FBefore, self.See(area), self.FTouched) > A_CARET then return True
+    if self.IsOther(area) then return True
     if MarkTime() >= stop then return False
     Sleep(50)
+
+func TFlow.LookBefore(touched: TBox)
+  self.FBefore := if(self.IsGone()) nil else self.See([0, 0, -1, -1])
+  self.FHasBefore := True
+  self.FTouched := touched
+
+func TFlow.IsGone(): Bool
+  return self.IsAimed() and (self.Places().Len() = 0)
+
+func TFlow.IsOther(area: TBox): Bool
+  var gone := self.IsGone()
+  // the window is closed now, or it has come
+  if gone or (self.FBefore = nil) then return gone != (self.FBefore = nil)
+  return Shifted(self.FBefore, self.See(area), self.FTouched) > A_CARET
+
+func TFlow.WaitsForChange(): Bool
+  for var s in self.Chart.Steps do
+    if s.Kind.Name = 'change' then return True
+  return False
 
 func TFlow.StandsStill(area: TBox; quiet, seconds: Double): Bool
   var start := MarkTime()
@@ -1392,9 +1420,8 @@ func TFlow.GoTo(look: TLook)
 // it goes on to the next that looks like it
 // Another pixel of it each time, and most are near to the spot
 func StrayFrom(look: TLook): TPoint
-  var room := look.Last.Room
-  if look.Kind = 'place' then room := if(look.Spread > 0) look.Spread else 2.0
-  elif look.Spread > 0 then room := Min(room, look.Spread)
+  // what is set counts, also if it is more than what the thing has room for
+  var room := if(look.Spread > 0) look.Spread else if(look.Kind = 'place') 2.0 else look.Last.Room
   var far := RandomLeft(0.0, room)
   var turn := Random() * 2 * PI
   return [Int32(Round(Cos(turn) * far)), Int32(Round(Sin(turn) * far))]
@@ -1450,7 +1477,7 @@ func TFlow.PointAt(look: TLook; seconds: Double): Bool
     if not self.Find(look, seconds) then return False
     // a step before this one went there already, and has seen that it is the right one
     if (look.Kind = 'item') and (look.Beside = Point(0, 0)) and (look.Says = '') and look.Last.Box.Contains(__MousePosition()) then
-      if __MousePosition().DistanceTo(look.Last.Spot) <= Max(3.0, look.Last.Room) then return True
+      if __MousePosition().DistanceTo(look.Last.Spot) <= Max(3.0, Max(look.Last.Room, look.Spread)) then return True
     for(var again := 0; again < 4; again += 1) do
       // what has just come may slide in, and does not always begin with that at once
       self.Settle(look, (again > 0) or (look.Came and (look.Kind in ['picture', 'text'])))
@@ -1470,8 +1497,7 @@ func TFlow.Click(look: TLook; how: String; seconds: Double): Bool
   if not self.PointAt(look, seconds) then return False
   if self.FWantsBefore then
     // now, as the mouse has lit up what it went over
-    self.FBefore := self.See([0, 0, -1, -1])
-    self.FTouched := Box(look.Last.Spot, 40, 40)
+    self.LookBefore(Box(look.Last.Spot, 40, 40))
     if (look.Last.Box.Width < 420) and (look.Last.Box.Height < 130) then self.FTouched := self.FTouched.Combine(look.Last.Box.Expand(6))
   switch how of
     case 'only point at it': Sleep(60)
@@ -1747,7 +1773,7 @@ func TFlow.Act(s: TFlowStep): Bool
       if not self.HasChanged(area, Num('wait')) then
         self.FReason := 'Nothing changed'
         return False
-      if (s['then'] != 'go on at once') and not self.StandsStill(area, 0.2, 5) and self.Log then print '    It still moves, and I go on'
+      if (s['then'] != 'go on at once') and not self.IsGone() and not self.StandsStill(area, 0.2, 5) and self.Log then print '    It still moves, and I go on'
     case 'busy':
       if self.IsDone(self.WaitArea(s), Num('level'), Num('quiet'), Num('begin'), Num('wait'), if(s['where'] = 'at an object') self.LookOf(self.Chart.Object_(s['object'])) else nil) then return True
       self.FReason := 'It goes on and on'
@@ -1882,7 +1908,7 @@ func TFlow.Expects(s: TFlowStep; look: TLook): Bool
           self.FReason := 'It moved away before the click'
           return False
       case 'the screen changes':
-        if Shifted(self.FBefore, self.See([0, 0, -1, -1]), self.FTouched) > A_CARET then return True
+        if self.IsOther([0, 0, -1, -1]) then return True
       case 'a picture shows up':
         if self.FindOnce(other) then return True
       case 'a picture goes away':
@@ -1906,6 +1932,8 @@ func TFlow.Surprise(): Bool
     // its steps look for changes of their own
     var wants := self.FWantsBefore
     var before := self.FBefore
+    var had := self.FHasBefore
+    var touched := self.FTouched
     if self.Log then self.Say('  "' + s.Caption() + '" is there')
     self.Tell_('step ' + s.Id.ToStr())
     try
@@ -1915,6 +1943,8 @@ func TFlow.Surprise(): Bool
       self.FAt := at_
       self.FWantsBefore := wants
       self.FBefore := before
+      self.FHasBefore := had
+      self.FTouched := touched
     if at_ != nil then self.Tell_('step ' + at_.Id.ToStr())
     Sleep(150)
     return True
@@ -1955,8 +1985,10 @@ func TFlow.Do_(s, next: TFlowStep; inRow: Bool = False): Bool
   var tries := if(checks) Max(1, Round(FlowNumber(s['tries'], 3))) else 1
   var surprises := 0
   var n := 0
-  var waits := (next != nil) and (next.Kind.Name = 'change')
-  var wants := waits or (checks and (s['expect.kind'] = 'the screen changes'))
+  // "Wait for a change" is about the last step that did something, also if there are others in
+  // between that only wait or ask. A thing can be gone before the next step has its turn
+  var acts := s.Kind.Name in ['click', 'type', 'press', 'drag', 'scroll', 'open', 'copy', 'logic', 'chart']
+  var wants := (acts and self.WaitsForChange()) or (checks and (s['expect.kind'] = 'the screen changes'))
   if (s['pause'] != '') and (self.FDoneAt > 0) and (self.Pace = 'as the steps say') then
     // what it took to look and to wait is a part of it
     var left := PauseFrom(self.Fill(s['pause'])) * 1000 - (MarkTime() - self.FDoneAt)
@@ -1965,14 +1997,13 @@ func TFlow.Do_(s, next: TFlowStep; inRow: Bool = False): Bool
     n += 1
     // something that showed up can have been dealt with, with clicks of its own
     if s.Kind.Name != 'change' then self.FWantsBefore := wants
-    if wants then
-      self.FBefore := self.See([0, 0, -1, -1])
-      self.FTouched := Box(__MousePosition(), 40, 40)
+    if wants then self.LookBefore(Box(__MousePosition(), 40, 40))
     var did := self.Act(s)
     if s.Kind.Has('expect') or (s.Kind.Name in ['type', 'press', 'scroll', 'open', 'copy', 'change', 'still', 'busy', 'wait']) then self.FDoneAt := MarkTime()
     if did and (not checks or self.Expects(s, look)) then
-      self.FWas := self.FBefore
-      if not waits then self.FBefore := nil
+      self.FWas := if(wants or (s.Kind.Name = 'change')) self.FBefore else nil
+      // the next one waits for another change
+      if s.Kind.Name = 'change' then self.LookBefore([0, 0, -1, -1])
       // it cannot go back into the middle of a row
       if not inRow then self.FDone += s.Id
       if self.FDone.Len() > 50 then self.FDone.Delete(0)
@@ -1993,7 +2024,6 @@ func TFlow.Do_(s, next: TFlowStep; inRow: Bool = False): Bool
       self.Screen.MouseMove(look.Last.Spot + Point(Random(-60, 60), 70))
       continue
     break
-  self.FBefore := nil
   return False
 
 func TFlow.Next(s: TFlowStep): Int
@@ -2212,6 +2242,7 @@ func TFlow.Run(first: Int = 0): Bool
   var wrong := self.Chart.Problems(spots)
   if wrong.Len() > 0 then raise new EFlowError(wrong.Join(#10))
   self.Focus()
+  self.FHasBefore := False
   try
     self.Walk(if(first != 0) first else self.Chart.Start().Id)
     return True
