@@ -46,6 +46,7 @@ type
     var Mouse: TPoint
     var Title: String               // of the window that the mouse was on
     var Window: TBox
+    var Inside: Bool                // that window is one to record in
 
   // What changed on the screen from one picture to the next
   TStir = class
@@ -294,6 +295,7 @@ func TFlowRecorder.Shoot()
   var w := __RootWindow(__WindowAt(f.Mouse, self.FHidden))
   f.Title := __WindowTitle(w)
   f.Window := __WindowBounds(w)
+  f.Inside := self.FFlow.IsMine(w)
   self.FFrames += f
   self.Stir()
   if self.FFrames.Len() > 20 then self.Thin()
@@ -783,7 +785,10 @@ func TFlowRecorder.Took(e: array of Int32; now: Double)
     case 1:
       if (self.FHidden != 0) and (__WindowPID(__WindowAt(place, 0)) = self.FHidden) then return
       if self.FHeld != nil then return
-      if self.IsOutside(__WindowAt(place, self.FHidden)) then return
+      // the click can have closed its window before this is looked at: then what was seen there counts
+      var newest := self.FrameBefore(time)
+      var inside := (newest != nil) and newest.Inside and (Hypot(Double(newest.Mouse.X - place.X), Double(newest.Mouse.Y - place.Y)) < 25)
+      if not inside and self.IsOutside(__WindowAt(place, self.FHidden)) then return
       var last := self.Last()
       if (last != nil) and (last.Kind = 'click') and (last.Button = e[2]) and (time - last.Stop < 420) and
          (Abs(place.X - last.From.X) < 6) and (Abs(place.Y - last.From.Y) < 6) then
@@ -2037,16 +2042,20 @@ func TFlowRecorder.BusyLevel(): Double
 
 func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Double): Bool
   var n := 0
+  var began_ := 0.0
   var last := 0.0
   if d.Next = nil then return False
   for var s in d.Stirs do
     if s.Middle < level then continue
     n += 1
-    if n = 1 then began := Max(began, s.From - d.Stop)
+    if n = 1 then
+      began_ := s.From - d.Stop
+      began := Max(began, began_)
     else pause := Max(pause, s.From - last)
     last := s.Time
   till := last - d.Stop
-  return (n > 3) and (d.Next.Time - last > 200)
+  // a slow machine sees less of it, but as long
+  return ((n > 3) or ((n > 1) and (till - began_ > 900))) and (d.Next.Time - last > 200)
 
 func TFlowRecorder.WaitUntilDone(s: TFlowStep; deeds: array of TDeed; level: Double): Bool
   var began, pause, till: Double
