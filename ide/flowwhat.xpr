@@ -119,6 +119,8 @@ func TWhat.Apply()
   self.ApplyTo(self.Step)
 
 func TWhat.ApplyTo(s: TFlowStep)
+  // it was removed meanwhile
+  if self.Chart.Step(s.Id) != s then return
   ChooseOption(self.Chart, s, self.Kind, self.Text)
   if self.Nothing then ExpectNothing(self.Chart, s)
 

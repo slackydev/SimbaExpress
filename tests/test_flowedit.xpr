@@ -292,7 +292,7 @@ chooser.Rebuild(True)
 Expect((clicked[0]['look.object'] = 'Mine Rocks') and (clicked[2]['look.object'] = 'Attack Goblin'), 'what it says is the name of the object')
 var lit := OptionPicture(chooser.Chart, clicked[0], 'colour')
 Expect(((Int(lit.Pixels[16, 3]) and $FFFFFF) = $A86040) and ((Int(lit.Pixels[3, 3]) and $FFFFFF) != $306020), 'only what has the colour is lit up')
-var what := chooser.AskWhat()
+var what := chooser.ClicksWindow()
 what.Render(1)
 func ButtonsNamed(w: TWidget; caption: String): array of TButton
   if (w is TButton) and (TButton(w).Caption = caption) then Result.Append(TButton(w))
@@ -324,7 +324,7 @@ Expect((clicked[0]['look.object'] = 'Walk here') and (clicked[1]['look.object'] 
 Expect((clicked[2]['look.kind'] = 'picture') and (chooser.Chart.Picture(clicked[2]['look.picture']) != '') and (clicked[2]['look.dx'] = '1') and (clicked[2]['look.says'] = 'Attack Goblin'), 'a picture, with the same text')
 Expect((clicked[2]['look.object'] = '') and (chooser.Chart.Object_('Attack Goblin') = nil), 'which is no object any more')
 Expect((clicked[3]['look.kind'] = 'place') and (clicked[3]['look.x'] = '120'), 'a pixel')
-Expect(chooser.AskWhat() = nil, 'it was answered')
+Expect(chooser.ClicksWindow() = nil, 'it was answered')
 // and it can be changed later, also after it was saved
 var stored := new Model::TFlowChart()
 stored.Load(chooser.Chart.Save())
