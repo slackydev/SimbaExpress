@@ -1046,6 +1046,7 @@ func TFlowEditor.Question_(w: TWindow)
   w.OnClose(lambda(): Bool
     if self.FQuestion = w then self.FQuestion := nil
     return True)
+  w.Kind(EWindowKind.Tool, self.win)
   w.Open()
 
 func TFlowEditor.EndQuestion()
