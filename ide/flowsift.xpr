@@ -1,0 +1,123 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What the filters of a flowchart find in a picture of the screen, for the preview of the
+  editor. It is between the two: the points and pictures of scripts are not those of windows.
+*)
+unit IDEFlowSift
+
+interface
+{$hints off}
+import 'simba/flowchart.xpr' as *
+import 'simba/flowfilter.xpr' as Filters
+import 'simba/points.xpr' as Points
+import 'simba/image.xpr' as Images
+
+type
+  // One thing, in places of the picture
+  TSifted = class
+    var X1, Y1, X2, Y2: Int
+    var Step: Int                  // that turned it down, or 0 if it is left
+    var What: String               // why
+    var Pixels: Int
+    private var FPoints: Points::TPointArray
+    // 'short side', 'long side', 'width' or 'height'
+    func Size(what: String): Double
+      return Filters::Measure(self.FPoints, what)
+    // so much of its outline, in %
+    func Filled(): Double
+      return self.FPoints.Density() * 100
+    func SetPoints(p: Points::TPointArray)
+      self.FPoints := p
+
+  TSifting = class
+    var Things: array of TSifted
+    var Left: array of Int         // so many are left by each step, -1 if it was not asked
+    var Marks: array of Int32      // the pixels of what is left: y * width + x
+    var Reason: String             // why there is nothing
+    func Count(): Int              // of what is left
+      Result := 0
+      for var t in self.Things do
+        if t.Step = 0 then Result += 1
+
+// The row up to its step at the place upto. The picture is at ox, oy of the screen, and the
+// mouse at mx, my
+func Sift(chart: TFlowChart; row: array of TFlowStep; upto: Int; pixels: array of UInt32; width, height: Int32; ox, oy, mx, my, whole: Int): TSifting
+
+implementation
+{$hints off}
+
+type
+  // Where the things are that others are measured from, on the screen. (A lambda cannot hold
+  // the picture: TImage is another class for windows)
+  TPlaces = class
+    var Chart: TFlowChart
+    var Image: Images::TImage
+    var Corner, Mouse: Points::TPoint
+    func Find(name: String): Points::TPoint
+      if name = 'the mouse' then return self.Mouse
+      Result := Points::Point(self.Corner.X + self.Image.Width div 2, self.Corner.Y + self.Image.Height div 2)
+      if name = 'the middle' then return Result
+      // an object that is known by its colour
+      var o := self.Chart.Object_(name)
+      if (o = nil) or (o['look.kind'] != 'colour') or (o['look.color'] = '') then return Result
+      var find := new TFlowStep()
+      find.Kind := FlowKind('color')
+      find['look.object'] := name
+      var near := new TFlowStep()
+      near.Kind := FlowKind('cluster')
+      near['gap'] := '5'
+      var best := new TFlowStep()
+      best.Kind := FlowKind('pick')
+      var sieve := new Filters::TSieve(self.Chart, self.Image, self.Corner, nil)
+      var found := sieve.Run([find, near, best])
+      if found.Len() > 0 then
+        Result := found[0].Mean()
+        Result.X += self.Corner.X
+        Result.Y += self.Corner.Y
+
+func Sift(chart: TFlowChart; row: array of TFlowStep; upto: Int; pixels: array of UInt32; width, height: Int32; ox, oy, mx, my, whole: Int): TSifting
+  Result := new TSifting()
+  for(var i := 0; i < row.Len(); i += 1) do Result.Left.Append(-1)
+  if (width < 1) or (height < 1) then return Result
+  // what clicks is not done here, and nothing that comes after it is known
+  var ask: array of TFlowStep
+  for(var i := 0; (i < row.Len()) and (i <= upto); i += 1) do
+    if not chart.IsFilter(row[i]) then break
+    ask.Append(row[i])
+  if ask.Len() = 0 then
+    Result.Reason := 'There is no filter yet. "Find a colour" is the first one'
+    return Result
+  var wrong := ''
+  chart.Through(ask, 'screen', lambda(s: TFlowStep; what: String)
+    if wrong = '' then wrong := s.Caption() + ': ' + what)
+  if wrong != '' then
+    Result.Reason := wrong
+    return Result
+  var img := new Images::TImage(width, height)
+  img.P.Pixels := pixels
+  var corner := Points::Point(Int32(ox), Int32(oy))
+  var places := new TPlaces()
+  places.Chart := chart
+  places.Image := img
+  places.Corner := corner
+  places.Mouse := Points::Point(Int32(mx), Int32(my))
+  var sieve := new Filters::TSieve(chart, img, corner, addr(places.Find))
+  sieve.Trace := True
+  sieve.Whole := whole
+  var left := sieve.Run(ask)
+  for(var i := 0; i < ask.Len(); i += 1) do Result.Left[i] := sieve.Left[i]
+  Result.Reason := sieve.Reason
+  for var f in sieve.Fates do
+    var t := new TSifted()
+    t.X1 := f.Box.X1 - ox
+    t.Y1 := f.Box.Y1 - oy
+    t.X2 := f.Box.X2 - ox
+    t.Y2 := f.Box.Y2 - oy
+    t.Step := f.Step
+    t.What := f.What
+    t.Pixels := f.Thing.Len()
+    t.SetPoints(f.Thing)
+    Result.Things.Append(t)
+  for var tpa in left do
+    for var p in tpa do Result.Marks.Append(p.Y * width + p.X)

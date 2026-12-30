@@ -29,7 +29,9 @@ func Clicks(): String
     if s.Kind.Name = 'click' then Result += s['look.window'] + s['look.title'] + ' '
 
 // each part begins when the recording before it has ended
+// The hand waits until the recorder has started, however long that takes
 var part := 0
+var go := ''
 var since := MarkTime()
 func Hand(args: array of String)
   var all := ['--run', 'tests/flow/hand.xpr']
@@ -37,7 +39,10 @@ func Hand(args: array of String)
   StartProcess(ThisProgram(), all, '.')
 
 func Next()
-  ref part, since, letter
+  ref part, since, letter, go
+  if (go != '') and ed.Records then
+    WriteFile(go, 'go')
+    go := ''
   if MarkTime() - since > 60000 then
     Expect(False, 'part ' + part.ToStr() + ' comes to an end')
     ed.win.Close()
@@ -50,12 +55,14 @@ func Next()
       ed.AimAt(letter)
       // the bar is at the right of the top, with its button at the right
       var desk := WindowArea(DesktopWindow())
-      Hand(['200,200', (desk.X2 - 46).ToStr() + ',30'])
+      go := folder + '/go1'
+      Hand(['wait:' + go, '200,200', (desk.X2 - 46).ToStr() + ',30'])
       ed.Record_(False)
     case 1:
       if ed.IsBusy() then return
       Expect(Clicks() = 'Letter ', 'the click in the target, and not that on the button: ' + Clicks())
-      Hand(['200,200', '200,220', 'F8'])
+      go := folder + '/go2'
+      Hand(['wait:' + go, '200,200', '200,220', 'F8'])
       ed.Record_(True)
     case 2:
       if ed.IsBusy() then return

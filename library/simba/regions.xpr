@@ -67,6 +67,11 @@ func TRegions.Drawn(p: TPoint): TBox
 // What touches is one thing
 func TRegions.Groups(least, most: Int32): array of TBox
 
+// The whole things that the points are on: for each the outermost region that has so much of
+// itself in them (0..1), with all that lies on it. The ground is none. With share 0 the points
+// do not matter
+func TRegions.Things(points: TPointArray; share: Double; least, most: Int): T2DPointArray
+
 // The thing at a place that has a fill or a frame of its own: a button, not its letters.
 // quick: about where it is, in a fifth of the time
 func ObjectAt(img: TImage; p: TPoint; ref box: TBox; quick: Bool = False): Bool
@@ -291,6 +296,54 @@ func TRegions.Groups(least, most: Int32): array of TBox
           todo[many] := Int32(v * w + u)
           many += 1
     if (many >= 40) and (b.Width >= least) and (b.Height >= least) and (b.Width <= most) and (b.Height <= most) then Result += b.Offset(self.Part.TopLeft)
+
+func TRegions.Things(points: TPointArray; share: Double; least, most: Int): T2DPointArray
+  var n := self.Items.Len()
+  var w := self.FWidth
+  var h := self.FHeight
+  var all, hit: array of Int               // pixels of it, with what lies on it
+  all.SetLen(n)
+  hit.SetLen(n)
+  for(var i := 0; i < n; i += 1) do all[i] := self.Items[i].Area
+  for var p in points do
+    if not self.Part.Contains(p) then continue
+    var id := Int(self.FLabels[(p.Y - self.Part.Y1) * w + p.X - self.Part.X1])
+    if id >= 0 then hit[id] += 1
+  // from the top down, each adds to the one that it lies on
+  var top := 0
+  for var o in self.Items do top := Max(top, o.Z)
+  for(var z := top; z > 0; z -= 1) do
+    for(var i := 0; i < n; i += 1) do
+      if (self.Items[i].Z != z) or (self.Items[i].Parent < 0) then continue
+      all[self.Items[i].Parent] += all[i]
+      hit[self.Items[i].Parent] += hit[i]
+  var mine: array of Int                   // which thing it is a part of, or -1
+  mine.SetLen(n)
+  for(var i := 0; i < n; i += 1) do mine[i] := -1
+  for(var z := 0; z <= top; z += 1) do
+    for(var i := 0; i < n; i += 1) do
+      if self.Items[i].Z != z then continue
+      var up := self.Items[i].Parent
+      if (up >= 0) and (mine[up] >= 0) then
+        mine[i] := mine[up]
+        continue
+      if self.Items[i].AtBorder or (all[i] < least) or (all[i] > most) or (hit[i] < share * all[i]) then continue
+      mine[i] := Result.Len()
+      var fresh: TPointArray
+      Result.Append(fresh)
+  if Result.Len() = 0 then return Result
+  // its pixels, and the edges beside them. A dark line around it is an edge
+  for(var y := 0; y < h; y += 1) do
+    for(var x := 0; x < w; x += 1) do
+      var id := Int(self.FLabels[y * w + x])
+      var it := -1
+      if id >= 0 then it := mine[id]
+      else
+        for(var v := Max(0, y - 1); (it < 0) and (v <= Min(h - 1, y + 1)); v += 1) do
+          for(var u := Max(0, x - 1); (it < 0) and (u <= Min(w - 1, x + 1)); u += 1) do
+            var o := Int(self.FLabels[v * w + u])
+            if o >= 0 then it := mine[o]
+      if it >= 0 then Result[it].Append(Point(Int32(x + self.Part.X1), Int32(y + self.Part.Y1)))
 
 func TRegions.Topmost(p: TPoint): Int
   var x := Int(p.X - self.Part.X1)

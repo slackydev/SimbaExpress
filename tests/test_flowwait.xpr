@@ -56,7 +56,15 @@ func Started(): Bool
 Check(WaitUntil(lambda(): Bool => Started(), 50, 60000), 'the recorder starts')
 Sleep(500)
 desk.Options.MouseSpeed := 20
-desk.MouseMove(In_(50, 35))
+// how fast that was: a machine with a lot to do is slower than what it is told
+var speeds: array of Double
+func Go(place: TPoint)
+  ref desk, speeds
+  var far := desk.MouseXY.DistanceTo(place)
+  var began := MarkTime()
+  desk.MouseMove(place)
+  speeds += (30 + far * 0.67) / (MarkTime() - began) * 10
+Go(In_(50, 35))
 Sleep(200)
 desk.MouseClick()
 Sleep(2800)
@@ -64,7 +72,7 @@ Sleep(2800)
 desk.Options.KeyPressMin := 60
 desk.KeySend('abc')
 Sleep(400)
-desk.MouseMove(In_(54, 170))
+Go(In_(54, 170))
 Sleep(200)
 desk.MouseClick()
 Sleep(500)
@@ -85,7 +93,12 @@ while at_ != nil do
   at_ := c.Step(at_.Yes)
 Check(kinds = 'click change type click ', 'it waits for the menu before it types: ' + kinds)
 var speed := FlowNumber(c.Start()['mouse'], 10)
-Check((speed > 12) and (speed < 32), 'the mouse is as fast as it was: ' + c.Start()['mouse'])
+var least := Min(speeds[0], speeds[1])
+var most := Max(speeds[0], speeds[1])
+print 'the mouse:', speed, 'was', least, 'to', most
+// a machine that takes a picture in the time of a move cannot tell, and leaves it as it is
+if c.Start().Own('mouse') = '' then print 'the speed of the mouse was not measured'
+else Check((speed > least * 0.7) and (speed < most * 1.4), 'the mouse is as fast as it was: ' + c.Start()['mouse'])
 
 func Play(chart: TFlowChart): Bool
   var flow := new TFlow(chart)
@@ -113,6 +126,71 @@ desk.MouseTeleport([1000, 700])
 Play(c)
 Check(Told() = 'start | found', 'it is clicked when it stands still: ' + Told())
 slow.Terminate()
+
+// -- what changed before the wait for it had its turn --------------------------------------
+
+func Quick(title: String)
+  ref c
+  // the menu is there after half a second, and it waits for the change long after that
+  var chart := new TFlowChart()
+  chart.Load(c.Save())
+  chart.Start()['window'] := title
+  var one := chart.Step(chart.Start().Yes)
+  var two := chart.Step(one.Yes)
+  var pause := chart.Add('wait', 0, 0)
+  pause['seconds'] := '2'
+  var there := chart.Add('change', 0, 0)
+  there['wait'] := '2'
+  one.Yes := pause.Id
+  pause.Yes := there.Id
+  there.Yes := two.Id
+  // the last click closes the window
+  var again := chart.Add('wait', 0, 0)
+  again['seconds'] := '1'
+  var gone := chart.Add('change', 0, 0)
+  gone['wait'] := '2'
+  two.Yes := again.Id
+  again.Yes := gone.Id
+  slow := Slow(50)
+  desk.MouseTeleport([1000, 700])
+  Check(Play(chart), 'a change that is over already is seen, target "' + title + '"')
+  Check(Told() = 'start | found', 'all of it was done: ' + Told())
+  slow.Terminate()
+Quick('')
+Quick('Slow menu')
+
+// two waits are about two changes: nothing happens after the menu
+var twice := new TFlowChart()
+twice.Load(c.Save())
+var opens := twice.Step(twice.Start().Yes)
+var once := twice.Add('change', 0, 0)
+var other := twice.Add('change', 0, 0)
+other['wait'] := '1'
+opens.Yes := once.Id
+once.Yes := other.Id
+var never := twice.Add('stop', 0, 0)
+other.No := never.Id
+slow := Slow(50)
+desk.MouseTeleport([1000, 700])
+Play(twice)
+Check(Told() = 'start', 'the second one does not see the first change again: ' + Told())
+slow.Terminate()
+
+// -- how far from the spot it is clicked ----------------------------------------------------
+
+func Farthest(spread: String): Double
+  var s := new TFlowStep()
+  s.Kind := FlowKind('click')
+  s['look.kind'] := 'place'
+  s['look.spread'] := spread
+  var look := LookFrom(c, s, 'look', nil)
+  look.Last.Room := 3
+  for(var i := 0; i < 400; i += 1) do
+    var p := StrayFrom(look)
+    Result := Max(Result, Hypot(Double(p.X), Double(p.Y)))
+Check(Farthest('0') = 0, 'always the same pixel')
+Check((Farthest('') > 0.9) and (Farthest('') < 3), 'a little: ' + Farthest('').ToStr())
+Check((Farthest('30') > 12) and (Farthest('30') < 31), 'as far as it is set: ' + Farthest('30').ToStr())
 
 // -- as long as something is going on in the middle ----------------------------------------
 
