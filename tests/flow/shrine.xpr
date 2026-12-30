@@ -1,0 +1,62 @@
+// A little world for test_flowfind.xpr: three shrines that look the same, bars of the same silver,
+// planks of the same wood, and a flag at one of the shrines. A click on the shrine at the flag has
+// both go to another place. It writes down what was clicked.
+//   shrine.xpr <log> <x> <y>
+{$hints off}
+import 'system/ui.xpr' as *
+{$jit max}
+
+var path := __Arg(__ArgCount() - 2)
+var win := Window('Shrine', 640, 480)
+win.PlaceAt(StrToInt(__Arg(__ArgCount() - 1), 0), StrToInt(__Arg(__ArgCount()), 0))
+
+var log := ''
+func Note(s: String)
+  ref log
+  log += s + Chr(10)
+  WriteFile(path, log)
+
+const PLACES: array[0..3] of TPoint := [[120, 110], [500, 130], [330, 330], [90, 390]]
+var at_ := 0                        // the one at the flag. The next one is empty
+var done := 0
+var ground := new TImage(320, 240)
+for(var y := 0; y < 240; y += 1) do
+  for(var x := 0; x < 320; x += 1) do
+    var n := Random(0, 26)
+    ground.Pixels[x, y] := ((50 + n) shl 16) or ((92 + n) shl 8) or (38 + n div 2)
+
+type
+  TWorld = class(TWidget)
+    @override
+    func Paint(c: TCanvas)
+      ref at_, done, ground
+      c.Draw(ground, 0, 0, 640, 480)
+      c.Rect(230, 60, 90, 8, $C0C4CC)
+      c.Rect(560, 380, 40, 40, $70421F)
+      if done >= 3 then return
+      for(var i := 0; i < 4; i += 1) do
+        if i = (at_ + 1) % 4 then continue
+        var p := PLACES[i]
+        c.Rect(p.x - 20, p.y - 26, 40, 52, $C0C4CC)
+        c.Rect(p.x - 14, p.y - 20, 28, 40, $70421F)
+        c.Circle(p.x, p.y, 6, $2A48D0)
+      var f := PLACES[at_]
+      c.Rect(f.x + 38, f.y - 34, 3, 50, $3A2417)
+      c.Rect(f.x + 41, f.y - 34, 24, 15, $D82028)
+    @override
+    func Input(e: TInputEvent)
+      ref at_, done
+      if (e.Kind != EEvent.MouseDown) or (done >= 3) then return
+      for(var i := 0; i < 4; i += 1) do
+        if i = (at_ + 1) % 4 then continue
+        if (Abs(e.Pos.x - PLACES[i].x) > 20) or (Abs(e.Pos.y - PLACES[i].y) > 26) then continue
+        Note(if(i = at_) 'the one' else 'another one')
+        if i = at_ then
+          at_ := (at_ + 1) % 4
+          done += 1
+        return
+      Note('beside it')
+var world := new TWorld()
+win.Content(world.Css('width: 640; height: 480').Style('full'))
+win.Every(30, addr(world.Repaint))
+win.Run()

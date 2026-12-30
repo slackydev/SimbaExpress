@@ -60,6 +60,9 @@ func __WindowTitle(w: TWindowHandle): String
 func __WindowClass(w: TWindowHandle): String
 @native('!host::WindowPID')
 func __WindowPID(w: TWindowHandle): Int32
+// without its title and its frame
+@native('!host::WindowInner')
+func __WindowInner(w: TWindowHandle): TBox
 @native('!host::WindowBounds')
 func __WindowBounds(w: TWindowHandle): TBox
 @native('!host::MoveWindow')

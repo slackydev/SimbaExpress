@@ -96,7 +96,7 @@ func Likeness_(chart: TFlowChart; a, b: TFlowStep; alike: TAlikePicture): Int
     case 'press':  return if(a['keys'] = b['keys']) 3 else 0
     case 'scroll': return if(a['steps'] = b['steps']) 3 else 0
     case 'open':   return if(a['what'] = b['what']) 3 else 0
-    case 'click':
+    case 'click', 'find':
       if a['button'] != b['button'] then return 0
   if a.Kind.Has('look') then
     if (a['look.object'] != '') and (a['look.object'] = b['look.object']) then return 3

@@ -28,6 +28,8 @@ import 'simba/reading.xpr' as *
 import 'simba/misc.xpr' as *
 import 'simba/ocr.xpr' as *
 import 'simba/regions.xpr' as *
+import 'simba/objects.xpr' as *
+import 'simba/flowobject.xpr' as *
 {$jit max}
 
 type
@@ -53,7 +55,7 @@ type
 
   // What a step looks for
   TLook = class
-    var Kind: String                // picture, colour, text or place. item: what "For each" is at, group: what the steps of a group find
+    var Kind: String                // picture, colour, object, text or place. item: what "For each" is at, group: what the steps of a group find
     var Seek: TSeekProc             // finds an item or a group
     var Pictures: array of TImage   // it can look like any of these
     var Match: Double
@@ -63,6 +65,8 @@ type
     var Gap: Int32                  // and so far apart they still belong together
     var Dense: TReach               // so much of its hull is filled, 0..1
     var Short, Long: TReach         // the sides of the smallest box around it, turned as it is
+    var Known: TKnownObject         // its colours, and what is near it
+    var Whole: Bool                 // it looks everywhere, and not at a part around the last place
     var Text: String
     var Part: String                // if the text is 'a part of it', 'all of it', 'its begin' or 'its end'
     var Near: String
@@ -438,6 +442,17 @@ func TLook.Points(img: TImage; area: TBox): TPointArray
   // two shades that are near to each other find the same pixels
   return Result.Unique()
 
+func FindKnown(img: TImage; look: TLook): array of TFound
+  var s := SeenPixels(img.P.Pixels, img.Width, img.Height)
+  for var o in look.Known.Find(s, look.Whole) do
+    if o.Match < look.Match then break
+    var f: TFound
+    f.Box := o.Box
+    f.Spot := o.Spot
+    f.Match := o.Match
+    f.Room := RoomOn(o.Points, f.Spot)
+    Result += f
+
 func FoundFrom(tpa: TPointArray): TFound
   Result.Box := tpa.Bounds()
   // on it, even if there is a hole in the middle
@@ -706,6 +721,10 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
     var all := ColorsOf(s, name)
     Result.Color := all[0]
     Result.Also := all[1..all.Len()]
+  if Result.Kind = 'object' then
+    if s[name + '.color'] = '' then raise new EFlowError('It was not shown what to look for')
+    Result.Known := KnownFrom(s, name)
+    Result.Match := FlowNumber(s[name + '.sure'], 60) / 100
   Result.Least := Int32(Round(FlowNumber(s[name + '.least'], 20)))
   Result.Short := ReachFrom(s[name + '.short'])
   Result.Long := ReachFrom(s[name + '.long'])
@@ -802,7 +821,7 @@ func TLook.Tells(sight: TSight; found: array of TFound): array of Double
   if (who.Len() > 2) and (Result[best] > 0.95) and (second < 0.7) then Result[best] := 4
 
 func TLook.IsPoints(): Bool
-  return self.Kind in ['colour', 'item', 'group']
+  return self.Kind in ['colour', 'object', 'item', 'group']
 
 func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
   var found: array of TFound
@@ -836,6 +855,7 @@ func TLook.Matches(sight: TSight; all: Bool = True): array of TFound
       elif found.Len() > 0 then
         self.FTry := 0
     case 'colour': found := FindBlobs(sight.Image, self)
+    case 'object': found := FindKnown(sight.Image, self)
     case 'group':  found := self.Seek(sight)
     case 'item':
       // the one that is where it was, or not far from there
@@ -1082,7 +1102,9 @@ func TFlow.FindOnce(look: TLook; all: Bool = True): Bool
   look.Text := self.Fill(text)
   var sight := self.See(area)
   var found: array of TFound
+  look.Whole := True
   if sight != nil then found := look.Matches(sight, all)
+  look.Whole := False
   look.Text := text
   if found.Len() = 0 then return False
   if all and (look.Trust = 0) then
@@ -1785,6 +1807,9 @@ func TFlow.Act(s: TFlowStep): Bool
       if self.Log and (s.No = 0) then print '    It still moves, and I go on'
       return s.No = 0
     case 'there': return self.Find(self.LookOf(s), Num('wait'))
+    case 'find':
+      if s['button'] = 'nothing, only look' then return self.Find(self.LookOf(s), Num('wait'))
+      return self.Click(self.LookOf(s), s['button'], Num('wait'))
     case 'gone':  return self.IsGone(self.LookOf(s), Num('wait'))
     case 'says':
       var look: TLook
@@ -1987,7 +2012,7 @@ func TFlow.Do_(s, next: TFlowStep; inRow: Bool = False): Bool
   var n := 0
   // "Wait for a change" is about the last step that did something, also if there are others in
   // between that only wait or ask. A thing can be gone before the next step has its turn
-  var acts := s.Kind.Name in ['click', 'type', 'press', 'drag', 'scroll', 'open', 'copy', 'logic', 'chart']
+  var acts := s.Kind.Name in ['click', 'find', 'type', 'press', 'drag', 'scroll', 'open', 'copy', 'logic', 'chart']
   var wants := (acts and self.WaitsForChange()) or (checks and (s['expect.kind'] = 'the screen changes'))
   if (s['pause'] != '') and (self.FDoneAt > 0) and (self.Pace = 'as the steps say') then
     // what it took to look and to wait is a part of it
@@ -2190,6 +2215,7 @@ func TFlow.AskUser(s: TFlowStep): Int
   if word.StartsWith('look ') then
     // it looks like this too
     self.LookOf(s).Pictures += new TImage(word.After(' '))
+    if self.LookOf(s).Kind = 'object' then self.LookOf(s).Match := 0.85
     self.LookOf(s).Kind := 'picture'
   if word.StartsWith('seen ') then
     var look := new TLook()
@@ -2224,6 +2250,7 @@ func TryStep(path: String; id: Int)
   var all := ''
   if look.Last.Match > 0 then
     var sight := flow.See(look.Area)
+    look.Whole := True
     for var f in look.Matches(sight) do
       if all.Len() > 2000 then break
       all += (if(all = '') '' else ' ') + f.Box.X1.ToStr() + ',' + f.Box.Y1.ToStr() + ',' + f.Box.X2.ToStr() + ',' + f.Box.Y2.ToStr() + ',' + f.Spot.X.ToStr() + ',' + f.Spot.Y.ToStr()

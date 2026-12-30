@@ -1,0 +1,76 @@
+// The step "Find an object": it is shown a box on the screen once, and finds the thing at other
+// places. Others look the same, and only what is near tells which one it is
+{$hints off}
+import 'check.xpr' as *
+import 'simba/flow.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/objects.xpr' as *
+import 'simba/flowobject.xpr' as *
+
+const LOG := PathJoin([GetTempDir(), 'simbaexpress-shrine-' + GetProcessID().ToStr() + '.log'])
+const CHART := LOG + '.flow'
+
+FileWrite(LOG, '')
+var game := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/shrine.xpr', LOG, '200', '150'])
+var w: TWindowHandle
+Check(WaitUntil(lambda(): Bool => FindWindow('Shrine', w), 50, 60000), 'the world is there')
+w.Activate()
+Sleep(600)
+
+// a box around it, as somebody would drag it
+var c := new TFlowChart()
+c.Add('start', 0, 0)['window'] := 'Shrine'
+var find := c.Add('find', 200, 0)
+var b := w.GetBounds()
+var frame := Int32(Max(0, Int(b.Width) - 640) div 2)
+var corner: TPoint := [b.X1 + frame, b.Y2 - frame - 479]
+var img := new TTarget().GetImage(b)
+var s := SeenPixels(img.P.Pixels, img.Width, img.Height)
+var box: TBox := [94, 80, 146, 140]
+var known := LearnObject(s, box.Offset(corner - b.TopLeft), __WindowInner(w).Offset(-b.X1, -b.Y1))
+Check((known != nil) and (known.Guides.Len() >= 1) and (known.Anchors.Len() = 1), 'its colours, and the flag: ' + known.Guides.Len().ToStr() + ' and ' + known.Anchors.Len().ToStr())
+PutKnown(find, known)
+find['wait'] := '1'
+var stop := c.Add('stop', 400, 200)
+stop['text'] := 'no more'
+c.Start().Yes := find.Id
+find.Yes := find.Id
+find.No := stop.Id
+
+// what is in the file is the same thing
+FileWrite(CHART, c.Save())
+var again := new TFlowChart()
+again.Load(FileRead(CHART))
+Check(again.Save() = c.Save(), 'it is saved and loaded')
+var other := KnownFrom(again.Steps[1])
+Check((other.Own[0].Color.ColorSpace = known.Own[0].Color.ColorSpace) and (other.Own[0].Count = known.Own[0].Count) and (other.Gap = known.Gap) and (other.Width = known.Width), 'with all that is known of it')
+Check((other.Guides.Len() = known.Guides.Len()) and (other.Anchors.Len() = 1) and (Abs(other.Anchors[0].Far - known.Anchors[0].Far) < 1), 'and of what is near it')
+var spots: array of Int
+Check(again.Problems(spots).Len() = 0, 'nothing is missing')
+
+var player := new TRunningProcess(__Arg(0), ['--run', CHART])
+var ended := WaitUntil(lambda(): Bool => not player.IsRunning, 50, 60000)
+var said := player.ReadString()
+Check(ended and said.Contains('no more'), 'it goes the red way when there are none: ' + said)
+var told := FileRead(LOG).Trim().Replace(#10, ' | ')
+Check(told = 'the one | the one | the one', 'the one at the flag each time: ' + told + ' ' + said)
+game.Terminate()
+
+// only looking clicks nothing
+FileWrite(LOG, '')
+game := new TRunningProcess(__Arg(0), ['--run', 'tests/flow/shrine.xpr', LOG, '200', '150'])
+Check(WaitUntil(lambda(): Bool => FindWindow('Shrine', w), 50, 60000), 'the world is there again')
+w.Activate()
+Sleep(600)
+find['button'] := 'nothing, only look'
+find.Yes := stop.Id
+stop['text'] := 'seen'
+FileWrite(CHART, c.Save())
+player := new TRunningProcess(__Arg(0), ['--run', CHART])
+Check(WaitUntil(lambda(): Bool => not player.IsRunning, 50, 60000), 'it ends')
+said := player.ReadString()
+Check(said.Contains('seen') and (FileRead(LOG).Trim() = ''), 'found, and not clicked: ' + said)
+game.Terminate()
+FileDelete(LOG)
+FileDelete(CHART)
+Done()
