@@ -505,6 +505,8 @@ type
           return
         if s[name + '.kind'] = 'colour' then
           if s[name + '.color'] = '' then Say(s, 'click "Take from the screen" to choose a colour')
+        elif s[name + '.kind'] = 'object' then
+          if s[name + '.color'] = '' then Say(s, 'click "Take it from the screen" and drag a box around the object')
         elif s[name + '.kind'] = 'text' then
           if s[name + '.text'] = '' then Say(s, 'which text should it look for?')
         elif s[name + '.kind'] != 'place' then
@@ -571,7 +573,7 @@ const QUOTE := Chr(39) + ''
 
 func IsShown(o: TFlowStep): Bool
   switch o['look.kind'] of
-    case 'colour': return o['look.color'] != ''
+    case 'colour', 'object': return o['look.color'] != ''
     case 'text':   return o['look.text'] != ''
     case 'place':  return True
   return o['look.picture'] != ''
@@ -766,6 +768,8 @@ func FlowKinds(): array of TFlowKind
 
   Kind('Do', 'click', 'Click', 'select', 'Finds something on the screen and clicks on it', DONE, FAILED,
     [look, Field('button', 'How', 'left|double|right|middle|only point at it', 'left'), expect, wait, pause])
+  Kind('Do', 'find', 'Find an object', 'search', 'For games. Drag a box around a thing: it is known by the colours that set it apart, and by what is easy to see near it. The red way is for when it is not there', 'found', 'not there',
+    [Field('look', 'The object', 'look'), Field('button', 'Then', 'left|double|right|middle|only point at it|nothing, only look', 'left'), expect, wait, pause])
   Kind('Do', 'type', 'Type a text', 'text', 'Types a text where the cursor is. %name% is what was kept under that name', DONE, '',
     [Field('text', 'Text', 'text'), pause])
   Kind('Do', 'press', 'Press keys', 'hash', 'Such as Enter, Ctrl+S or Alt+F4', DONE, '',
@@ -857,6 +861,8 @@ func DefaultOf(kind: TFlowKind; name: String): String
   switch name of
     case 'look.kind':     return 'picture'
     case 'look.match':    return '85'
+    case 'look.nearby':   return 'help'
+    case 'look.sure':     return '60'
     case 'look.pick':     return 'the best one'
     case 'look.part':     return 'a part of it'
     case 'look.least':    return '20'
@@ -880,6 +886,7 @@ func LookText(s: TFlowStep): String
     case 'picture': return if(s['look.picture'] = '') 'no picture yet' else ''
     case 'text':    return if(s['look.text'] = '') 'no text yet' else '"' + s['look.text'] + '"' + (if(s['look.near'] = '') '' else ' ' + s['look.near'])
     case 'colour':  return if(s['look.color'] = '') 'no colour yet' else s['look.pick']
+    case 'object':  return if(s['look.color'] = '') 'not shown yet' else s['look.pick']
   return if(s['look.window'] = '') 'at ' + s['look.x'] + ', ' + s['look.y'] else s['look.window'] + ' at ' + s['look.x'] + ', ' + s['look.y']
 
 // -- the chart ------------------------------------------------------------------------

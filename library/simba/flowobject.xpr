@@ -1,0 +1,77 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  What LearnObject found, in the fields of a step or an object of a chart. Its own colour is in
+  look.color, as for one that is known by its colour, and other shades of that in look.also.
+    look.guides    the other colours in it, as below, with | between them
+    look.anchors   what is near it
+    look.nearby    'help', 'must' or 'no': what the anchors are for
+    look.size      width,height
+    look.sure      so much of all that has to be there, in %
+  A colour is color,tolerance,m1,m2,m3,space,count,far
+*)
+unit FlowObject
+
+interface
+{$hints off}
+import 'simba/objects.xpr' as *
+import 'simba/flowchart.xpr' as *
+
+func PutKnown(s: TFlowStep; o: TKnownObject)
+func KnownFrom(s: TFlowStep; name: String = 'look'): TKnownObject
+
+implementation
+{$hints off}
+import 'simba/color.xpr' as *
+
+const SPACES: array[0..6] of String := ['RGB', 'HSV', 'HSL', 'XYZ', 'LAB', 'LCH', 'DELTAE']
+
+func ColorText(c: TObjectColor): String
+  Result := c.Color.Color.ToStr() + ',' + FlowText(c.Color.Tolerance)
+  for(var i := 0; i < 3; i += 1) do Result += ',' + FlowText(c.Color.Multipliers[i])
+  Result += ',' + SPACES[Int(c.Color.ColorSpace)] + ',' + c.Count.ToStr() + ',' + Int(Round(c.Far)).ToStr()
+
+func ColorFrom(text: String): TObjectColor
+  var p := FlowParts(text + ',,,,,,,', ',')
+  var space := EColorSpace.HSL
+  for(var i := 0; i < 7; i += 1) do
+    if SPACES[i] = p[5] then space := EColorSpace(i)
+  Result.Color := ColorTolerance(TColor(Int(Round(FlowNumber(p[0], 0)))), Single(FlowNumber(p[1], 0)), space,
+    [Single(FlowNumber(p[2], 1)), Single(FlowNumber(p[3], 1)), Single(FlowNumber(p[4], 1))])
+  Result.Count := Int32(Round(FlowNumber(p[6], 0)))
+  Result.Far := FlowNumber(p[7], 0)
+
+func ColorsText(all: array of TObjectColor): String
+  Result := ''
+  for var c in all do Result += (if(Result = '') '' else '|') + ColorText(c)
+
+func ColorsFrom(text: String): array of TObjectColor
+  for var one in FlowParts(text, '|') do
+    if one != '' then Result.Append(ColorFrom(one))
+
+func PutKnown(s: TFlowStep; o: TKnownObject)
+  for var name in ['look.also', 'look.forms', 'look.seen', 'look.ask', 'look.short', 'look.long', 'look.dense', 'look.dx', 'look.dy'] do s.Forget(name)
+  s['look.kind'] := 'object'
+  var c := o.Own[0].Color
+  s['look.color'] := c.Color.ToStr()
+  s['look.tolerance'] := FlowText(c.Tolerance)
+  s['look.mods'] := FlowText(c.Multipliers[0]) + ',' + FlowText(c.Multipliers[1]) + ',' + FlowText(c.Multipliers[2])
+  s['look.space'] := SPACES[Int(c.ColorSpace)]
+  s['look.count'] := o.Own[0].Count.ToStr()
+  s['look.least'] := o.Least.ToStr()
+  s['look.gap'] := o.Gap.ToStr()
+  s['look.size'] := o.Width.ToStr() + ',' + o.Height.ToStr()
+  s['look.guides'] := ColorsText(o.Guides)
+  s['look.anchors'] := ColorsText(o.Anchors)
+
+func KnownFrom(s: TFlowStep; name: String = 'look'): TKnownObject
+  Result := new TKnownObject()
+  Result.Own := ColorsFrom(s[name + '.color'] + ',' + s[name + '.tolerance'] + ',' + s[name + '.mods'] + ',' + s[name + '.space'] + ',' + s[name + '.count'] + '|' + s[name + '.also'])
+  Result.Guides := ColorsFrom(s[name + '.guides'])
+  if s[name + '.nearby'] != 'no' then Result.Anchors := ColorsFrom(s[name + '.anchors'])
+  Result.Strict := s[name + '.nearby'] = 'must'
+  var size := FlowParts(s[name + '.size'] + ',', ',')
+  Result.Width := Int32(Round(FlowNumber(size[0], 20)))
+  Result.Height := Int32(Round(FlowNumber(size[1], 20)))
+  Result.Least := Int32(Round(FlowNumber(s[name + '.least'], 20)))
+  Result.Gap := Int32(Round(FlowNumber(s[name + '.gap'], 3)))
