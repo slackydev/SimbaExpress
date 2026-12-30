@@ -32,6 +32,7 @@ function WindowTitle(W: TWindowId): string;
 function WindowClass(W: TWindowId): string;
 function WindowPID(W: TWindowId): Int32;
 function WindowBounds(W: TWindowId): TBox;
+function WindowInner(W: TWindowId): TBox;            // without its title and its frame
 procedure MoveWindowTo(W: TWindowId; const B: TBox);
 function ActivateWindow(W: TWindowId): Boolean;
 { The innermost window at a place of the screen, not counting those of a process:

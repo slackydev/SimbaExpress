@@ -127,6 +127,19 @@ begin
   Result := Bx(R.Left, R.Top, R.Right - 1, R.Bottom - 1);
 end;
 
+function WindowInner(W: TWindowId): TBox;
+var
+  R: TRect;
+  P: TPoint;
+begin
+  Result := WindowBounds(W);
+  if W = DesktopWindow then Exit;
+  R := Default(TRect);
+  P := Default(TPoint);
+  if not Windows.GetClientRect(W, R) or not Windows.ClientToScreen(W, P) then Exit;
+  if (R.Right > 0) and (R.Bottom > 0) then Result := Bx(P.X, P.Y, P.X + R.Right - 1, P.Y + R.Bottom - 1);
+end;
+
 procedure MoveWindowTo(W: TWindowId; const B: TBox);
 var
   R: TRect;

@@ -27,8 +27,8 @@ var corner: TPoint := [b.X1 + frame, b.Y2 - frame - 479]
 var img := new TTarget().GetImage(b)
 var s := SeenPixels(img.P.Pixels, img.Width, img.Height)
 var box: TBox := [94, 80, 146, 140]
-var known := LearnObject(s, box.Offset(corner - b.TopLeft))
-Check((known != nil) and (known.Guides.Len() >= 1) and (known.Anchors.Len() = 1), 'its colours, and the flag')
+var known := LearnObject(s, box.Offset(corner - b.TopLeft), __WindowInner(w).Offset(-b.X1, -b.Y1))
+Check((known != nil) and (known.Guides.Len() >= 1) and (known.Anchors.Len() = 1), 'its colours, and the flag: ' + known.Guides.Len().ToStr() + ' and ' + known.Anchors.Len().ToStr())
 PutKnown(find, known)
 find['wait'] := '1'
 var stop := c.Add('stop', 400, 200)

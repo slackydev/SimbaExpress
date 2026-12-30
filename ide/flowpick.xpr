@@ -246,7 +246,15 @@ type
       var seen := Objects::SeenPixels(shot.Pixels, shot.Width, shot.Height)
       self.FSpots := []
       self.FOthers := []
-      self.Now.Known := Objects::LearnObject(seen, [a.X1, a.Y1, a.X2, a.Y2])
+      // in the window that it is in. The title and the frame stay where they are, and so does all else
+      var middle: TPlace := [(a.X1 + a.X2) div 2, (a.Y1 + a.Y2) div 2]
+      var inner: TArea := [0, 0, shot.Width - 1, shot.Height - 1]
+      if not self.FPart then
+        var w := RootWindow(WindowAt(middle, ProcessId()))
+        if (w != 0) and (w != DesktopWindow()) then
+          var i := InnerArea(w)
+          if (middle.X >= i.X1) and (middle.Y >= i.Y1) and (middle.X <= i.X2) and (middle.Y <= i.Y2) then inner := i
+      self.Now.Known := Objects::LearnObject(seen, [a.X1, a.Y1, a.X2, a.Y2], [inner.X1, inner.Y1, inner.X2, inner.Y2])
       self.FHas := self.Now.Known != nil
       if not self.FHas then
         self.Paint_([])

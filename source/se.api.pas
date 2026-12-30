@@ -182,6 +182,7 @@ procedure RootWindow_ NATIVE;    begin PWindowId(Result)^ := RootWindow(PWindowI
 procedure WindowTitle_ NATIVE;   begin PStr(Result)^ := WindowTitle(PWindowId(Params^[0])^); end;
 procedure WindowClass_ NATIVE;   begin PStr(Result)^ := WindowClass(PWindowId(Params^[0])^); end;
 procedure WindowPID_ NATIVE;     begin PI32(Result)^ := WindowPID(PWindowId(Params^[0])^); end;
+procedure WindowInner_ NATIVE;  begin PBox(Result)^ := WindowInner(PWindowId(Params^[0])^); end;
 procedure WindowBounds_ NATIVE;  begin PBox(Result)^ := WindowBounds(PWindowId(Params^[0])^); end;
 procedure MoveWindow_ NATIVE;    begin MoveWindowTo(PWindowId(Params^[0])^, PBox(Params^[1])^); end;
 procedure ActivateWindow_ NATIVE; begin PBool(Result)^ := ActivateWindow(PWindowId(Params^[0])^); end;
@@ -313,6 +314,7 @@ begin
   Add('WindowClass', @WindowClass_);
   Add('WindowPID', @WindowPID_);
   Add('WindowBounds', @WindowBounds_);
+  Add('WindowInner', @WindowInner_);
   Add('MoveWindow', @MoveWindow_);
   Add('ActivateWindow', @ActivateWindow_);
   Add('WindowAt', @WindowAt_);

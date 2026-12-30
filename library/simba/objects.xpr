@@ -56,7 +56,9 @@ type
     func Find(ref s: TSeenPixels; whole: Bool = True): array of TSeenObject
 
 func SeenPixels(pixels: array of UInt32; width, height: Int32): TSeenPixels
-// nil if there is nothing in the box that is not all around it as well
+// nil if there is nothing in the box that is not all around it as well. Anchors are only looked
+// for in within, as the title of a window stays where it is when the thing moves
+func LearnObject(ref s: TSeenPixels; box: TBox; within: TBox): TKnownObject
 func LearnObject(ref s: TSeenPixels; box: TBox): TKnownObject
 // Where a colour is, in all of it
 func PointsOf(ref s: TSeenPixels; c: TColorTolerance): TPointArray
@@ -177,11 +179,11 @@ func ColorOf(f: __TFit): TObjectColor
   Result.Count := Int32(f.Count)
 
 // Spots with a colour that is nowhere else in the picture
-func AnchorsOf(ref s: TSeenPixels; box: TBox; all: array of Int32): array of TObjectColor
+func AnchorsOf(ref s: TSeenPixels; box, within: TBox; all: array of Int32): array of TObjectColor
   const MOST := 3
   var w := s.Width
   var reach := Int32(Max(130, Min(330, Max(box.Width, box.Height) * 3)))
-  var region := box.Expand(reach).Clip([0, 0, s.Width - 1, s.Height - 1])
+  var region := box.Expand(reach).Clip(within)
   var without := box.Expand(3)
   var middle := box.Center
   // the cells whose pixels are all in one place
@@ -239,7 +241,7 @@ func AnchorsOf(ref s: TSeenPixels; box: TBox; all: array of Int32): array of TOb
     var b := most.Bounds()
     if (b.Width > 110) or (b.Height > 110) then continue
     var at_ := most.Mean()
-    if without.Contains(at_) or (at_.DistanceTo(middle) > reach * 1.2) then continue
+    if without.Contains(at_) or not region.Contains(at_) or (at_.DistanceTo(middle) > reach * 1.2) then continue
     var o: TObjectColor
     o.Color := c
     o.Count := Int32(most.Len())
@@ -261,7 +263,10 @@ func AnchorsOf(ref s: TSeenPixels; box: TBox; all: array of Int32): array of TOb
     for(var i := 0; i < found.Len(); i += 1) do
       if places[i].DistanceTo(at_) < 26 then worth[i] := 0
 
-func LearnObject(ref seen: TSeenPixels; box: TBox): TKnownObject
+func LearnObject(ref s: TSeenPixels; box: TBox): TKnownObject
+  return LearnObject(s, box, [0, 0, s.Width - 1, s.Height - 1])
+
+func LearnObject(ref seen: TSeenPixels; box: TBox; within: TBox): TKnownObject
   var s := seen
   var bounds: TBox := [0, 0, s.Width - 1, s.Height - 1]
   box := box.Clip(bounds)
@@ -383,7 +388,7 @@ func LearnObject(ref seen: TSeenPixels; box: TBox): TKnownObject
       var beyond := (CountOf(s, guide.Color, outer) - guide.Count) / Double(AreaOf(outer) - AreaOf(box))
       if (rim > 0.05) and (beyond > rim * 0.5) then continue
     Result.Guides.Append(ColorOf(guide))
-  Result.Anchors := AnchorsOf(s, box, all)
+  Result.Anchors := AnchorsOf(s, box, within.Clip(bounds), all)
 
 func TKnownObject.Find(ref s: TSeenPixels; whole: Bool = True): array of TSeenObject
   var bounds: TBox := [0, 0, s.Width - 1, s.Height - 1]
@@ -422,18 +427,20 @@ func TKnownObject.Find(ref s: TSeenPixels; whole: Bool = True): array of TSeenOb
       sum += 0.45 * have / self.Guides.Len()
       most += 0.45
     // an anchor that is not to be seen says nothing
-    var seen := 0
+    var seen := 0.0
     var near := 0.0
     var best := 0.0
     for(var i := 0; i < spots.Len(); i += 1) do
       if spots[i].Len() = 0 then continue
-      seen += 1
+      // the first one is the easiest to see
+      var weight := 1.0 / (1 shl i)
+      seen += weight
       var way := 1e9
       for var p in spots[i] do way := Min(way, p.DistanceTo(middle))
       var full := self.Anchors[i].Far * 1.35 + 12
       var none := self.Anchors[i].Far * 2.2 + 40
       var part := Max(0.0, Min(1.0, (none - way) / (none - full)))
-      near += part
+      near += part * weight
       best := Max(best, part)
     if self.Strict and whole and (self.Anchors.Len() > 0) and (best = 0) then continue
     if (seen > 0) and whole then
