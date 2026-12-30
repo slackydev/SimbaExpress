@@ -46,6 +46,7 @@ type
     var Mouse: TPoint
     var Title: String               // of the window that the mouse was on
     var Window: TBox
+    var Inside: Bool                // that window is one to record in
 
   // What changed on the screen from one picture to the next
   TStir = class
@@ -144,7 +145,7 @@ type
     private var FStirs: array of TStir
     private var FAll: array of TDeed          // what each step was made of, by its number
     private var FMouseAt, FMovedFrom: TPoint  // the way that the mouse is on, or was on the last time
-    private var FMoveStart, FMoveEnd, FMoveUntil, FSampled: Double
+    private var FMoveStart, FMoveEnd, FMoveUntil, FSampled, FLateStart, FLateEnd: Double
     private var FSpeeds, FSways: array of Double   // of the mouse, as TTargetOptions counts them
     private var FWay: TPointArray             // that the mouse took
     private var FChars, FShifted, FAlted: array of String   // what a key types
@@ -294,6 +295,7 @@ func TFlowRecorder.Shoot()
   var w := __RootWindow(__WindowAt(f.Mouse, self.FHidden))
   f.Title := __WindowTitle(w)
   f.Window := __WindowBounds(w)
+  f.Inside := self.FFlow.IsMine(w)
   self.FFrames += f
   self.Stir()
   if self.FFrames.Len() > 20 then self.Thin()
@@ -339,13 +341,15 @@ func TFlowRecorder.Track(now: Double)
     if now - self.FMoveEnd > 130 then
       self.FMovedFrom := self.FMouseAt
       self.FWay := []
-      // a picture was taken just now: then it is not known when it began
-      self.FMoveStart := if(now - self.FSampled > 70) 0.0 else (now + self.FSampled) / 2
+      // if a picture was taken just now, it is not known well when it began
+      self.FMoveStart := (now + self.FSampled) / 2
+      self.FLateStart := now - self.FSampled
     self.FMouseAt := p
     self.FWay += p
     self.FMoveEnd := now
     // it was seen now, and came there at some time since the last look
     self.FMoveUntil := (now + self.FSampled) / 2
+    self.FLateEnd := now - self.FSampled
   self.FSampled := now
 
 func TFlowRecorder.TravelTo(place: TPoint; since: Double): Double
@@ -355,6 +359,8 @@ func TFlowRecorder.TravelTo(place: TPoint; since: Double): Double
   var far := Hypot(Double(place.X - self.FMovedFrom.X), Double(place.Y - self.FMovedFrom.Y))
   // so long it takes with the usual speed, which is 10. A look around on the way is no speed
   if (far < 80) or (took < 40) or (took > 2500) then return Result
+  // both ends can be wrong by half of that
+  if self.FLateStart + self.FLateEnd > Max(70.0, took * 0.4) then return Result
   self.FSpeeds += (30 + far * 0.67) / took * 10
   // how far it was from the straight line. A wind of 1 is about 2 % of the distance
   if (far < 150) or (self.FWay.Len() < 6) then return Result
@@ -779,7 +785,10 @@ func TFlowRecorder.Took(e: array of Int32; now: Double)
     case 1:
       if (self.FHidden != 0) and (__WindowPID(__WindowAt(place, 0)) = self.FHidden) then return
       if self.FHeld != nil then return
-      if self.IsOutside(__WindowAt(place, self.FHidden)) then return
+      // the click can have closed its window before this is looked at: then what was seen there counts
+      var newest := self.FrameBefore(time)
+      var inside := (newest != nil) and newest.Inside and (Hypot(Double(newest.Mouse.X - place.X), Double(newest.Mouse.Y - place.Y)) < 25)
+      if not inside and self.IsOutside(__WindowAt(place, self.FHidden)) then return
       var last := self.Last()
       if (last != nil) and (last.Kind = 'click') and (last.Button = e[2]) and (time - last.Stop < 420) and
          (Abs(place.X - last.From.X) < 6) and (Abs(place.Y - last.From.Y) < 6) then
@@ -1988,7 +1997,15 @@ func TFlowRecorder.WaitAfter(s: TFlowStep; deeds: array of TDeed)
     all := if(all.X2 < all.X1) area else all.Combine(area)
     // what comes next does not look for anything
     if (d.Next != nil) and (d.Next.Kind in ['type', 'press']) then blind := True
-  if (late < 400) and (long < 350) and not (blind and (all.Width * all.Height > 20000)) then
+  // the thing itself, that goes down and up again, says nothing: it is not looked at when the
+  // chart waits, see TFlow.Click
+  var own := Box([0, 0], 40, 40)
+  if s['look.kind'] = 'picture' then
+    var img := self.FFlow.LookOf(s).Pictures[0]
+    var o := Box([Int32(-s['look.dx'].ToInt(0)), Int32(-s['look.dy'].ToInt(0))], Int32(img.Width div 2), Int32(img.Height div 2))
+    if (img.Width < 420) and (img.Height < 130) then own := own.Combine(o.Expand(6))
+  var only := own.Contains(all.TopLeft) and own.Contains(all.BottomRight)
+  if only or ((late < 400) and (long < 350) and not (blind and (all.Width * all.Height > 20000))) then
     for var d in deeds do
       if d.Next != nil then d.Next.Waited := 0
     return
@@ -2025,16 +2042,20 @@ func TFlowRecorder.BusyLevel(): Double
 
 func TFlowRecorder.WasBusy(d: TDeed; level: Double; ref began, pause, till: Double): Bool
   var n := 0
+  var began_ := 0.0
   var last := 0.0
   if d.Next = nil then return False
   for var s in d.Stirs do
     if s.Middle < level then continue
     n += 1
-    if n = 1 then began := Max(began, s.From - d.Stop)
+    if n = 1 then
+      began_ := s.From - d.Stop
+      began := Max(began, began_)
     else pause := Max(pause, s.From - last)
     last := s.Time
   till := last - d.Stop
-  return (n > 3) and (d.Next.Time - last > 200)
+  // a slow machine sees less of it, but as long
+  return ((n > 3) or ((n = 3) and (till - began_ > 1400))) and (d.Next.Time - last > 200)
 
 func TFlowRecorder.WaitUntilDone(s: TFlowStep; deeds: array of TDeed; level: Double): Bool
   var began, pause, till: Double
