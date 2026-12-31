@@ -3,6 +3,10 @@
 
   Shows the screen as it was a moment ago, to point at something: a click takes what is
   there, a drag takes a box. Colours are those of the thing and not of what is around it.
+
+  An object is chosen by hand, with as many samples of it as somebody likes, also in new pictures
+  of the screen. What could be near it is only suggested. The panel at the side has all that it is
+  known by, and the picture shows at once what is found with that, and what is turned down and why.
 *)
 unit IDEFlowPick
 
@@ -17,9 +21,25 @@ import 'ide/host.xpr' as *
 import 'simba/boxing.xpr' as *
 import 'simba/objects.xpr' as Objects
 import 'simba/types.xpr' as Simba
+import 'simba/flowchart.xpr' as Chart_
+import 'simba/flowobject.xpr' as Fields
+import 'ide/flowknown.xpr' as *
+import 'system/ui/controls.xpr' as *
+import 'system/ui/layout.xpr' as *
 {$jit max}
 
+const FOUND: UInt32 := $30D070
+const DROPPED: UInt32 := $F05048
+const NEARBY: UInt32 := $FFD020
+
 type
+  // The object in one of the pictures
+  TSampleBox = class
+    var Shot: TShot                // a part of the screen, if it is not of the picture that is shown
+    var Area: TArea
+    var Here: Bool                 // it is in the picture that is shown
+    var Name: String               // of the picture in the chart, if it is in there already
+
   TPicked = class
     var Kind: String               // picture, colour, object, text, place or area
     var Shot: TShot                // the screen
@@ -28,14 +48,25 @@ type
     var Says: String               // the text
     var Color: TMatch
     var Count: Int                 // so many pixels have the colour, or things look like the object
-    var Known: Objects::TKnownObject   // what sets the object apart
+    var Step: Chart_::TFlowStep      // what the object is known by, in the fields of a step
+    var Samples: array of TSampleBox
 
   TPickedProc = lambda(TPicked)
   TShotProc = lambda(TShot)
+  TWaitProc = lambda(Double)
+  // Something that was found, or turned down for a reason
+  TSeenBox = record
+    Area: TArea
+    Why: String
 
   TPicker = class
     var win: TWindow
     var Now: TPicked
+    // Another picture of the screen is wanted, after so many seconds. SetShot gets it
+    var OnShoot: TWaitProc
+    // 'object' chooses the object, 'more' another sample of it, 'near' something nearby
+    var Work: String
+    var Found, Dropped: array of TSeenBox
     private var FView: TImageView
     private var FHint, FFound: TText
     private var FKinds: array of String
@@ -47,8 +78,18 @@ type
     private var FSide: Int         // of the box that is pulled: 1 left, 2 top, 4 right, 8 bottom
     private var FPart: Bool        // the shot is a small picture, and no screen
     private var FColors: array of Int32
-    private var FSpots: array of TPlace      // what is near the object
-    private var FOthers: array of TArea      // and what looks like it
+    private var FSpots: array of TPlace      // the things nearby
+    private var FSpotOf: array of Int        // which of look.anchors each of them is
+    private var FNow: Int                    // the sample whose box can be pulled, or -1
+    private var FNear: TArea                 // the box that is dragged around a thing nearby
+    private var FNearing: Bool
+    private var FWait: Int
+    private var FTools: TRow
+    private var FWorks: array of TButton
+    private var FPanel: TColumn
+    private var FSide_: TWidget
+    private var FCount: TText
+    private var FDrop: TButton
     private var FDone: TPickedProc
     private var FTold: Bool
 
@@ -73,15 +114,19 @@ type
           var b := self.KindButton(k)
           self.FButtons.Append(b)
           bar.Add(b)
-        bar.Add(Divider())
-      bar.Add(self.FHint)
       bar.Add(Spacer())
-      bar.Add(self.FFound)
       bar.Add(self.FSays)
       bar.Add(Button('Cancel').OnClick(addr(self.Cancel_)))
       bar.Add(self.FTake)
       self.win := Window(title, 1000, 700)
-      self.win.Content(Column([bar, self.FView.Grow()]).Style('full'))
+      self.Work := 'object'
+      self.FNow := -1
+      self.Now.Step := new Chart_::TFlowStep()
+      self.Now.Step.Kind := Chart_::FlowKind('find')
+      self.FTools := self.Tools_()
+      self.FPanel := Column([]).Css('gap: 14; align: stretch; pad: 10')
+      self.FSide_ := Scroll(self.FPanel).Css('width: 330')
+      self.win.Content(Column([bar, self.FTools, Row([self.FHint, Spacer(), self.FFound]).Css('pad: 6 10; gap: 10; align: center'), Row([self.FView.Grow(), self.FSide_]).Css('align: stretch; gap: 0').Grow()]).Style('full'))
       self.win.Shortcuts([Command('Take', 'Enter', addr(self.Take)), Command('Cancel', 'Escape', addr(self.Cancel_))])
       self.win.OnClose(lambda(): Bool
         self.Tell(nil)
@@ -91,6 +136,242 @@ type
     func KindButton(k: String): TButton
       return Button(TitleOf(k)).Icon(IconOfKind(k)).OnClick(lambda()
         self.Use(k))
+
+    // -- an object
+
+    func Tools_(): TRow
+      Result := Row([]).Style('toolbar')
+      func One(work, title, icon, tip: String)
+        var b := Button(title).Icon(icon).Tip(tip).OnClick(lambda()
+          self.DoWork(work))
+        self.FWorks.Append(b)
+        Result.Add(b)
+      One('object', 'The object', 'search', 'Drag a box around the object')
+      One('more', 'Another sample', 'plus', 'Drag a box around the same object at another place. The numbers are fitted to all samples')
+      One('near', 'Nearby object', 'pin', 'Click something near the object, such as a flag. It says where to look for the object')
+      self.FDrop := Button('Remove this sample').Icon('trash').Tip('The one with the red box').OnClick(addr(self.DropSample))
+      Result.Add(self.FDrop)
+      self.FCount := Text('').Style('muted')
+      Result.Add(self.FCount)
+      Result.Add(Spacer())
+      Result.Add(Button('New picture').Icon('refresh').Tip('The screen as it is now, to take another sample, or to see if it is found').OnClick(lambda()
+        if self.OnShoot != nil then self.OnShoot(0)))
+      Result.Add(Button('In 3 seconds').Icon('clock').OnClick(lambda()
+        if self.OnShoot != nil then self.OnShoot(3)))
+
+    func DoWork(work: String)
+      if (work != 'object') and (self.Now.Samples.Len() = 0) then work := 'object'
+      self.Work := work
+      const WORKS := ['object', 'more', 'near']
+      for(var i := 0; i < 3; i += 1) do self.FWorks[i].SetStyle('primary', WORKS[i] = work)
+      switch work of
+        case 'object': self.FHint.Text := 'Drag a box around the whole object'
+        case 'more':   self.FHint.Text := 'Drag a box around the object at another place, or click one that was found'
+        case 'near':   self.FHint.Text := 'Click a suggestion, or drag a box around something near the object'
+      self.FView.Repaint()
+
+    // It is known already, and can be looked at, changed and given more samples
+    func Load(s: Chart_::TFlowStep; samples: array of TSampleBox)
+      self.Now.Step := s
+      self.Now.Samples := samples
+      self.FNow := -1
+      self.FHas := False
+      self.DoWork('more')
+      self.Panel_()
+      self.Preview()
+
+    // Another picture of the screen. The samples of the old one stay
+    func SetShot(shot: TShot)
+      self.Finish()
+      self.FHas := False
+      self.Now.Shot := shot
+      self.FView.Image := shot.ToImage()
+      self.DoWork(if(self.Now.Samples.Len() > 0) 'more' else 'object')
+      self.Preview()
+      self.win.After(300, addr(self.FView.ShowAll))
+
+    // Only the sample, with a little of what is around it
+    func Cut(b: TSampleBox): TSampleBox
+      if not b.Here then return b
+      const MORE := 40
+      var shot := self.Now.Shot
+      var a: TArea := [Int32(Max(0, b.Area.X1 - MORE)), Int32(Max(0, b.Area.Y1 - MORE)), Int32(Min(shot.Width - 1, b.Area.X2 + MORE)), Int32(Min(shot.Height - 1, b.Area.Y2 + MORE))]
+      Result := new TSampleBox()
+      Result.Shot := shot.Part(a)
+      Result.Area := [b.Area.X1 - a.X1, b.Area.Y1 - a.Y1, b.Area.X2 - a.X1, b.Area.Y2 - a.Y1]
+
+    func Shots_(): array of Objects::TObjectShot
+      var here: array of Simba::TBox
+      for var b in self.Now.Samples do
+        if b.Here then
+          here += BoxFrom(b.Area)
+          continue
+        var boxes: array of Simba::TBox := [BoxFrom(b.Area)]
+        Result += Objects::ObjectShot(Objects::SeenPixels(b.Shot.Pixels, b.Shot.Width, b.Shot.Height), boxes)
+      if here.Len() > 0 then Result += Objects::ObjectShot(self.Seen_(), here)
+
+    func Seen_(): Objects::TSeenPixels
+      var shot := self.Now.Shot
+      return Objects::SeenPixels(shot.Pixels, shot.Width, shot.Height)
+
+    // The box of a sample was made, or changed
+    func Sample(a: TArea; added: Bool)
+      var step := self.Now.Step
+      var old := self.Now.Samples[0..self.Now.Samples.Len()]
+      if added and (self.Work = 'object') then
+        // it is another object
+        self.Now.Samples := []
+        Fields::ForgetKnown(step)
+        self.FNow := -1
+      if added then
+        var b := new TSampleBox()
+        b.Here := True
+        self.Now.Samples.Append(b)
+        self.FNow := self.Now.Samples.High()
+      var before := self.Now.Samples[self.FNow].Area
+      self.Now.Samples[self.FNow].Area := a
+      var seen := self.Seen_()
+      if (a.X2 - a.X1 < 4) or (a.Y2 - a.Y1 < 4) or not Fields::Relearn(step, self.Shots_()) then
+        if added and (self.Now.Samples.Len() > 1) then
+          self.Now.Samples := old
+          self.FNow := -1
+        elif added then
+          self.Now.Samples := []
+          self.FNow := -1
+        else self.Now.Samples[self.FNow].Area := before
+        self.FHas := self.FNow >= 0
+        if self.FHas then self.Now.Area := before
+        self.Panel_()
+        self.Preview()
+        self.FHint.Text := if(self.Now.Samples.Len() > 0) 'No colour of the object is in there. Try another box' else 'All of its colours are around it too. Try another box'
+        return
+      self.FHas := True
+      self.Now.Area := a
+      if self.Now.Samples.Len() = 1 then
+        // what could be near it, as long as nothing was chosen
+        var chosen := False
+        for(var i := 0; i < Fields::PartCount(step, 'look.anchors'); i += 1) do
+          if Fields::PartFrom(step, 'look.anchors', i).Used then chosen := True
+        if not chosen then
+          step['look.anchors'] := ''
+          for var c in Objects::SuggestNearby(seen, BoxFrom(a), BoxFrom(self.Inner_(a))) do Fields::AddPart(step, 'look.anchors', c)
+      elif added then
+        var o := Fields::KnownFrom(step)
+        o.TuneNearby(seen, BoxFrom(a))
+        for(var i := 0; i < o.Anchors.Len(); i += 1) do Fields::PutPart(step, 'look.anchors', i, o.Anchors[i])
+      self.DoWork(if(self.Now.Samples.Len() > 1) 'more' else self.Work)
+      self.Panel_()
+      self.Preview()
+
+    func DropSample()
+      if self.FNow < 0 then return
+      self.Now.Samples.Delete(self.FNow)
+      self.FNow := -1
+      self.FHas := False
+      if self.Now.Samples.Len() = 0 then
+        Fields::ForgetKnown(self.Now.Step)
+        self.DoWork('object')
+      else Fields::Relearn(self.Now.Step, self.Shots_())
+      self.Panel_()
+      self.Preview()
+
+    // Something that the object is near to
+    func Near_(a: TArea)
+      var seen := self.Seen_()
+      var c: Objects::TObjectColor
+      var box := if(self.FNow >= 0) self.Now.Samples[self.FNow].Area else a
+      if self.FNow < 0 then
+        // the nearest one that is found in this picture
+        var best := 1e9
+        for var f in self.Found do
+          var d := Objects::Hypot(Double((f.Area.X1 + f.Area.X2 - a.X1 - a.X2) div 2), Double((f.Area.Y1 + f.Area.Y2 - a.Y1 - a.Y2) div 2))
+          if d >= best then continue
+          best := d
+          box := f.Area
+        if best = 1e9 then
+          self.FHint.Text := 'Show it the object in this picture first'
+          return
+      if not Objects::LearnNearby(seen, BoxFrom(box), BoxFrom(a), c) then
+        self.FHint.Text := 'All of its colours are around it too. Try something else'
+        return
+      Fields::AddPart(self.Now.Step, 'look.anchors', c)
+      self.Panel_()
+      self.Preview()
+
+    func Toggle(which: Int)
+      var c := Fields::PartFrom(self.Now.Step, 'look.anchors', which)
+      c.Used := not c.Used
+      Fields::PutPart(self.Now.Step, 'look.anchors', which, c)
+      self.Panel_()
+      self.Preview()
+
+    func Panel_()
+      self.FPanel.Clear()
+      if self.Now.Step['look.color'] = '' then return
+      var field: TFieldProc := lambda(name, value: String)
+        self.Now.Step[name] := value
+        self.FWait += 1
+        var mine := self.FWait
+        self.win.After(200, lambda()
+          if mine = self.FWait then self.Preview())
+      var again: TUIJob := lambda()
+        self.win.After(1, addr(self.Panel_))
+      var samples: TSamplesProc := lambda(): array of Objects::TObjectShot
+        return self.Shots_()
+      for var w in new TKnownPanel(self.Now.Step, field, again, samples).Rows() do self.FPanel.Add(w)
+
+    // The part of the window that it is in, without the title and the frame. These stay where they
+    // are when the object moves
+    func Inner_(a: TArea): TArea
+      var shot := self.Now.Shot
+      Result := [0, 0, shot.Width - 1, shot.Height - 1]
+      if self.FPart then return Result
+      var middle: TPlace := [(a.X1 + a.X2) div 2, (a.Y1 + a.Y2) div 2]
+      var w := RootWindow(WindowAt(middle, ProcessId()))
+      if (w = 0) or (w = DesktopWindow()) then return Result
+      var i := InnerArea(w)
+      if (middle.X >= i.X1) and (middle.Y >= i.Y1) and (middle.X <= i.X2) and (middle.Y <= i.Y2) then return i
+
+    // What is found in this picture with all that the panel says
+    func Preview()
+      var shot := self.Now.Shot
+      self.FSpots := []
+      self.FSpotOf := []
+      self.Found := []
+      self.Dropped := []
+      if self.Now.Step['look.color'] = '' then
+        self.Paint_([])
+        self.FFound.Text := ''
+        self.Update()
+        return
+      var seen := self.Seen_()
+      var known := Fields::KnownFrom(self.Now.Step)
+      self.Paint_([[0, 0]])
+      var data: ^UInt32 := self.FView.Image.Sync().Data
+      data^ := $FF000000 or shot.Pixels[0]
+      func Dots(all: Simba::TPointArray; color: UInt32)
+        for var p in all do (data + (p.Y * shot.Width + p.X) * 4)^ := color
+      var everywhere: Simba::TBox := [0, 0, shot.Width - 1, shot.Height - 1]
+      for(var i := 0; i < known.Anchors.Len(); i += 1) do
+        var c := known.Anchors[i]
+        if c.Used then Dots(Objects::PointsOf(seen, c.Color), $FF000000 or NEARBY)
+        for var p in Objects::PlacesOf(seen, c, everywhere) do
+          if self.FSpots.Len() >= 60 then break
+          var spot: TPlace := [p.X, p.Y]
+          self.FSpots += spot
+          self.FSpotOf.Append(i)
+      var dropped: array of Objects::TSeenObject
+      func Seen(o: Objects::TSeenObject): TSeenBox
+        Result.Area := [o.Box.X1, o.Box.Y1, o.Box.X2, o.Box.Y2]
+        Result.Why := o.Why
+      for var f in known.Sift(seen, True, dropped) do
+        Dots(f.Points, $FFFF2020)
+        self.Found.Append(Seen(f))
+      for var f in dropped do self.Dropped.Append(Seen(f))
+      self.FView.Image.Touched()
+      self.Now.Count := self.Found.Len()
+      self.FFound.Text := self.Found.Len().ToStr() + ' found, ' + self.Dropped.Len().ToStr() + ' rejected'
+      self.Update()
 
     // Starts with this box, to make it another one
     func Reframe(area: TArea)
@@ -119,16 +400,27 @@ type
         case 'area':    self.FHint.Text := 'Drag a box around the part of the screen'
       self.FHas := False
       self.FColors := []
-      self.FSpots := []
-      self.FOthers := []
-      self.Now.Known := nil
       self.FFound.Text := ''
+      if kind = 'object' then
+        self.FHas := self.FNow >= 0
+        self.DoWork(self.Work)
+        self.Preview()
+        return
       self.Paint_([])
       self.Update()
 
     func Update()
       self.FSays.Visible := self.Now.Kind = 'text'
-      self.FTake.Enabled := self.FHas and ((self.Now.Kind != 'text') or (self.Now.Says != ''))
+      var object_ := self.Now.Kind = 'object'
+      self.FTools.Visible := object_
+      self.FSide_.Visible := object_ and (self.Now.Step['look.color'] != '')
+      self.FTake.Enabled := if(object_) self.Now.Step['look.color'] != '' else self.FHas and ((self.Now.Kind != 'text') or (self.Now.Says != ''))
+      if object_ then
+        var many := self.Now.Samples.Len()
+        self.FWorks[1].Enabled := many > 0
+        self.FWorks[2].Enabled := many > 0
+        self.FDrop.Visible := self.FNow >= 0
+        self.FCount.Text := if(many = 0) '' else if(many = 1) '1 sample' else many.ToStr() + ' samples'
       self.FView.Repaint()
 
     // The picture, with these places in red and all else darker
@@ -152,11 +444,18 @@ type
       switch p.Kind of
         case EPen.Down:
           self.FHeld := True
+          self.FNearing := False
           self.FFrom := at_
           self.FSide := self.SideAt(p.X, p.Y)
         case EPen.Move:
           if self.FSide != 0 then
             self.Pull(at_)
+            return
+          if (self.Now.Kind = 'object') and self.FHeld then
+            if Abs(at_.X - self.FFrom.X) + Abs(at_.Y - self.FFrom.Y) <= 3 then return
+            self.FNearing := True
+            self.FNear := [Min(at_.X, self.FFrom.X), Min(at_.Y, self.FFrom.Y), Max(at_.X, self.FFrom.X), Max(at_.Y, self.FFrom.Y)]
+            self.FView.Repaint()
             return
           if (self.Now.Kind in ['picture', 'object', 'text', 'area']) and (Abs(at_.X - self.FFrom.X) + Abs(at_.Y - self.FFrom.Y) > 3) then
             self.Now.Area := [Min(at_.X, self.FFrom.X), Min(at_.Y, self.FFrom.Y), Max(at_.X, self.FFrom.X), Max(at_.Y, self.FFrom.Y)]
@@ -167,14 +466,19 @@ type
           self.FHeld := False
           if self.FSide != 0 then
             self.FSide := 0
-            if self.Now.Kind = 'object' then self.Learn()
+            if self.Now.Kind = 'object' then self.Sample(self.Now.Area, False)
+            return
+          if self.FNearing then
+            self.FNearing := False
+            if self.Work = 'near' then self.Near_(self.FNear)
+            else self.Sample(self.FNear, True)
             return
           if Abs(at_.X - self.FFrom.X) + Abs(at_.Y - self.FFrom.Y) <= 3 then self.Clicked(at_)
-          elif self.Now.Kind = 'object' then self.Learn()
           if (self.Now.Kind = 'text') and self.FHas then self.FSays.Focus()
 
     // The side or the corner of the box that is near
     func SideAt(x, y: Double): Int
+      if (self.Now.Kind = 'object') and (self.Work = 'near') then return 0
       if not self.FHas or not (self.Now.Kind in ['picture', 'object', 'text', 'area']) then return 0
       var a := self.Now.Area
       var near := 6 / Max(self.FView.Zoom, 0.01)
@@ -201,8 +505,11 @@ type
       var shot := self.Now.Shot
       var pixels := PixelsIn(shot.Pixels, shot.Width, shot.Height)
       self.Now.Spot := at_
+      if self.Now.Kind = 'object' then
+        self.ClickedObject(at_)
+        return
       switch self.Now.Kind of
-        case 'picture', 'object', 'text':
+        case 'picture', 'text':
           var b: TBoxed
           // the same thing again: a click more takes more of it
           if self.FHas and (at_.X >= self.Now.Area.X1) and (at_.Y >= self.Now.Area.Y1) and (at_.X <= self.Now.Area.X2) and (at_.Y <= self.Now.Area.Y2) then
@@ -216,9 +523,6 @@ type
             self.FHint.Text := 'There is nothing to be seen there. Drag a box around what you mean'
             return
           self.Now.Area := [Int32(b.L), Int32(b.T), Int32(b.R), Int32(b.B)]
-          if self.Now.Kind = 'object' then
-            self.Learn()
-            return
         case 'colour':
           var own := OwnColors(pixels, at_.X, at_.Y)
           if own.Len() = 0 then
@@ -239,72 +543,75 @@ type
       self.FHas := True
       self.Update()
 
-    // What is in the box, and where else it would be found with that
-    func Learn()
+    func ClickedObject(at_: TPlace)
+      if self.Work = 'near' then
+        var best := 16 / Max(self.FView.Zoom, 0.01)
+        var which := -1
+        for(var i := 0; i < self.FSpots.Len(); i += 1) do
+          var d := Objects::Hypot(Double(self.FSpots[i].X - at_.X), Double(self.FSpots[i].Y - at_.Y))
+          if d >= best then continue
+          best := d
+          which := self.FSpotOf[i]
+        if which >= 0 then
+          self.Toggle(which)
+          return
+      if self.Work = 'more' then
+        for var f in self.Found.Concat(self.Dropped) do
+          if (at_.X < f.Area.X1) or (at_.Y < f.Area.Y1) or (at_.X > f.Area.X2) or (at_.Y > f.Area.Y2) then continue
+          // one that is a sample already can be pulled at, or removed
+          for(var i := 0; i < self.Now.Samples.Len(); i += 1) do
+            var b := self.Now.Samples[i]
+            if not b.Here or (at_.X < b.Area.X1) or (at_.Y < b.Area.Y1) or (at_.X > b.Area.X2) or (at_.Y > b.Area.Y2) then continue
+            self.FNow := i
+            self.FHas := True
+            self.Now.Area := b.Area
+            self.Update()
+            return
+          self.Sample(f.Area, True)
+          return
       var shot := self.Now.Shot
-      var a := self.Now.Area
-      var seen := Objects::SeenPixels(shot.Pixels, shot.Width, shot.Height)
-      self.FSpots := []
-      self.FOthers := []
-      // in the window that it is in. The title and the frame stay where they are, and so does all else
-      var middle: TPlace := [(a.X1 + a.X2) div 2, (a.Y1 + a.Y2) div 2]
-      var inner: TArea := [0, 0, shot.Width - 1, shot.Height - 1]
-      if not self.FPart then
-        var w := RootWindow(WindowAt(middle, ProcessId()))
-        if (w != 0) and (w != DesktopWindow()) then
-          var i := InnerArea(w)
-          if (middle.X >= i.X1) and (middle.Y >= i.Y1) and (middle.X <= i.X2) and (middle.Y <= i.Y2) then inner := i
-      self.Now.Known := Objects::LearnObject(seen, [a.X1, a.Y1, a.X2, a.Y2], [inner.X1, inner.Y1, inner.X2, inner.Y2])
-      self.FHas := self.Now.Known != nil
-      if not self.FHas then
-        self.Paint_([])
-        self.FFound.Text := ''
-        self.FHint.Text := 'All of its colours are around it too. Try another box'
-        self.Update()
+      var b: TBoxed
+      if not BoxAround(PixelsIn(shot.Pixels, shot.Width, shot.Height), at_.X, at_.Y, b) then
+        self.FHint.Text := 'There is nothing to be seen there. Drag a box around what you mean'
         return
-      var known := self.Now.Known
-      self.Paint_([[a.X1, a.Y1]])
-      var data: ^UInt32 := self.FView.Image.Sync().Data
-      func Dots(all: Simba::TPointArray; color: UInt32)
-        for var p in all do (data + (p.Y * shot.Width + p.X) * 4)^ := color
-      for var o in known.Anchors do
-        var all := Objects::PointsOf(seen, o.Color)
-        Dots(all, $FFFFD020)
-        var x := 0
-        var y := 0
-        for var p in all do
-          x += p.X
-          y += p.Y
-        if all.Len() = 0 then continue
-        var spot: TPlace := [Int32(x div all.Len()), Int32(y div all.Len())]
-        self.FSpots.Append(spot)
-      self.Now.Count := 0
-      var here := False
-      for var f in known.Find(seen) do
-        if f.Match < 0.6 then break
-        Dots(f.Points, $FFFF2020)
-        var x := (f.Box.X1 + f.Box.X2) div 2
-        var y := (f.Box.Y1 + f.Box.Y2) div 2
-        var it := (x >= a.X1) and (x <= a.X2) and (y >= a.Y1) and (y <= a.Y2)
-        if self.Now.Count = 0 then here := it
-        var other: TArea := [f.Box.X1, f.Box.Y1, f.Box.X2, f.Box.Y2]
-        if not it then self.FOthers.Append(other)
-        self.Now.Count += 1
-      self.FView.Image.Touched()
-      self.FFound.Text := (1 + known.Guides.Len()).ToStr() + ' colours, ' + known.Anchors.Len().ToStr() + ' near it, ' + self.FOthers.Len().ToStr() + ' more like it'
-      if here then self.FHint.Text := 'Red: its colours. Yellow: what is near it'
-      else self.FHint.Text := 'Another one fits better. Drag the box closer around it'
-      self.Update()
+      var a: TArea := [Int32(b.L), Int32(b.T), Int32(b.R), Int32(b.B)]
+      if self.Work = 'near' then self.Near_(a)
+      else self.Sample(a, True)
+
+    func PaintObject(c: TCanvas)
+      var font := self.FView.Shown.Font
+      func Rect_(a: TArea; color: TColor; wide: Double; fill: Double)
+        var p := self.FView.FromWorld(a.X1, a.Y1)
+        var q := self.FView.FromWorld(a.X2 + 1, a.Y2 + 1)
+        c.Rect(p.x, p.y, q.x - p.x, q.y - p.y, Fade(color, fill), color, wide)
+      var told := 0
+      for var o in self.Dropped do
+        var p := self.FView.FromWorld(o.Area.X1, o.Area.Y2 + 1)
+        var q := self.FView.FromWorld(o.Area.X2 + 1, o.Area.Y2 + 1)
+        if q.x - p.x < 5 then continue
+        Rect_(o.Area, Fade(DROPPED, 0.7), 1, 0)
+        told += 1
+        if told < 40 then c.Text(p.x, p.y + 2, o.Why, DROPPED, font)
+      for var o in self.Found do Rect_(o.Area, FOUND, 2, 0)
+      var step := self.Now.Step
+      for(var i := 0; i < self.FSpots.Len(); i += 1) do
+        var o := Fields::PartFrom(step, 'look.anchors', self.FSpotOf[i])
+        var p := self.FView.FromWorld(self.FSpots[i].X + 0.5, self.FSpots[i].Y + 0.5)
+        if not o.Used then
+          // only suggested
+          if self.Work != 'near' then continue
+          c.Circle(p.x, p.y, 14, Fade(NEARBY, 0), Fade(NEARBY, 0.8), 1)
+          c.Text(p.x + 17, p.y - 8, 'click to use', NEARBY, font)
+          continue
+        c.Circle(p.x, p.y, 14, Fade(NEARBY, 0.15), NEARBY, 2)
+        if (step['look.nearby'] != 'no') and (o.Farthest < 1e8) then c.Circle(p.x, p.y, o.Farthest * self.FView.Zoom, Fade(NEARBY, 0.05), Fade(NEARBY, 0.7), 1)
+      for(var i := 0; i < self.Now.Samples.Len(); i += 1) do
+        if self.Now.Samples[i].Here and (i != self.FNow) then Rect_(self.Now.Samples[i].Area, $FF4030, 1, 0)
+      if self.FNearing then Rect_(self.FNear, if(self.Work = 'near') NEARBY else $FF4030, 2, 0.12)
 
     func PaintBox(c: TCanvas)
+      if self.Now.Kind = 'object' then self.PaintObject(c)
       if not self.FHas then return
-      for var o in self.FOthers do
-        var p := self.FView.FromWorld(o.X1, o.Y1)
-        var q := self.FView.FromWorld(o.X2 + 1, o.Y2 + 1)
-        c.Rect(p.x, p.y, q.x - p.x, q.y - p.y, Fade($FFFFFF, 0), $FFFFFF, 1)
-      for var o in self.FSpots do
-        var p := self.FView.FromWorld(o.X + 0.5, o.Y + 0.5)
-        c.Circle(p.x, p.y, 14, Fade($FFD020, 0.12), $FFD020, 2)
       if self.Now.Kind = 'place' then
         var p := self.FView.FromWorld(self.Now.Spot.X + 0.5, self.Now.Spot.Y + 0.5)
         c.Circle(p.x, p.y, 9, Fade($FF4030, 0.12), $FF4030, 2)
@@ -325,8 +632,14 @@ type
       self.FTold := True
       if self.FDone != nil then self.FDone(p)
 
+    // Now is as it is given to the one who asked: a sample is a small picture of its own
+    func Finish()
+      for(var i := 0; i < self.Now.Samples.Len(); i += 1) do self.Now.Samples[i] := self.Cut(self.Now.Samples[i])
+      self.FNow := -1
+
     func Take()
       if not self.FTake.Enabled then return
+      self.Finish()
       self.win.Hide()
       self.Tell(self.Now)
       self.win.Close()

@@ -9,9 +9,16 @@
 
   1. Its own colour: common in the box, and rare around it and in the rest of the picture.
   2. Guide colours: others in the box, that the ground beside it does not have. They need not be
-     rare elsewhere, as they are only looked for where the own colour was found.
-  3. Anchors: spots near it with a colour that is nowhere else, such as a flag. How far they
-     are away is what counts, and not the direction, as the view can be turned.
+     rare elsewhere, as they are only looked for where the own colour was found. Each that is
+     Used has to be there.
+  3. Things nearby that are easy to find, such as a flag. They say where to look: only so far
+     around them. Or they are looked for when the object was found, to see if it is the one. How
+     far they are away is what counts, and not the direction, as the view can be turned.
+     LearnObject suggests some in Anchors. They count when they are Used.
+  4. Limits for the pixels with its own colour: how many, the sides, the density. They have the
+     numbers of the sample, and count when they are Used.
+
+  More samples make all of that better: LearnObject takes several, in one picture or in many.
 *)
 unit Objects
 
@@ -33,33 +40,84 @@ type
 
   TObjectColor = record
     Color: TColorTolerance
+    Used: Bool                      // then it has to be there
     Count: Int32                    // so many pixels had it
-    Far: Double                     // of an anchor: from the middle of the thing
+    Least: Int32                    // it is there if so many have it
+    Seen: Int32                     // in so many of the samples
+    // of a thing nearby, from its middle to the middle of the object
+    Far: Double                     // as it was
+    Nearest, Farthest: Double       // as it may be
+
+  // From least to most, if it is on
+  TLimit = record
+    Used: Bool
+    Least, Most: Double
+
+  // What nearby things are for: they are found first, and the object only around them. Or the
+  // object is found first, and then they have to be near it
+  ENearby = enum(No, First, After)
 
   TSeenObject = record
     Box: TBox
     Spot: TPoint                    // on it, near to its middle
-    Match: Double                   // 0..1
+    Match: Double                   // 0..1, to tell which one is the best
     Points: TPointArray             // that have one of its colours
+    Why: String                     // it was turned down
+
+  // A picture, and where the object is in it
+  TObjectShot = record
+    Seen: TSeenPixels
+    Boxes: array of TBox
 
   TKnownObject = class
-    var Own: array of TObjectColor      // the first is what it was shown with, others are other shades
-    var Guides: array of TObjectColor
-    var Anchors: array of TObjectColor
+    var Own: array of TObjectColor      // it is looked for by the first, others are other shades of it
+    var Guides: array of TObjectColor   // are in it too
+    var Anchors: array of TObjectColor  // things nearby
+    var Nearby: ENearby
+    var AnyOne: Bool                    // one of the things nearby is enough. Else it is all of them
+    // of the pixels that have its own colour
+    var Pixels, Short, Long: TLimit     // the sides are those of the smallest box, turned as it is
+    var Dense: TLimit                   // so much of its hull is filled, in %
+    var Ratio: TLimit                   // the long side by the short one
     var Width, Height: Int32
-    var Gap: Int32                  // so far apart its own pixels are
-    var Least: Int32                // so many of them are needed
-    var Strict: Bool                // one of the anchors has to be near
+    var Gap: Int32                      // so far apart its own pixels are
+    var Least: Int32                    // what has fewer is not looked at
+    var Samples: Int32
 
     // The best first. whole: what is not in the picture is not there. Else it is only a part, and
-    // an anchor can be beside it
+    // what is nearby can be beside it
     func Find(ref s: TSeenPixels; whole: Bool = True): array of TSeenObject
+    // And what was turned down, with the reason
+    func Sift(ref s: TSeenPixels; whole: Bool; ref dropped: array of TSeenObject): array of TSeenObject
+    // All numbers as these samples have them, and some more to both sides. The more samples there
+    // are, the less that is. What is on or off stays
+    func Tune(shots: array of TObjectShot)
+    // The things nearby can be as far away as they are from this one
+    func TuneNearby(ref s: TSeenPixels; box: TBox)
+    // It is looked for by this guide, and what was its own colour is a guide
+    func SwapOwn(guide: Int)
+    func Limit(name: String): TLimit
+    func SetLimit(name: String; l: TLimit)
+
+func TLimit.Has(x: Double): Bool
+
+const LIMITS: array[0..4] of String := ['pixels', 'short', 'long', 'dense', 'ratio']
 
 func SeenPixels(pixels: array of UInt32; width, height: Int32): TSeenPixels
-// nil if there is nothing in the box that is not all around it as well. Anchors are only looked
-// for in within, as the title of a window stays where it is when the thing moves
+func ObjectShot(s: TSeenPixels; boxes: array of TBox): TObjectShot
+// What it is known by, from one or more samples. nil if there is nothing in the boxes that is not
+// all around them as well. What it says of things nearby is a suggestion: they are not used
+func LearnObject(shots: array of TObjectShot): TKnownObject
+// Things nearby are only looked for in within, as the title of a window stays where it is when
+// the thing moves
 func LearnObject(ref s: TSeenPixels; box: TBox; within: TBox): TKnownObject
 func LearnObject(ref s: TSeenPixels; box: TBox): TKnownObject
+// What is easy to see near the box
+func SuggestNearby(ref s: TSeenPixels; box, within: TBox): array of TObjectColor
+// The thing in the box is near the object. False if it has nothing to know it by
+func LearnNearby(ref s: TSeenPixels; box, thing: TBox; ref found: TObjectColor): Bool
+// The middle of each place where such a thing is
+func PlacesOf(ref s: TSeenPixels; c: TObjectColor; area: TBox): TPointArray
 // Where a colour is, in all of it
 func PointsOf(ref s: TSeenPixels; c: TColorTolerance): TPointArray
 
@@ -72,13 +130,15 @@ implementation
 {$hints off}
 {$jit max}
 
-const SHADES := 32768                // 5 bits of each channel
-
 func SeenPixels(pixels: array of UInt32; width, height: Int32): TSeenPixels
   Result.Pixels := pixels
   Result.Width := width
   Result.Height := height
   Result.Area := [0, 0, width - 1, height - 1]
+
+func ObjectShot(s: TSeenPixels; boxes: array of TBox): TObjectShot
+  Result.Seen := s
+  Result.Boxes := boxes
 
 func PointsOf(ref s: TSeenPixels; c: TColorTolerance): TPointArray
   s.Area := [0, 0, s.Width - 1, s.Height - 1]
@@ -89,94 +149,136 @@ func CountOf(ref s: TSeenPixels; c: TColorTolerance; b: TBox): Int
   if (s.Area.X2 < s.Area.X1) or (s.Area.Y2 < s.Area.Y1) then return 0
   return __CountIn(s, c, $7FFFFFFF)
 
-func Cell(c: UInt32): Int
-  return Int(((c shr 9) and $7C00) or ((c shr 6) and $3E0) or ((c shr 3) and $1F))
-
 func AreaOf(b: TBox): Int
   return Int(b.X2 - b.X1 + 1) * Int(b.Y2 - b.Y1 + 1)
 
-// A cell and the ones that touch it: the same shade can fall on both sides of an edge
-func Around(h: array of Int32; cell: Int): Int
-  var r := cell shr 10
-  var g := (cell shr 5) and 31
-  var b := cell and 31
-  for(var i := Max(r - 1, 0); i <= Min(r + 1, 31); i += 1) do
-    for(var j := Max(g - 1, 0); j <= Min(g + 1, 31); j += 1) do
-      for(var k := Max(b - 1, 0); k <= Min(b + 1, 31); k += 1) do Result += h[(i shl 10) or (j shl 5) or k]
-
-// Cells that touch each other are one group. The number of it for each cell, from 1
-func GroupsOf(cells: array of Int; ref many: Int): array of Int32
-  Result.SetLen(SHADES)
-  for var c in cells do Result[c] := -1
-  many := 0
-  for var first in cells do
-    if Result[first] != -1 then continue
-    many += 1
-    Result[first] := Int32(many)
-    var todo: array of Int := [first]
-    for(var t := 0; t < todo.Len(); t += 1) do
-      var r := todo[t] shr 10
-      var g := (todo[t] shr 5) and 31
-      var b := todo[t] and 31
-      for(var i := Max(r - 1, 0); i <= Min(r + 1, 31); i += 1) do
-        for(var j := Max(g - 1, 0); j <= Min(g + 1, 31); j += 1) do
-          for(var k := Max(b - 1, 0); k <= Min(b + 1, 31); k += 1) do
-            var o := (i shl 10) or (j shl 5) or k
-            if Result[o] != -1 then continue
-            Result[o] := Int32(many)
-            todo.Append(o)
-
 type
   __TPlaces = record
-    Box, Near: TBox                 // the thing, and what is right around it
-    InBox, InNear, InAll: Double    // how many pixels these have, the last two without the box
+    Shots: array of TObjectShot
+    InBox, InNear, InAll: Double    // how many pixels these have, the last two without the boxes
   __TFit = record
     Color: TColorTolerance
     Count: Int
     Score: Double                   // 0..1
 
-// The colour that has the most of these pixels and the least of what is around the thing: ACA in
-// three spaces
-func FitOf(ref s: TSeenPixels; pixels: array of UInt32; w: __TPlaces): __TFit
-  var seen := s
+func BoundsOf(ref s: TSeenPixels): TBox
+  return [0, 0, s.Width - 1, s.Height - 1]
+
+// What is right around it, with the box itself
+func RingOf(ref s: TSeenPixels; box: TBox): TBox
+  return box.Expand(Max(12, box.Width), Max(12, box.Height)).Clip(BoundsOf(s))
+
+// How many pixels are in these places: in the boxes, right around them, and in all the rest. A
+// box that is near to another one is not what is around it
+type __TCounts = record
+  Here, Near, All: Double
+  Least: Double                     // the smallest part of a box that has it
+
+func CountsOf(w: __TPlaces; c: TColorTolerance): __TCounts
+  Result.Least := 1e9
+  for var shot in w.Shots do
+    var s := shot.Seen
+    Result.All += CountOf(s, c, BoundsOf(s))
+    for var b in shot.Boxes do
+      var n := CountOf(s, c, b)
+      Result.Here += n
+      Result.All -= n
+      Result.Least := Min(Result.Least, n / Double(AreaOf(b)))
+      var ring := RingOf(s, b)
+      Result.Near += CountOf(s, c, ring)
+      for var o in shot.Boxes do
+        var both := o.Clip(ring)
+        if (both.X2 >= both.X1) and (both.Y2 >= both.Y1) then Result.Near -= CountOf(s, c, both)
+  Result.Near := Max(0.0, Result.Near)
+  Result.All := Max(0.0, Result.All)
+
+// These pixels as one colour, or as more if it takes that to leave out the rejected ones. ACA in
+// three spaces: as it is and tighter, and as the solver moves or splits it. What counts is how
+// many of the pixels it has, and how much there is of it around the thing and elsewhere
+func FitOf(pixels: array of UInt32; rejects: TColorArray; w: __TPlaces): array of __TFit
   const SPACES: array[0..2] of EColorSpace := [EColorSpace.HSL, EColorSpace.LAB, EColorSpace.RGB]
   const TIGHTER: array[0..3] of Double := [1.1, 0.8, 0.6, 0.42]
+  if pixels.Len() = 0 then return Result
   var some: TColorArray
   var skip := Max(1, pixels.Len() div 1500)
-  for(var i := 0; i < pixels.Len(); i += skip) do
-    var p := pixels[i]
-    some.Append(Int32(((p and 255) shl 16) or (p and $FF00) or ((p shr 16) and 255)))
-  if some.Len() = 0 then return Result
+  for(var i := 0; i < pixels.Len(); i += skip) do some.Append(__Color(pixels[i]))
+  func ScoreOf(n: __TCounts): Double
+    if n.Here = 0 then return 0
+    var dense := n.Here / w.InBox
+    // one that a sample does not have is no way to find that one
+    return Min(1.0, n.Here / pixels.Len()) * dense / (dense + 2 * n.Near / w.InNear + 8 * n.All / w.InAll) * Min(1.0, 2.5 * n.Least / dense)
   func Try_(c: TColorTolerance): __TFit
-    var here := CountOf(seen, c, w.Box)
-    if here = 0 then return Result
-    var near := CountOf(seen, c, w.Near) - here
-    var all := CountOf(seen, c, [0, 0, seen.Width - 1, seen.Height - 1]) - here
-    var dense := here / w.InBox
+    var n := CountsOf(w, c)
     Result.Color := c
-    Result.Count := here
-    Result.Score := Min(1.0, Double(here) / pixels.Len()) * dense / (dense + 2 * near / w.InNear + 8 * all / w.InAll)
-  for(var i := 0; i < 3; i += 1) do
-    var best := __BestColor(SPACES[i], some)
-    for(var k := 0; k < 4; k += 1) do
+    Result.Count := Int(Round(n.Here))
+    Result.Score := ScoreOf(n)
+  var one: __TFit
+  for var space in SPACES do
+    var best := __BestColor(space, some)
+    for var part in TIGHTER do
       var c := best
-      c.Tolerance := Single(best.Tolerance * TIGHTER[k] + 0.4)
+      c.Tolerance := Single(best.Tolerance * part + 0.4)
       var f := Try_(c)
-      if f.Score > Result.Score then Result := f
-  if Result.Score = 0 then return Result
+      if f.Score > one.Score then one := f
+  Result += one
+
+  // each colour once
+  var each: TColorArray
+  some.Sort()
+  for(var i := 0; i < some.Len(); i += 1) do
+    if (i = 0) or (some[i] != some[i - 1]) then each.Append(some[i])
+  while each.Len() > 400 do
+    var less: TColorArray
+    for(var i := 0; i < each.Len(); i += 2) do less.Append(each[i])
+    each := less
+  var most := one.Score
+  if rejects.Len() > 0 then
+    for var space in SPACES do
+      var fits: array of __TFit
+      var sum: __TCounts
+      for var g in SolveColors(each, rejects, space) do
+        var n := CountsOf(w, g.Color)
+        var f: __TFit
+        f.Color := g.Color
+        f.Count := Int(Round(n.Here))
+        f.Score := ScoreOf(n)
+        if (f.Score < 0.02) or (n.Here < Max(6.0, w.InBox * 0.015)) then continue
+        fits += f
+        sum.Here += n.Here
+        sum.Near += n.Near
+        sum.All += n.All
+        sum.Least := Max(sum.Least, n.Least)
+      if fits.Len() = 0 then continue
+      // more colours are more to look for, so they have to be better
+      var score := ScoreOf(sum) * (if(fits.Len() = 1) 1.0 else 0.85)
+      if score <= most then continue
+      most := score
+      Result := fits
+
   // the light will be another one the next time, so it is as wide as it can be without
   // finding much else
-  var most := Result.Score
-  for(var k := 0; k < 4; k += 1) do
-    var c := Result.Color
-    c.Tolerance := Single(c.Tolerance * 1.25)
-    var f := Try_(c)
-    if f.Score < most * 0.93 then break
-    Result := f
+  for(var i := 0; i < Result.Len(); i += 1) do
+    var best := Result[i].Score
+    for(var k := 0; k < 4; k += 1) do
+      var c := Result[i].Color
+      c.Tolerance := Single(c.Tolerance * 1.25)
+      var f := Try_(c)
+      if f.Score < best * 0.93 then break
+      Result[i] := f
 
 func ColorOf(f: __TFit): TObjectColor
   Result.Color := f.Color
   Result.Count := Int32(f.Count)
+  Result.Used := True
+
+// With what is filled in for a thing nearby
+func AsNearby(c: TObjectColor): TObjectColor
+  Result := c
+  Result.Used := False
+  Result.Least := Max(Int32(4), Int32(c.Count div 3))
+  Result.Seen := 1
+  Result.Nearest := 0
+  Result.Farthest := Ceil(c.Far * 1.3 + 12)
 
 // Spots with a colour that is nowhere else in the picture
 func AnchorsOf(ref s: TSeenPixels; box, within: TBox; all: array of Int32): array of TObjectColor
@@ -188,18 +290,18 @@ func AnchorsOf(ref s: TSeenPixels; box, within: TBox; all: array of Int32): arra
   var middle := box.Center
   // the cells whose pixels are all in one place
   var sx, sy, sq: array of Double
-  sx.SetLen(SHADES)
-  sy.SetLen(SHADES)
-  sq.SetLen(SHADES)
+  sx.SetLen(COLOR_CELLS)
+  sy.SetLen(COLOR_CELLS)
+  sq.SetLen(COLOR_CELLS)
   for(var y := 0; y < s.Height; y += 1) do
     for(var x := 0; x < w; x += 1) do
-      var c := Cell(s.Pixels[y * w + x])
+      var c := ColorCell(s.Pixels[y * w + x])
       if all[c] > 6000 then continue
       sx[c] += x
       sy[c] += y
       sq[c] += Double(x) * x + Double(y) * y
   var cells: array of Int
-  for(var c := 0; c < SHADES; c += 1) do
+  for(var c := 0; c < COLOR_CELLS; c += 1) do
     if (all[c] < 5) or (all[c] > 6000) then continue
     var x := sx[c] / all[c]
     var y := sy[c] / all[c]
@@ -209,13 +311,13 @@ func AnchorsOf(ref s: TSeenPixels; box, within: TBox; all: array of Int32): arra
     cells.Append(c)
   if cells.Len() = 0 then return Result
   var many: Int
-  var group := GroupsOf(cells, many)
+  var group := CellGroups(cells, many)
   var parts: array of array of UInt32
   parts.SetLen(many + 1)
   for(var y: Int := region.Y1; y <= region.Y2; y += 1) do
     for(var x: Int := region.X1; x <= region.X2; x += 1) do
       var p := s.Pixels[y * w + x]
-      var g := group[Cell(p)]
+      var g := group[ColorCell(p)]
       if g > 0 then parts[g].Append(p)
 
   // the largest first, and not all of them
@@ -234,9 +336,7 @@ func AnchorsOf(ref s: TSeenPixels; box, within: TBox; all: array of Int32): arra
     c.Tolerance := Single(c.Tolerance * 1.1 + 0.4)
     var tpa := PointsOf(s, c)
     if (tpa.Len() < 20) or (tpa.Len() > 8000) then continue
-    var most: TPointArray
-    for var g in tpa.Cluster(5) do
-      if g.Len() > most.Len() then most := g
+    var most := tpa.Cluster(5).SortBySize(False)[0]
     if most.Len() * 10 < tpa.Len() * 8 then continue
     var b := most.Bounds()
     if (b.Width > 110) or (b.Height > 110) then continue
@@ -258,71 +358,112 @@ func AnchorsOf(ref s: TSeenPixels; box, within: TBox; all: array of Int32): arra
     for(var i := 0; i < found.Len(); i += 1) do
       if (worth[i] > 0) and ((best < 0) or (worth[i] > worth[best])) then best := i
     if best < 0 then break
-    Result.Append(found[best])
+    Result.Append(AsNearby(found[best]))
     var at_ := places[best]
     for(var i := 0; i < found.Len(); i += 1) do
       if places[i].DistanceTo(at_) < 26 then worth[i] := 0
 
+func SuggestNearby(ref s: TSeenPixels; box, within: TBox): array of TObjectColor
+  var all: array of Int32
+  all.SetLen(COLOR_CELLS)
+  for var p in s.Pixels do all[ColorCell(p and $FFFFFF)] += 1
+  return AnchorsOf(s, box, within.Clip(BoundsOf(s)), all)
+
 func LearnObject(ref s: TSeenPixels; box: TBox): TKnownObject
-  return LearnObject(s, box, [0, 0, s.Width - 1, s.Height - 1])
+  return LearnObject(s, box, BoundsOf(s))
 
-func LearnObject(ref seen: TSeenPixels; box: TBox; within: TBox): TKnownObject
-  var s := seen
-  var bounds: TBox := [0, 0, s.Width - 1, s.Height - 1]
-  box := box.Clip(bounds)
-  if (box.Width < 4) or (box.Height < 4) then return nil
+func LearnObject(ref s: TSeenPixels; box: TBox; within: TBox): TKnownObject
+  var shots: array of TObjectShot
+  var boxes: array of TBox := [box]
+  shots += ObjectShot(s, boxes)
+  Result := LearnObject(shots)
+  if Result != nil then Result.Anchors := SuggestNearby(s, box, within)
+
+func LearnObject(shots: array of TObjectShot): TKnownObject
   var w: __TPlaces
-  w.Box := box
-  w.Near := box.Expand(Max(12, box.Width), Max(12, box.Height)).Clip(bounds)
-
-  // how often each colour is there, in the box, around it and in all of the picture
+  // how often each colour is there, in the boxes, around them and in all of the pictures
   var here, near, all: array of Int32
-  here.SetLen(SHADES)
-  near.SetLen(SHADES)
-  all.SetLen(SHADES)
-  var empty := 0
-  for(var y := 0; y < s.Height; y += 1) do
-    for(var x := 0; x < s.Width; x += 1) do
-      var p := s.Pixels[y * s.Width + x] and $FFFFFF
+  here.SetLen(COLOR_CELLS)
+  near.SetLen(COLOR_CELLS)
+  all.SetLen(COLOR_CELLS)
+  for var one in shots do
+    var s := one.Seen
+    var shot := ObjectShot(s, [])
+    for var b in one.Boxes do
+      var box := b.Clip(BoundsOf(s))
+      if (box.Width >= 4) and (box.Height >= 4) then shot.Boxes += box
+    if shot.Boxes.Len() = 0 then continue
+    w.Shots += shot
+    for var p in s.Pixels do
       // black is what lies beside the window that is looked at
-      if p = 0 then empty += 1
-      all[Cell(p)] += 1
-  for(var y: Int := w.Near.Y1; y <= w.Near.Y2; y += 1) do
-    for(var x: Int := w.Near.X1; x <= w.Near.X2; x += 1) do
-      var c := Cell(s.Pixels[y * s.Width + x])
-      if (x >= box.X1) and (x <= box.X2) and (y >= box.Y1) and (y <= box.Y2) then here[c] += 1
-      else near[c] += 1
-  w.InBox := AreaOf(box)
-  w.InNear := Max(1, AreaOf(w.Near) - AreaOf(box))
-  w.InAll := Max(1, s.Pixels.Len() - AreaOf(box) - empty)
+      if (p and $FFFFFF) != 0 then w.InAll += 1
+      all[ColorCell(p and $FFFFFF)] += 1
+    for var box in shot.Boxes do
+      w.InBox += AreaOf(box)
+      w.InAll -= AreaOf(box)
+      var ring := RingOf(s, box)
+      for(var y: Int := ring.Y1; y <= ring.Y2; y += 1) do
+        for(var x: Int := ring.X1; x <= ring.X2; x += 1) do
+          var inside := False
+          for var o in shot.Boxes do
+            if (x >= o.X1) and (x <= o.X2) and (y >= o.Y1) and (y <= o.Y2) then inside := True
+          if not inside then
+            near[ColorCell(s.Pixels[y * s.Width + x])] += 1
+            w.InNear += 1
+      for(var y: Int := box.Y1; y <= box.Y2; y += 1) do
+        for(var x: Int := box.X1; x <= box.X2; x += 1) do here[ColorCell(s.Pixels[y * s.Width + x])] += 1
+  if w.Shots.Len() = 0 then return nil
+  w.InNear := Max(1.0, w.InNear)
+  w.InAll := Max(1.0, w.InAll)
 
-  var taken: array of Bool          // pixels of the box that have a colour already
-  taken.SetLen(AreaOf(box))
+  // the pixels of all boxes, one after the other, and which of them have a colour already
+  var pixels: array of UInt32
+  for var shot in w.Shots do
+    for var box in shot.Boxes do
+      for(var y: Int := box.Y1; y <= box.Y2; y += 1) do
+        for(var x: Int := box.X1; x <= box.X2; x += 1) do pixels.Append(shot.Seen.Pixels[y * shot.Seen.Width + x] and $FFFFFF)
+  var taken: array of Bool
+  taken.SetLen(pixels.Len())
   var cells: array of Int
-  for(var c := 0; c < SHADES; c += 1) do
+  for(var c := 0; c < COLOR_CELLS; c += 1) do
     if here[c] > 0 then cells.Append(c)
 
-  // Pixels that are left in the box, in groups of shades, of the cells that worth says yes to.
-  // The best group as a colour
-  func BestOf(share: Double; far: Double): __TFit
+  // The colours of these cells that are right beside the group: the others are far from it anyway
+  func RejectsOf(others: array of Int; group: array of Int32; which: Int): TColorArray
+    for var c in others do
+      var r := c shr 10
+      var g := (c shr 5) and 31
+      var b := c and 31
+      var beside := False
+      for(var i := Max(r - 2, 0); (i <= Min(r + 2, 31)) and not beside; i += 1) do
+        for(var j := Max(g - 2, 0); (j <= Min(g + 2, 31)) and not beside; j += 1) do
+          for(var k := Max(b - 2, 0); k <= Min(b + 2, 31); k += 1) do
+            if group[(i shl 10) or (j shl 5) or k] = which then
+              beside := True
+              break
+      if beside then Result.Append(__Color(UInt32(((r * 8 + 4) shl 16) or ((g * 8 + 4) shl 8) or (b * 8 + 4))))
+
+  // Pixels that are left in the boxes, in groups of shades, of the cells that are much more common
+  // there than elsewhere. The best group, as one colour or more
+  func BestOf(share: Double; far: Double): array of __TFit
     var fine: array of Int
+    // what is more common around them is what a colour must not find
+    var others: array of Int
     for var c in cells do
-      var inside := Around(here, c) / w.InBox
-      var ring := Around(near, c) / w.InNear
-      var rest := (Around(all, c) - Around(here, c)) / w.InAll
+      var inside := CellsAround(here, c) / w.InBox
+      var ring := CellsAround(near, c) / w.InNear
+      var rest := (CellsAround(all, c) - CellsAround(here, c)) / w.InAll
       if inside > share * Max(ring, rest * far) + 0.25 / w.InBox then fine.Append(c)
+    for(var c := 0; c < COLOR_CELLS; c += 1) do
+      if (near[c] > 0) and (near[c] / w.InNear > 1.2 * here[c] / w.InBox) then others.Append(c)
     if fine.Len() = 0 then return Result
     var many: Int
-    var group := GroupsOf(fine, many)
+    var group := CellGroups(fine, many)
     var parts: array of array of UInt32
     parts.SetLen(many + 1)
-    var i := 0
-    for(var y: Int := box.Y1; y <= box.Y2; y += 1) do
-      for(var x: Int := box.X1; x <= box.X2; x += 1) do
-        var p := s.Pixels[y * s.Width + x] and $FFFFFF
-        var g := group[Cell(p)]
-        if (g > 0) and not taken[i] then parts[g].Append(p)
-        i += 1
+    for(var i := 0; i < pixels.Len(); i += 1) do
+      var g := group[ColorCell(pixels[i])]
+      if (g > 0) and not taken[i] then parts[g].Append(pixels[i])
     var sizes: TDoubleArray
     for(var g := 0; g <= many; g += 1) do sizes.Append(Double(parts[g].Len()))
     var order := __Order(sizes, False)
@@ -331,83 +472,305 @@ func LearnObject(ref seen: TSeenPixels; box: TBox; within: TBox): TKnownObject
     for(var n := 0; n < Min(order.Len(), 6); n += 1) do
       var part := parts[order[n]]
       if part.Len() < Max(6.0, w.InBox * 0.015) then break
-      var fit := FitOf(s, part, w)
+      var fits := FitOf(part, RejectsOf(others, group, order[n]), w)
+      var sum: __TFit
+      for var f in fits do
+        sum.Count += f.Count
+        sum.Score := Max(sum.Score, f.Score)
       // much of a colour is easier to see, but one that is nowhere else is worth more
-      var worth := fit.Score * fit.Score * Sqrt(Double(fit.Count))
+      var worth := sum.Score * sum.Score * Sqrt(Double(sum.Count))
       if worth <= most then continue
       most := worth
       which := order[n]
-      Result := fit
+      Result := fits
     if which < 0 then return Result
     // all of its shades are dealt with, also those that the colour does not have
-    i := 0
-    for(var y: Int := box.Y1; y <= box.Y2; y += 1) do
-      for(var x: Int := box.X1; x <= box.X2; x += 1) do
-        if group[Cell(s.Pixels[y * s.Width + x])] = which then taken[i] := True
-        i += 1
+    for(var i := 0; i < pixels.Len(); i += 1) do
+      if group[ColorCell(pixels[i])] = which then taken[i] := True
 
   func Take(c: TColorTolerance)
-    s.Area := box
-    for var p in __FindIn(s, c) do taken[(p.Y - box.Y1) * box.Width + p.X - box.X1] := True
+    var first := 0
+    for var shot in w.Shots do
+      var s := shot.Seen
+      for var box in shot.Boxes do
+        s.Area := box
+        for var p in __FindIn(s, c) do taken[first + (p.Y - box.Y1) * box.Width + p.X - box.X1] := True
+        first += AreaOf(box)
 
+  // The ground has it too, so it would say yes everywhere. Or it goes on over the sides of the
+  // box: a piece of the ground that is only there
+  func IsGround(c: TColorTolerance): Bool
+    var n := CountsOf(w, c)
+    if n.Here / w.InBox < 1.6 * n.Near / w.InNear then return True
+    var rim, beyond, inRim, inBeyond: Double
+    for var shot in w.Shots do
+      var s := shot.Seen
+      for var box in shot.Boxes do
+        var inner := box.Expand(-3)
+        var outer := box.Expand(3).Clip(BoundsOf(s))
+        if (inner.Width <= 0) or (inner.Height <= 0) then continue
+        var it := CountOf(s, c, box)
+        rim += it - CountOf(s, c, inner)
+        inRim += AreaOf(box) - AreaOf(inner)
+        beyond += CountOf(s, c, outer) - it
+        inBeyond += AreaOf(outer) - AreaOf(box)
+    if (inRim = 0) or (inBeyond = 0) then return False
+    return (rim / inRim > 0.05) and (beyond / inBeyond > rim / inRim * 0.5)
+
+  // the best one is what it is looked for by, and the others are guides
   var own: __TFit
+  var rest: array of __TFit
   for var share in [5.0, 2.5, 1.5] do
-    own := BestOf(share, 2)
+    rest := BestOf(share, 2)
+    if rest.Len() = 0 then continue
+    var best := 0
+    for(var i := 1; i < rest.Len(); i += 1) do
+      if rest[i].Score * rest[i].Score * Sqrt(Double(rest[i].Count)) > rest[best].Score * rest[best].Score * Sqrt(Double(rest[best].Count)) then best := i
+    own := rest[best]
+    rest.Delete(best)
     if own.Score > 0.3 then break
   if own.Score < 0.12 then return nil
 
   Result := new TKnownObject()
-  Result.Width := box.Width
-  Result.Height := box.Height
+  Result.Nearby := ENearby.First
   Result.Own.Append(ColorOf(own))
   Take(own.Color)
-  // how far apart its parts are: a frame, or a thing with a stripe over it
-  s.Area := box
-  var tpa := __FindIn(s, own.Color)
-  Result.Gap := 2
-  for var gap in [2, 3, 5, 8, 12] do
-    var most := 0
-    for var g in tpa.Cluster(gap) do most := Max(most, g.Len())
-    Result.Gap := Int32(gap)
-    Result.Own[0].Count := Int32(most)
-    if most * 10 >= tpa.Len() * 8 then break
-  Result.Least := Max(4, Result.Own[0].Count div 6)
+  for(var n := 0; (n < 8) and (Result.Guides.Len() < 4); n += 1) do
+    if n > 0 then rest := BestOf(2, 0)
+    elif rest.Len() = 0 then continue
+    if rest.Len() = 0 then break
+    for var guide in rest do
+      Take(guide.Color)
+      if (Result.Guides.Len() < 4) and not IsGround(guide.Color) then Result.Guides.Append(ColorOf(guide))
+  Result.Tune(w.Shots)
 
-  for(var n := 0; (n < 7) and (Result.Guides.Len() < 3); n += 1) do
-    var guide := BestOf(2, 0)
-    if guide.Count = 0 then break
-    Take(guide.Color)
-    // the ground has it too, so it would say yes everywhere
-    var ring := CountOf(s, guide.Color, w.Near) - guide.Count
-    if guide.Count / w.InBox < 1.6 * ring / w.InNear then continue
-    // or it goes on over the sides of the box: a piece of the ground that is only here
-    var inner := box.Expand(-3)
-    var outer := box.Expand(3).Clip(bounds)
-    if (inner.Width > 0) and (inner.Height > 0) and (AreaOf(outer) > AreaOf(box)) then
-      var rim := (guide.Count - CountOf(s, guide.Color, inner)) / Double(AreaOf(box) - AreaOf(inner))
-      var beyond := (CountOf(s, guide.Color, outer) - guide.Count) / Double(AreaOf(outer) - AreaOf(box))
-      if (rim > 0.05) and (beyond > rim * 0.5) then continue
-    Result.Guides.Append(ColorOf(guide))
-  Result.Anchors := AnchorsOf(s, box, within.Clip(bounds), all)
+// -- things nearby ------------------------------------------------------------------
+
+func PlacesOf(ref s: TSeenPixels; c: TObjectColor; area: TBox): TPointArray
+  s.Area := area.Clip(BoundsOf(s))
+  if (s.Area.X2 < s.Area.X1) or (s.Area.Y2 < s.Area.Y1) then return Result
+  var all := __FindIn(s, c.Color)
+  if all.Len() > 200000 then return Result
+  for var g in all.Cluster(5) do
+    if g.Len() >= Max(c.Least, 1) then Result.Append(g.Mean())
+
+func LearnNearby(ref s: TSeenPixels; box, thing: TBox; ref found: TObjectColor): Bool
+  var boxes: array of TBox := [thing]
+  var shots: array of TObjectShot
+  shots += ObjectShot(s, boxes)
+  var known := LearnObject(shots)
+  if known = nil then return False
+  var c := known.Own[0]
+  s.Area := thing.Clip(BoundsOf(s))
+  var most := MostOf(__FindIn(s, c.Color), 5)
+  if most.Len() = 0 then return False
+  c.Count := Int32(most.Len())
+  c.Far := most.Mean().DistanceTo(box.Center)
+  found := AsNearby(c)
+  found.Used := True
+  return True
+
+// -- the numbers --------------------------------------------------------------------
+
+func TLimit.Has(x: Double): Bool
+  return not self.Used or ((x >= self.Least) and (x <= self.Most))
+
+func TKnownObject.Limit(name: String): TLimit
+  switch name of
+    case 'pixels': return self.Pixels
+    case 'short':  return self.Short
+    case 'long':   return self.Long
+    case 'dense':  return self.Dense
+  return self.Ratio
+
+func TKnownObject.SetLimit(name: String; l: TLimit)
+  switch name of
+    case 'pixels': self.Pixels := l
+    case 'short':  self.Short := l
+    case 'long':   self.Long := l
+    case 'dense':  self.Dense := l
+    case 'ratio':  self.Ratio := l
+
+func TKnownObject.SwapOwn(guide: Int)
+  var o := self.Own[0]
+  o.Used := True
+  var one: array of TObjectColor
+  one.Append(self.Guides[guide])
+  self.Own := one
+  self.Guides[guide] := o
+
+// The pixels in the box that have its own colour
+func OwnIn(o: TKnownObject; ref s: TSeenPixels; box: TBox): TPointArray
+  s.Area := box.Clip(BoundsOf(s))
+  if (s.Area.X2 < s.Area.X1) or (s.Area.Y2 < s.Area.Y1) then return Result
+  for var c in o.Own do Result += __FindIn(s, c.Color)
+  if o.Own.Len() > 1 then Result := Result.Unique()
+
+func MostOf(tpa: TPointArray; gap: Int): TPointArray
+  if tpa.Len() > 0 then return tpa.Cluster(gap).SortBySize(False)[0]
+
+func TKnownObject.Tune(shots: array of TObjectShot)
+  var parts: array of TPointArray
+  var width, height := 0.0
+  for var shot in shots do
+    var s := shot.Seen
+    for var box in shot.Boxes do
+      parts += OwnIn(self, s, box)
+      width += box.Width
+      height += box.Height
+  var many := parts.Len()
+  if many = 0 then return
+  self.Samples := Int32(many)
+  self.Width := Int32(Round(width / many))
+  self.Height := Int32(Round(height / many))
+  // how far apart its parts are: a frame, or a thing with a stripe over it
+  for var gap in [2, 3, 5, 8, 12] do
+    self.Gap := Int32(gap)
+    var fine := True
+    for var tpa in parts do
+      if MostOf(tpa, gap).Len() * 10 < tpa.Len() * 8 then fine := False
+    if fine then break
+
+  // from the least to the most of all samples, and more to both sides. One sample does not say much
+  var all: array of TDoubleArray
+  all.SetLen(LIMITS.Len())
+  for var tpa in parts do
+    var g := MostOf(tpa, self.Gap)
+    if g.Len() < 3 then continue
+    var short, long: Double
+    SidesOf(g, short, long)
+    all[0].Append(Double(g.Len()))
+    all[1].Append(short)
+    all[2].Append(long)
+    all[3].Append(g.Density() * 100)
+    all[4].Append(long / short)
+  if all[0].Len() = 0 then return
+  var more := 1 / Sqrt(Double(all[0].Len()))
+  for(var i := 0; i < LIMITS.Len(); i += 1) do
+    var l := self.Limit(LIMITS[i])
+    var least := 1e18
+    var most := 0.0
+    for var x in all[i] do
+      least := Min(least, x)
+      most := Max(most, x)
+    var part := (if(i = 0) 0.5 else 0.3) * more
+    l.Least := least * (1 - part)
+    l.Most := most * (1 + part)
+    if LIMITS[i] = 'ratio' then
+      l.Least := Max(1.0, Floor(l.Least * 10) / 10.0)
+      l.Most := Ceil(l.Most * 10) / 10.0
+    else
+      l.Least := Floor(l.Least)
+      l.Most := Ceil(l.Most)
+    if LIMITS[i] = 'dense' then l.Most := Min(100.0, l.Most)
+    self.SetLimit(LIMITS[i], l)
+  var sum := 0.0
+  var least := 1e18
+  for var x in all[0] do
+    sum += x
+    least := Min(least, x)
+  self.Own[0].Count := Int32(Round(sum / all[0].Len()))
+  self.Least := Int32(Max(4, Round(least / 6)))
+  for(var i := 0; i < self.Guides.Len(); i += 1) do
+    var had: TDoubleArray
+    for var shot in shots do
+      var s := shot.Seen
+      for var box in shot.Boxes do had.Append(Double(CountOf(s, self.Guides[i].Color, box)))
+    var mean := 0.0
+    for var n in had do mean += n / many
+    // where there is next to nothing of it, it is not there
+    var fewest := 1e18
+    for var n in had do
+      if n >= mean * 0.2 then fewest := Min(fewest, n)
+    self.Guides[i].Count := Int32(Max(1, Round(mean)))
+    self.Guides[i].Least := Int32(Max(3, Round(fewest * 0.5)))
+    self.Guides[i].Seen := 0
+    for(var k := 0; k < many; k += 1) do
+      if had[k] >= self.Guides[i].Least then self.Guides[i].Seen += 1
+    // there is a sample without it, so it can not be needed
+    if self.Guides[i].Seen < many then self.Guides[i].Used := False
+
+func TKnownObject.TuneNearby(ref s: TSeenPixels; box: TBox)
+  for(var i := 0; i < self.Anchors.Len(); i += 1) do
+    var way := 1e9
+    for var p in PlacesOf(s, self.Anchors[i], BoundsOf(s)) do way := Min(way, p.DistanceTo(box.Center))
+    // much further away it is another one
+    if way > self.Anchors[i].Farthest * 2.5 then continue
+    self.Anchors[i].Seen += 1
+    self.Anchors[i].Far := Max(self.Anchors[i].Far, way)
+    self.Anchors[i].Nearest := Min(self.Anchors[i].Nearest, Floor(way * 0.85))
+    self.Anchors[i].Farthest := Max(self.Anchors[i].Farthest, Ceil(way * 1.15 + 8))
+
+// -- to find it ---------------------------------------------------------------------
 
 func TKnownObject.Find(ref s: TSeenPixels; whole: Bool = True): array of TSeenObject
-  var bounds: TBox := [0, 0, s.Width - 1, s.Height - 1]
+  var dropped: array of TSeenObject
+  return self.Sift(s, whole, dropped)
+
+func Told(x: Double): String
+  return if(x >= 10) Round(x).ToStr() else (Round(x * 10) div 10).ToStr() + '.' + (Round(x * 10) % 10).ToStr()
+
+func TKnownObject.Sift(ref s: TSeenPixels; whole: Bool; ref dropped: array of TSeenObject): array of TSeenObject
+  var bounds := BoundsOf(s)
+  var gone: array of TSeenObject
+  func Drop(o: TSeenObject; why: String)
+    if gone.Len() >= 300 then return
+    o.Why := why
+    gone.Append(o)
+  // the things nearby that count. In a part of the screen they need not be
+  var near: array of TObjectColor
+  if whole and (self.Nearby != ENearby.No) then
+    for var a in self.Anchors do
+      if a.Used then near.Append(a)
+
+  var half := Int32(Max(self.Width, self.Height) div 2 + 4)
+  var spots: array of TPointArray
   var tpa: TPointArray
-  for var c in self.Own do tpa += PointsOf(s, c.Color)
-  if self.Own.Len() > 1 then tpa := tpa.Unique()
+  if (near.Len() > 0) and (self.Nearby = ENearby.First) then
+    // only around them, so what is elsewhere is not even looked at
+    var areas: array of TBox
+    for var a in near do
+      var places := PlacesOf(s, a, bounds)
+      spots += places
+      if (places.Len() = 0) and not self.AnyOne then return Result
+    for(var i := 0; i < near.Len(); i += 1) do
+      // with all of them it has to be around the one that is there the least
+      if not self.AnyOne then
+        var rarest := 0
+        for(var j := 1; j < near.Len(); j += 1) do
+          if spots[j].Len() * near[j].Farthest * near[j].Farthest < spots[rarest].Len() * near[rarest].Farthest * near[rarest].Farthest then rarest := j
+        if i != rarest then continue
+      var r := Int32(Round(Min(near[i].Farthest, 100000.0))) + half
+      for var p in spots[i] do areas += Box(p, r, r).Clip(bounds)
+    if areas.Len() = 0 then return Result
+    var sum := 0
+    for var b in areas do sum += AreaOf(b)
+    if sum > AreaOf(bounds) then areas := [bounds]
+    for var b in areas do tpa += OwnIn(self, s, b)
+    if areas.Len() > 1 then tpa := tpa.Unique()
+  else
+    tpa := OwnIn(self, s, bounds)
   // a colour that is everywhere is not one to look for
   if (tpa.Len() = 0) or (tpa.Len() > 400000) then return Result
 
-  var spots: array of TPointArray
-  for var a in self.Anchors do
-    var places: TPointArray
-    var all := PointsOf(s, a.Color)
-    if all.Len() < 100000 then
-      for var g in all.Cluster(5) do
-        if g.Len() * 3 >= a.Count then places.Append(g.Mean())
-    spots.Append(places)
+  // why the things nearby say no to one that is there, or nothing
+  func Lonely(middle: TPoint): String
+    var one := ''
+    for(var i := 0; i < near.Len(); i += 1) do
+      var a := near[i]
+      var places: TPointArray
+      if spots.Len() > 0 then places := spots[i]
+      else
+        var part := s
+        var r := Int32(Round(Min(a.Farthest, 100000.0))) + 60
+        places := PlacesOf(part, a, Box(middle, r, r))
+      var fine := places.IsPointNearby(middle, a.Nearest, a.Farthest)
+      if fine and self.AnyOne then return ''
+      if not fine and (one = '') then
+        one := if(places.Len() = 0) 'nothing nearby' else Told(places.NearestPoint(middle).DistanceTo(middle)) + ' away from what is nearby'
+    return one
 
-  var count := Double(self.Own[0].Count)
+  var count := Double(Max(Int32(1), self.Own[0].Count))
   var all: array of TSeenObject
   var worth: TDoubleArray
   for var g in tpa.Cluster(Max(self.Gap, 1)) do
@@ -416,40 +779,55 @@ func TKnownObject.Find(ref s: TSeenPixels; whole: Bool = True): array of TSeenOb
     var f: TSeenObject
     // as large as it was, if only a part of it has the colour
     f.Box := b.Combine(Box(b.Center, self.Width div 2, self.Height div 2)).Clip(bounds)
-    var middle := f.Box.Center
+    f.Points := g
+    f.Spot := b.Center
+    // at the side of a part of the screen it can go on
+    var cut := not whole and ((b.X1 = 0) or (b.Y1 = 0) or (b.X2 = bounds.X2) or (b.Y2 = bounds.Y2))
+    if not cut then
+      var why := ''
+      if not self.Pixels.Has(g.Len()) then why := g.Len().ToStr() + ' pixels'
+      elif self.Short.Used or self.Long.Used or self.Ratio.Used then
+        var short, long: Double
+        SidesOf(g, short, long)
+        if not self.Short.Has(short) then why := 'short side ' + Told(short)
+        elif not self.Long.Has(long) then why := 'long side ' + Told(long)
+        elif not self.Ratio.Has(long / short) then why := Told(long / short) + ' times as long'
+      if (why = '') and self.Dense.Used then
+        var dense := g.Density() * 100
+        if not self.Dense.Has(dense) then why := Told(dense) + '% filled'
+      if why != '' then
+        Drop(f, why)
+        continue
+
     // further away it is smaller, and what stands before it hides some of it
     var much := g.Len() / count
     var sum := 0.35 * (if(much < 1) Min(1.0, much * 2) else Min(1.0, 3 / much))
     var most := 0.35
-    if self.Guides.Len() > 0 then
-      var have := 0.0
-      for var c in self.Guides do have += Min(1.0, CountOf(s, c.Color, f.Box.Expand(2)) * 2 / c.Count)
-      sum += 0.45 * have / self.Guides.Len()
+    var have := 0.0
+    var used := 0
+    var missing := ''
+    for(var i := 0; i < self.Guides.Len(); i += 1) do
+      var c := self.Guides[i]
+      if not c.Used then continue
+      var n := CountOf(s, c.Color, f.Box.Expand(2))
+      if (n < c.Least) and not cut then missing := n.ToStr() + ' px of colour ' + (i + 2).ToStr() + ', min ' + c.Least.ToStr()
+      have += Min(1.0, n * 2 / Double(Max(Int32(1), c.Count)))
+      used += 1
+    if missing != '' then
+      Drop(f, missing)
+      continue
+    if used > 0 then
+      sum += 0.45 * have / used
       most += 0.45
-    // an anchor that is not to be seen says nothing
-    var seen := 0.0
-    var near := 0.0
-    var best := 0.0
-    for(var i := 0; i < spots.Len(); i += 1) do
-      if spots[i].Len() = 0 then continue
-      // the first one is the easiest to see
-      var weight := 1.0 / (1 shl i)
-      seen += weight
-      var way := 1e9
-      for var p in spots[i] do way := Min(way, p.DistanceTo(middle))
-      var full := self.Anchors[i].Far * 1.35 + 12
-      var none := self.Anchors[i].Far * 2.2 + 40
-      var part := Max(0.0, Min(1.0, (none - way) / (none - full)))
-      near += part * weight
-      best := Max(best, part)
-    if self.Strict and whole and (self.Anchors.Len() > 0) and (best = 0) then continue
-    if (seen > 0) and whole then
-      sum += 0.2 * near / seen
-      most += 0.2
     f.Match := sum / most
-    f.Points := g
+    if near.Len() > 0 then
+      var why := Lonely(f.Box.Center)
+      if why != '' then
+        Drop(f, why)
+        continue
     all.Append(f)
     worth.Append(f.Match)
+  dropped := gone
 
   for var i in __Order(worth, False) do
     var f := all[i]
@@ -459,6 +837,7 @@ func TKnownObject.Find(ref s: TSeenPixels; whole: Bool = True): array of TSeenOb
       if o.Box.Expand(-(o.Box.Width div 6), -(o.Box.Height div 6)).Contains(f.Box.Center) then part := True
     if part then continue
     for var c in self.Guides do
+      if not c.Used then continue
       s.Area := f.Box
       f.Points += __FindIn(s, c.Color)
     f.Spot := f.Points.NearestPoint(f.Box.Center)

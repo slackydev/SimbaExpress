@@ -8,6 +8,7 @@ unit Color
 interface
 {$hints off}
 import 'simba/types.xpr' as *
+import 'simba/shapes.xpr' as *
 
 type
   EColorSpace = enum(RGB, HSV, HSL, XYZ, LAB, LCH, DELTAE)
@@ -193,4 +194,201 @@ func __Pixel(c: TColor): UInt32
 func __Color(p: UInt32): TColor
   return Int32(((p and $FF) shl 16) or (p and $FF00) or ((p shr 16) and $FF))
 
+// -- groups of colours -----------------------------------------------------------------
+
+type
+  TColorGroup = record
+    Color: TColorTolerance          // finds all colours of the group
+    Colors: TColorArray
+    Leaks: Int32                    // so many of the rejected ones are found too
+    Margin: Single                  // so much wider it can be without another one of them
+
+// Colours as groups that a colour finder can use, without the rejected ones: the skew-or-split
+// solver of Smart Brush ACA.
+//   var groups := SolveColors(colors, rejects, EColorSpace.HSL)
+// GetBestColor finds one ellipsoid around all colours. If a rejected colour is in it, the centre
+// is moved away from that one, and the channel that tells them apart counts for more. If nothing
+// of that helps, the colours are split at the two that are furthest apart, and each half is
+// solved on its own.
+// growth: a moved one is at most so much larger than it was. splits: how often a half is split
+func SolveColors(colors, rejects: TColorArray; space: EColorSpace; growth: Double = 1.65; splits: Int = 2): array of TColorGroup
+
+// For a histogram: cells of 8 shades of each channel. pixel is $RRGGBB
+const COLOR_CELLS := 32768
+func ColorCell(c: UInt32): Int
+// How many are in the cell and in those that touch it: a shade can fall on both sides of an edge
+func CellsAround(h: array of Int32; cell: Int): Int
+// Cells that touch each other are one group. The number of it for each cell, from 1
+func CellGroups(cells: array of Int; ref many: Int): array of Int32
+
 implementation
+{$hints off}
+{$jit max}
+
+const __MOST_MULTIPLIER := 4.0
+
+func __HueOf(space: EColorSpace): Int
+  if (space = EColorSpace.HSV) or (space = EColorSpace.HSL) then return 0
+  return if(space = EColorSpace.LCH) 2 else -1
+
+// From a to b, for a hue the short way around
+func __Way(a, b: Single; hue: Bool): Double
+  return if(hue) DeltaAngle(b, a) else Double(b) - a
+
+func __Spans(colors: TColorArray; center: TColor; space: EColorSpace): TChannelMultipliers
+  var m := __ToSpace(center, Int32(space))
+  var hue := __HueOf(space)
+  var lo, hi: array[0..2] of Double
+  for var c in colors do
+    var p := __ToSpace(c, Int32(space))
+    for(var k := 0; k < 3; k += 1) do
+      var d := __Way(m[k], p[k], k = hue)
+      lo[k] := Min(lo[k], d)
+      hi[k] := Max(hi[k], d)
+  for(var k := 0; k < 3; k += 1) do Result[k] := Single(hi[k] - lo[k])
+
+// How far the nearest rejected colour is beyond it, below 0 if there are some in it
+func __Judge(ref g: TColorGroup; rejects: TColorArray)
+  g.Leaks := 0
+  var nearest := 100.0
+  for var r in rejects do
+    var d := ColorDistance(r, g.Color.Color, g.Color.ColorSpace, g.Color.Multipliers)
+    if d <= g.Color.Tolerance then g.Leaks += 1
+    nearest := Min(nearest, d)
+  g.Margin := Single(nearest - g.Color.Tolerance)
+
+func __Skew(ref base: TColorGroup; rejects: TColorArray; growth: Double): Bool
+  var space := base.Color.ColorSpace
+  var hue := __HueOf(space)
+  var spans := __Spans(base.Colors, base.Color.Color, space)
+  // the rejected colour that is the furthest in
+  var threat := rejects[0]
+  var least := 1e9
+  for var r in rejects do
+    var d := ColorDistance(r, base.Color.Color, space, base.Color.Multipliers)
+    if d >= least then continue
+    least := d
+    threat := r
+  var c := __ToSpace(base.Color.Color, Int32(space))
+  var t := __ToSpace(threat, Int32(space))
+  var away: array[0..2] of Double
+  var axis := 0
+  var most := -1.0
+  for(var k := 0; k < 3; k += 1) do
+    away[k] := __Way(t[k], c[k], k = hue)
+    var d := Abs(away[k]) / (if(k = hue) 1.8 else 1.0)
+    if d <= most then continue
+    most := d
+    axis := k
+
+  var best: TColorGroup
+  best.Margin := -1
+  func Try_(center: TColor; mods: TChannelMultipliers)
+    var g := base
+    g.Color.Color := center
+    g.Color.Multipliers := mods
+    var tolerance := 0.5
+    for var o in base.Colors do tolerance := Max(tolerance, ColorDistance(o, center, space, mods))
+    tolerance += 0.15
+    if tolerance > Max(1.0, base.Color.Tolerance) * growth then return
+    var now := __Spans(base.Colors, center, space)
+    for(var k := 0; k < 3; k += 1) do
+      if (spans[k] < 220) and (now[k] > Max(15.0, spans[k]) * growth * 1.25) then return
+    g.Color.Tolerance := Single(tolerance)
+    __Judge(g, rejects)
+    if (g.Leaks = 0) and (g.Margin > 0.05) and (g.Margin > best.Margin) then best := g
+
+  for var step in [0.0, 0.2, 0.4, 0.65, 0.9] do
+    var p := c
+    for(var k := 0; k < 3; k += 1) do p[k] := Single(c[k] + away[k] * step)
+    if hue >= 0 then
+      if p[hue] < 0 then p[hue] += 360
+      if p[hue] >= 360 then p[hue] -= 360
+    if space = EColorSpace.RGB then
+      for(var k := 0; k < 3; k += 1) do p[k] := Single(Max(0.0, Min(255.0, p[k])))
+    elif space != EColorSpace.LAB then
+      for(var k := 0; k < 3; k += 1) do
+        if k != hue then p[k] := Single(Max(0.0, Min(if((space = EColorSpace.LCH) and (k = 1)) 140.0 else 100.0, p[k])))
+    var center := __FromSpace(p, Int32(space))
+    for var boost in [1.0, 2.0, 3.5] do
+      var mods := base.Color.Multipliers
+      mods[axis] := Single(mods[axis] * boost)
+      var mean := Exp((Ln(Max(0.001, mods[0])) + Ln(Max(0.001, mods[1])) + Ln(Max(0.001, mods[2]))) / 3)
+      for(var k := 0; k < 3; k += 1) do mods[k] := Single(Max(1 / __MOST_MULTIPLIER, Min(__MOST_MULTIPLIER, mods[k] / mean)))
+      Try_(center, mods)
+  if best.Margin < 0 then
+    // or around one of the colours itself
+    var skip := Max(1, base.Colors.Len() div 12)
+    for(var i := 0; i < base.Colors.Len(); i += skip) do Try_(base.Colors[i], base.Color.Multipliers)
+  if best.Margin < 0 then return False
+  base := best
+  return True
+
+func __Split(colors: TColorArray; space: EColorSpace; ref left, right: TColorArray)
+  const EVEN: TChannelMultipliers := [1, 1, 1]
+  var skip := Max(1, colors.Len() div 48)
+  var a, b := 0
+  var most := -1.0
+  for(var i := 0; i < colors.Len(); i += skip) do
+    for(var j := i + skip; j < colors.Len(); j += skip) do
+      var d := ColorDistance(colors[i], colors[j], space, EVEN)
+      if d <= most then continue
+      most := d
+      a := i
+      b := j
+  for var c in colors do
+    if ColorDistance(c, colors[a], space, EVEN) <= ColorDistance(c, colors[b], space, EVEN) then left.Append(c)
+    else right.Append(c)
+
+func SolveColors(colors, rejects: TColorArray; space: EColorSpace; growth: Double = 1.65; splits: Int = 2): array of TColorGroup
+  if colors.Len() = 0 then return Result
+  var g: TColorGroup
+  g.Colors := colors
+  g.Color := __BestColor(space, colors)
+  g.Color.Tolerance := Single(Max(0.5, g.Color.Tolerance))
+  __Judge(g, rejects)
+  if (rejects.Len() = 0) or ((g.Leaks = 0) and (g.Margin > 0.05)) or __Skew(g, rejects, growth) then
+    Result += g
+    return Result
+  if (splits > 0) and (colors.Len() > 1) then
+    var left, right: TColorArray
+    __Split(colors, space, left, right)
+    if (left.Len() > 0) and (right.Len() > 0) then
+      Result += SolveColors(left, rejects, space, growth, splits - 1)
+      Result += SolveColors(right, rejects, space, growth, splits - 1)
+      return Result
+  Result += g
+
+func ColorCell(c: UInt32): Int
+  return Int(((c shr 9) and $7C00) or ((c shr 6) and $3E0) or ((c shr 3) and $1F))
+
+// A cell and the ones that touch it: the same shade can fall on both sides of an edge
+func CellsAround(h: array of Int32; cell: Int): Int
+  var r := cell shr 10
+  var g := (cell shr 5) and 31
+  var b := cell and 31
+  for(var i := Max(r - 1, 0); i <= Min(r + 1, 31); i += 1) do
+    for(var j := Max(g - 1, 0); j <= Min(g + 1, 31); j += 1) do
+      for(var k := Max(b - 1, 0); k <= Min(b + 1, 31); k += 1) do Result += h[(i shl 10) or (j shl 5) or k]
+
+// Cells that touch each other are one group. The number of it for each cell, from 1
+func CellGroups(cells: array of Int; ref many: Int): array of Int32
+  Result.SetLen(COLOR_CELLS)
+  for var c in cells do Result[c] := -1
+  many := 0
+  for var first in cells do
+    if Result[first] != -1 then continue
+    many += 1
+    Result[first] := Int32(many)
+    var todo: array of Int := [first]
+    for(var t := 0; t < todo.Len(); t += 1) do
+      var r := todo[t] shr 10
+      var g := (todo[t] shr 5) and 31
+      var b := todo[t] and 31
+      for(var i := Max(r - 1, 0); i <= Min(r + 1, 31); i += 1) do
+        for(var j := Max(g - 1, 0); j <= Min(g + 1, 31); j += 1) do
+          for(var k := Max(b - 1, 0); k <= Min(b + 1, 31); k += 1) do
+            var o := (i shl 10) or (j shl 5) or k
+            if Result[o] != -1 then continue
+            Result[o] := Int32(many)
+            todo.Append(o)

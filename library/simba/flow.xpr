@@ -724,7 +724,8 @@ func LookFrom(chart: TFlowChart; s: TFlowStep; name: String; reader: TTextReader
   if Result.Kind = 'object' then
     if s[name + '.color'] = '' then raise new EFlowError('It was not shown what to look for')
     Result.Known := KnownFrom(s, name)
-    Result.Match := FlowNumber(s[name + '.sure'], 60) / 100
+    // it says itself what is one and what is not
+    Result.Match := 0
   Result.Least := Int32(Round(FlowNumber(s[name + '.least'], 20)))
   Result.Short := ReachFrom(s[name + '.short'])
   Result.Long := ReachFrom(s[name + '.long'])

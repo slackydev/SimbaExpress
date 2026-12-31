@@ -16,6 +16,7 @@ import 'ide/run.xpr' as *
 import 'ide/settings.xpr' as *
 import 'ide/target.xpr' as *
 import 'ide/flowpick.xpr' as *
+import 'ide/flowknown.xpr' as *
 import 'ide/flowshelf.xpr' as *
 import 'ide/flowrow.xpr' as *
 import 'ide/flowsee.xpr' as *
@@ -25,6 +26,7 @@ import 'simba/flowchart.xpr' as *
 import 'simba/flowlogic.xpr' as *
 import 'simba/flowloop.xpr' as *
 import 'simba/flowobject.xpr' as *
+import 'simba/objects.xpr' as Known_
 import 'simba/flowoptions.xpr' as *
 {$jit max}
 
@@ -104,6 +106,7 @@ func TFlowEditor.ShowStep()
 func TFlowEditor.FieldFor(s: TFlowStep; f: TFlowField): TWidget
 func TFlowEditor.LookForm(s: TFlowStep): TWidget
 func TFlowEditor.KnownForm(s: TFlowStep): array of TWidget
+func TFlowEditor.DropSample(s: TFlowStep; which: Int)
 func TFlowEditor.ExpectForm(s: TFlowStep): TWidget
 func TFlowEditor.FormOf(o: TFlowStep; form: Int): TWidget
 func TFlowEditor.FormsWindow(): TWindow     // about what was not the same in all rounds. nil if there is nothing
@@ -126,6 +129,9 @@ func TFlowEditor.Choice(s: TFlowStep; name: String; items, says: array of String
 func TFlowEditor.Change_(s: TFlowStep; name, value: String)
 func TFlowEditor.Point_(s: TFlowStep; name: String; kinds: array of String; add: Bool; seconds: Double)
 func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
+// An object with its samples, as it is in the picker
+func TFlowEditor.TakeKnown(s: TFlowStep; p: TPicked)
+func TFlowEditor.PickerFor(s: TFlowStep; shot: TShot; kinds: array of String): TPicker
 // Another part of the picture that was taken, or more of what is around it
 func TFlowEditor.Reframe(s: TFlowStep; name, picture: String)
 // frame is a part of from, which has the picture at hole
@@ -1225,36 +1231,46 @@ func TFlowEditor.MakeLoop()
 
 // The colours of an object, with a button for each that is not one of it
 func TFlowEditor.KnownForm(s: TFlowStep): array of TWidget
-  if s['look.color'] = '' then return [Text('Drag a box around the whole object on the screen. It finds out by itself which colours only this thing has, which others are in it, and what is easy to see near it, such as a flag.').Style('hint')]
-  var data := self.Chart.Picture(FlowParts(s['look.picture'], '|')[0])
-  if data != '' then Result.Append(new TSpotPicture(ShotFromText(data).ToImage()))
-  func Swatch(color, says: String): TRow
-    var img := new TImage(22, 22)
-    img.Canvas.RoundRect(0, 0, 22, 22, 4, TColor(SwapRed(StrToInt(color, 0))))
-    return Row([Picture(img), Text(says).Style('muted').Grow()]).Css('gap: 8; align: center')
-  func Part_(field: String; which: Int; says: String): TWidget
-    var all := FlowParts(s[field], '|')
-    var p := FlowParts(all[which], ',')
-    if (field = 'look.anchors') and (p.Len() > 7) then says += ', ' + p[7] + ' pixels away'
-    var row := Swatch(p[0], says)
-    row.Add(IconButton('close', 'Do not look at it').OnClick(lambda()
-      var left := ''
-      for(var i := 0; i < all.Len(); i += 1) do
-        if i != which then left += (if(left = '') '' else '|') + all[i]
-      self.Change_(s, field, left)
-      self.FShown := 0
-      self.win.After(1, addr(self.ShowStep))))
-    return row
-  Result.Append(Swatch(s['look.color'], 'Only it has this colour'))
-  if s['look.guides'] != '' then
-    for(var i := 0; i < FlowParts(s['look.guides'], '|').Len(); i += 1) do Result.Append(Part_('look.guides', i, 'This is in it too'))
-  if s['look.anchors'] != '' then
-    for(var i := 0; i < FlowParts(s['look.anchors'], '|').Len(); i += 1) do Result.Append(Part_('look.anchors', i, 'Near it'))
-    Result.Append(Titled_('What is near it', self.Choice(s, 'look.nearby', ['help', 'must', 'no'], ['Helps to tell it from others', 'Has to be there', 'Is not looked at'])))
-  var sure := Text(s['look.sure'] + '%').Css('min-width: 36; align: end')
-  Result.Append(Titled_('So much of that has to be there', Row([Slider(30, 95, FlowNumber(s['look.sure'], 60)).Step(1).Grow().OnChange(lambda(x: Double)
-    sure.Text := FlowText(x) + '%'
-    self.Change_(s, 'look.sure', FlowText(x))), sure])))
+  if s['look.color'] = '' then return [Text('Drag a box around the object on the screen. Its colours, its size and its shape are filled in, and all of that can be changed. More samples of it make that better. What is near it, such as a flag, can say where to look.').Style('hint')]
+  var again: TUIJob := lambda()
+    self.FShown := 0
+    self.win.After(1, addr(self.ShowStep))
+  var names := FlowParts(s['look.samples'], '|')
+  if s['look.samples'] != '' then
+    var row := Row([]).Css('gap: 6; wrap: true; align: center')
+    for(var i := 0; i < names.Len(); i += 1) do
+      var which := i
+      var data := self.Chart.Picture(names[i])
+      if data = '' then continue
+      var areas := SampleBoxes(s)
+      if i >= areas.Len() then break
+      var part := ShotFromText(data).Part(areas[i]).ToImage()
+      var pic := Picture(part).Css('height: 48; width: ' + FlowText(Max(16.0, Min(90.0, Round(48.0 * part.Width / part.Height)))))
+      if names.Len() = 1 then row.Add(pic)
+      else row.Add(Column([pic, IconButton('close', 'Remove this sample').OnClick(lambda()
+        self.DropSample(s, which))]).Css('gap: 2; align: center'))
+    Result.Append(Titled_(if(names.Len() = 1) 'One sample' else names.Len().ToStr() + ' samples', row))
+  else
+    var data := self.Chart.Picture(FlowParts(s['look.picture'], '|')[0])
+    if data != '' then Result.Append(new TSpotPicture(ShotFromText(data).ToImage()))
+  var field: TFieldProc := lambda(name, value: String)
+    self.Change_(s, name, value)
+  var samples: TSamplesProc := lambda(): array of Known_::TObjectShot
+    return SamplesOf(self.Chart, s)
+  for var w in new TKnownPanel(s, field, again, samples).Rows() do Result.Append(w)
+
+func TFlowEditor.DropSample(s: TFlowStep; which: Int)
+  var names := FlowParts(s['look.samples'], '|')
+  var areas := FlowParts(s['look.sampled'], '|')
+  if (names.Len() < 2) or (which >= names.Len()) then return
+  names.Delete(which)
+  areas.Delete(which)
+  s['look.samples'] := names.Join('|')
+  s['look.sampled'] := areas.Join('|')
+  Relearn(s, SamplesOf(self.Chart, s))
+  self.Change_(s, 'title', s['title'])
+  self.FShown := 0
+  self.win.After(1, addr(self.ShowStep))
 
 func TFlowEditor.LookForm(s: TFlowStep): TWidget
   var title := 'On what'
@@ -1271,7 +1287,7 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     case 'place':   has := s['look.x'] != '0'
   parts.Append(Text(title).Style('heading'))
   var owner := self.Chart.RowOf(s)
-  var says_ := ['How it looks', 'Its colours and what is near it', 'Its colour', 'What it says', 'Only its place']
+  var says_ := ['How it looks', 'Its colours and its shape', 'Its colour', 'What it says', 'Only its place']
   if owner != nil then
     kinds := ['item'].Concat(kinds)
     says_ := ['The one the loop is at'].Concat(says_)
@@ -1309,7 +1325,7 @@ func TFlowEditor.LookForm(s: TFlowStep): TWidget
     for var w in self.LooksOf(s) do parts.Append(w)
     if s['look.object'] != '' then return Column(parts).Css('gap: 8; align: stretch; pad: 10; radius: 8; border: 1 line')
   parts.Append(Row([
-    Button(if(has) 'Take another' else 'Take it from the screen').Icon('pipette').Style(if(has) '' else 'primary').Tip('Shows the screen, and you click the thing').OnClick(lambda()
+    Button(if(has) (if(kind = 'object') 'Samples ..' else 'Take another') else 'Take it from the screen').Icon('pipette').Style(if(has) '' else 'primary').Tip(if(has and (kind = 'object')) 'Shows the screen with what is found and what is turned down, to add samples and nearby objects' else 'Shows the screen, and you click the thing').OnClick(lambda()
       var order := [kind]
       for var k in kinds do
         if not (k in [kind, 'item', 'group']) then order.Append(k)
@@ -1485,9 +1501,56 @@ func TFlowEditor.Shoot_(seconds: Double; ready: TShotProc)
 
 func TFlowEditor.Point_(s: TFlowStep; name: String; kinds: array of String; add: Bool; seconds: Double)
   self.Shoot_(seconds, lambda(shot: TShot)
+    if (name = 'look') and ('object' in kinds) then
+      self.PickerFor(s, shot, kinds).Open()
+      return
     var title := if(name = 'teach') 'A text in these letters' else 'Point at it'
     new TPicker(shot, kinds, title, lambda(p: TPicked)
       if p != nil then self.Take_(s, name, add, p)).Open())
+
+func TFlowEditor.TakeKnown(s: TFlowStep; p: TPicked)
+  for var known in ['look.also', 'look.forms', 'look.seen', 'look.ask', 'look.short', 'look.long', 'look.dense', 'look.dx', 'look.dy'] do s.Forget(known)
+  ForgetKnown(s)
+  for(var i := 0; i < p.Step.Names.Len(); i += 1) do s[p.Step.Names[i]] := p.Step.Values[i]
+  s['look.kind'] := 'object'
+  var names, areas := ''
+  for var b in p.Samples do
+    if b.Name = '' then b.Name := self.Chart.AddPicture('sample', TextOfShot(b.Shot))
+    names += (if(names = '') '' else '|') + b.Name
+    areas += (if(areas = '') '' else '|') + b.Area.X1.ToStr() + ',' + b.Area.Y1.ToStr() + ',' + b.Area.X2.ToStr() + ',' + b.Area.Y2.ToStr()
+  s['look.samples'] := names
+  s['look.sampled'] := areas
+  if p.Samples.Len() > 0 then s['look.picture'] := self.Chart.AddPicture('object', TextOfShot(p.Samples[0].Shot.Part(p.Samples[0].Area)))
+
+// With what the step knows already, if it is about an object
+func TFlowEditor.PickerFor(s: TFlowStep; shot: TShot; kinds: array of String): TPicker
+  var picker := new TPicker(shot, kinds, 'Point at it', lambda(p: TPicked)
+    if p != nil then self.Take_(s, 'look', False, p))
+  if (kinds[0] = 'object') and (s['look.color'] != '') and (s['look.kind'] = 'object') then
+    var step := new TFlowStep()
+    step.Kind := FlowKind('find')
+    for(var i := 0; i < s.Names.Len(); i += 1) do
+      if s.Names[i] in ['look.color', 'look.tolerance', 'look.mods', 'look.space', 'look.count', 'look.least', 'look.gap', 'look.size', 'look.guides', 'look.anchors',
+        'look.limits', 'look.many', 'look.nearby', 'look.together'] then step[s.Names[i]] := s.Values[i]
+    var samples: array of TSampleBox
+    var names := FlowParts(s['look.samples'], '|')
+    var shots := SamplesOf(self.Chart, s)
+    for(var i := 0; i < shots.Len(); i += 1) do
+      var b := new TSampleBox()
+      b.Shot.Pixels := shots[i].Seen.Pixels
+      b.Shot.Width := shots[i].Seen.Width
+      b.Shot.Height := shots[i].Seen.Height
+      var a := shots[i].Boxes[0]
+      b.Area := [a.X1, a.Y1, a.X2, a.Y2]
+      if shots.Len() = names.Len() then b.Name := names[i]
+      samples.Append(b)
+    picker.Load(step, samples)
+  picker.OnShoot := lambda(seconds: Double)
+    picker.win.Hide()
+    self.Shoot_(seconds, lambda(next: TShot)
+      picker.SetShot(next)
+      picker.win.Show())
+  return picker
 
 func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
   if p.Kind = 'area' then
@@ -1506,8 +1569,7 @@ func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
           s['look.dx'] := (p.Spot.X - (p.Area.X1 + p.Area.X2 + 1) div 2).ToStr()
           s['look.dy'] := (p.Spot.Y - (p.Area.Y1 + p.Area.Y2 + 1) div 2).ToStr()
       case 'object':
-        PutKnown(s, p.Known)
-        s['look.picture'] := self.Chart.AddPicture('object', TextOfShot(p.Shot.Part(p.Area)))
+        self.TakeKnown(s, p)
       case 'colour':
         var color: Int := p.Color.Color
         if add and (s['look.color'] != '') then
@@ -1520,7 +1582,7 @@ func TFlowEditor.Take_(s: TFlowStep; name: String; add: Bool; p: TPicked)
           return
         for var known in ['look.also', 'look.forms', 'look.seen', 'look.ask'] do s.Forget(known)
         // these were of an object
-        for var known in ['look.space', 'look.least', 'look.gap', 'look.guides', 'look.anchors', 'look.count', 'look.size'] do s.Forget(known)
+        for var known in ['look.space', 'look.least', 'look.gap', 'look.guides', 'look.anchors', 'look.count', 'look.size', 'look.limits', 'look.many', 'look.samples', 'look.sampled'] do s.Forget(known)
         s['look.color'] := color.ToStr()
         s['look.tolerance'] := FlowText(p.Color.Tolerance)
         s['look.mods'] := FlowText(p.Color.Mods[0]) + ',' + FlowText(p.Color.Mods[1]) + ',' + FlowText(p.Color.Mods[2])

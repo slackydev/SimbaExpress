@@ -4,11 +4,16 @@
   What LearnObject found, in the fields of a step or an object of a chart. Its own colour is in
   look.color, as for one that is known by its colour, and other shades of that in look.also.
     look.guides    the other colours in it, as below, with | between them
-    look.anchors   what is near it
-    look.nearby    'help', 'must' or 'no': what the anchors are for
+    look.anchors   things nearby, used or only suggested
+    look.nearby    'first': the object is looked for around them. 'after': they are looked for when
+                   the object was found. Or 'no'
+    look.together  'all' of them are needed, or 'one'
+    look.limits    name,on,least-most for each of LIMITS, with | between them
     look.size      width,height
-    look.sure      so much of all that has to be there, in %
-  A colour is color,tolerance,m1,m2,m3,space,count,far
+    look.samples   pictures of it, each with a little of what is around it, with | between them
+    look.sampled   x1,y1,x2,y2 of it in each of these
+  A colour is color,tolerance,m1,m2,m3,space,count,far,use,least,nearest-farthest,seen. use is 'on'
+  or 'off'.
 *)
 unit FlowObject
 
@@ -18,8 +23,28 @@ interface
 import 'simba/objects.xpr' as Known
 import 'simba/flowchart.xpr' as *
 
+// The limits that are used in the step stay so
 func PutKnown(s: TFlowStep; o: Known::TKnownObject)
 func KnownFrom(s: TFlowStep; name: String = 'look'): Known::TKnownObject
+// From these samples, with what is chosen in the step as it is. False if there is nothing to know
+// it by, and then nothing is changed
+func Relearn(s: TFlowStep; shots: array of Known::TObjectShot): Bool
+// All numbers from the samples, for the colours that it has now
+func Retune(s: TFlowStep; shots: array of Known::TObjectShot)
+// It is looked for by this colour of look.guides
+func SwapOwn(s: TFlowStep; guide: Int; shots: array of Known::TObjectShot)
+// All that is known of it, with the samples, is forgotten
+func ForgetKnown(s: TFlowStep)
+
+// One colour, or thing nearby, of look.guides or look.anchors
+func PartFrom(s: TFlowStep; field: String; which: Int): Known::TObjectColor
+func PutPart(s: TFlowStep; field: String; which: Int; c: Known::TObjectColor)
+func AddPart(s: TFlowStep; field: String; c: Known::TObjectColor)
+func DropPart(s: TFlowStep; field: String; which: Int)
+func PartCount(s: TFlowStep; field: String): Int
+
+func LimitFrom(s: TFlowStep; name: String): Known::TLimit
+func PutLimit(s: TFlowStep; name: String; l: Known::TLimit)
 
 implementation
 {$hints off}
@@ -27,13 +52,18 @@ import 'simba/color.xpr' as Colors_
 
 const SPACES: array[0..6] of String := ['RGB', 'HSV', 'HSL', 'XYZ', 'LAB', 'LCH', 'DELTAE']
 
+// The same colour of the object, as another sample has it
+func Alike(a, b: Colors_::TColorTolerance): Bool
+  return Colors_::ColorDistance(a.Color, b.Color) < 9
+
 func ColorText(c: Known::TObjectColor): String
   Result := c.Color.Color.ToStr() + ',' + FlowText(c.Color.Tolerance)
   for(var i := 0; i < 3; i += 1) do Result += ',' + FlowText(c.Color.Multipliers[i])
   Result += ',' + SPACES[Int(c.Color.ColorSpace)] + ',' + c.Count.ToStr() + ',' + Int(Round(c.Far)).ToStr()
+  Result += ',' + (if(c.Used) 'on' else 'off') + ',' + c.Least.ToStr() + ',' + FlowText(c.Nearest) + '-' + (if(c.Farthest >= 1e9) '' else FlowText(c.Farthest)) + ',' + c.Seen.ToStr()
 
-func ColorFrom(text: String): Known::TObjectColor
-  var p := FlowParts(text + ',,,,,,,', ',')
+func ColorFrom(text: String; old: Bool = True): Known::TObjectColor
+  var p := FlowParts(text + ',,,,,,,,,,,', ',')
   var space := Colors_::EColorSpace.HSL
   for(var i := 0; i < 7; i += 1) do
     if SPACES[i] = p[5] then space := Colors_::EColorSpace(i)
@@ -41,17 +71,77 @@ func ColorFrom(text: String): Known::TObjectColor
     [Single(FlowNumber(p[2], 1)), Single(FlowNumber(p[3], 1)), Single(FlowNumber(p[4], 1))])
   Result.Count := Int32(Round(FlowNumber(p[6], 0)))
   Result.Far := FlowNumber(p[7], 0)
+  // charts of before have no more than that
+  Result.Used := if(p[8] = '') old else p[8] = 'on'
+  Result.Least := Int32(Round(FlowNumber(p[9], Max(Int32(4), Int32(Result.Count div 3)))))
+  var reach := ReachFrom(if(p[10] = '') '0-' + FlowText(Ceil(Result.Far * 1.3 + 12)) else p[10])
+  Result.Nearest := reach.Least
+  Result.Farthest := reach.Most
+  Result.Seen := Int32(Round(FlowNumber(p[11], 1)))
 
 func ColorsText(all: array of Known::TObjectColor): String
   Result := ''
   for var c in all do Result += (if(Result = '') '' else '|') + ColorText(c)
 
-func ColorsFrom(text: String): array of Known::TObjectColor
+func ColorsFrom(text: String; old: Bool = True): array of Known::TObjectColor
   for var one in FlowParts(text, '|') do
-    if one != '' then Result.Append(ColorFrom(one))
+    if one != '' then Result.Append(ColorFrom(one, old))
+
+// Things nearby only helped to choose, unless they had to be there
+func OldUse(s: TFlowStep; field: String): Bool
+  if Find_(field, 'guides', 0) >= 0 then return True
+  return s['look.nearby'] = 'must'
+
+func PartCount(s: TFlowStep; field: String): Int
+  return if(s[field] = '') 0 else FlowParts(s[field], '|').Len()
+
+func PartFrom(s: TFlowStep; field: String; which: Int): Known::TObjectColor
+  return ColorFrom(FlowParts(s[field], '|')[which], OldUse(s, field))
+
+func PutPart(s: TFlowStep; field: String; which: Int; c: Known::TObjectColor)
+  var all := ColorsFrom(s[field], OldUse(s, field))
+  all[which] := c
+  s[field] := ColorsText(all)
+
+func AddPart(s: TFlowStep; field: String; c: Known::TObjectColor)
+  var all := ColorsFrom(s[field], OldUse(s, field))
+  all.Append(c)
+  s[field] := ColorsText(all)
+
+func DropPart(s: TFlowStep; field: String; which: Int)
+  var all := ColorsFrom(s[field], OldUse(s, field))
+  all.Delete(which)
+  s[field] := ColorsText(all)
+
+func LimitFrom(s: TFlowStep; name: String): Known::TLimit
+  for var one in FlowParts(s['look.limits'], '|') do
+    var p := FlowParts(one + ',,', ',')
+    if p[0] != name then continue
+    var reach := ReachFrom(p[2])
+    Result.Used := p[1] = 'on'
+    Result.Least := reach.Least
+    Result.Most := if(reach.IsAny()) 1e9 else reach.Most
+    return Result
+  Result.Most := 1e9
+
+func PutLimit(s: TFlowStep; name: String; l: Known::TLimit)
+  var text := ''
+  for var o in Known::LIMITS do
+    var x := if(o = name) l else LimitFrom(s, o)
+    text += (if(text = '') '' else '|') + o + ',' + (if(x.Used) 'on' else 'off') + ',' + FlowText(x.Least) + '-' + (if(x.Most >= 1e9) '' else FlowText(x.Most))
+  s['look.limits'] := text
+
+func ForgetKnown(s: TFlowStep)
+  for var name in ['look.color', 'look.tolerance', 'look.mods', 'look.space', 'look.count', 'look.least', 'look.gap', 'look.size',
+    'look.guides', 'look.anchors', 'look.limits', 'look.samples', 'look.sampled', 'look.many', 'look.picture', 'look.sure'] do s.Forget(name)
 
 func PutKnown(s: TFlowStep; o: Known::TKnownObject)
   for var name in ['look.also', 'look.forms', 'look.seen', 'look.ask', 'look.short', 'look.long', 'look.dense', 'look.dx', 'look.dy'] do s.Forget(name)
+  if s['look.limits'] != '' then
+    for var name in Known::LIMITS do
+      var l := o.Limit(name)
+      l.Used := LimitFrom(s, name).Used
+      o.SetLimit(name, l)
   s['look.kind'] := 'object'
   var c := o.Own[0].Color
   s['look.color'] := c.Color.ToStr()
@@ -62,17 +152,65 @@ func PutKnown(s: TFlowStep; o: Known::TKnownObject)
   s['look.least'] := o.Least.ToStr()
   s['look.gap'] := o.Gap.ToStr()
   s['look.size'] := o.Width.ToStr() + ',' + o.Height.ToStr()
+  s['look.many'] := o.Samples.ToStr()
   s['look.guides'] := ColorsText(o.Guides)
   s['look.anchors'] := ColorsText(o.Anchors)
+  for var name in Known::LIMITS do PutLimit(s, name, o.Limit(name))
 
 func KnownFrom(s: TFlowStep; name: String = 'look'): Known::TKnownObject
   Result := new Known::TKnownObject()
   Result.Own := ColorsFrom(s[name + '.color'] + ',' + s[name + '.tolerance'] + ',' + s[name + '.mods'] + ',' + s[name + '.space'] + ',' + s[name + '.count'] + '|' + s[name + '.also'])
   Result.Guides := ColorsFrom(s[name + '.guides'])
-  if s[name + '.nearby'] != 'no' then Result.Anchors := ColorsFrom(s[name + '.anchors'])
-  Result.Strict := s[name + '.nearby'] = 'must'
+  Result.Anchors := ColorsFrom(s[name + '.anchors'], OldUse(s, name + '.anchors'))
+  switch s[name + '.nearby'] of
+    case 'no':    Result.Nearby := Known::ENearby.No
+    case 'after': Result.Nearby := Known::ENearby.After
+    case 'must':
+      Result.Nearby := Known::ENearby.After
+      Result.AnyOne := True
+  else Result.Nearby := Known::ENearby.First
+  if s[name + '.together'] = 'one' then Result.AnyOne := True
+  if s[name + '.limits'] != '' then
+    for var l in Known::LIMITS do Result.SetLimit(l, LimitFrom(s, l))
+  Result.Samples := Int32(Round(FlowNumber(s[name + '.many'], 1)))
   var size := FlowParts(s[name + '.size'] + ',', ',')
   Result.Width := Int32(Round(FlowNumber(size[0], 20)))
   Result.Height := Int32(Round(FlowNumber(size[1], 20)))
   Result.Least := Int32(Round(FlowNumber(s[name + '.least'], 20)))
   Result.Gap := Int32(Round(FlowNumber(s[name + '.gap'], 3)))
+
+func Relearn(s: TFlowStep; shots: array of Known::TObjectShot): Bool
+  var o := Known::LearnObject(shots)
+  if o = nil then return False
+  if s['look.color'] != '' then
+    var old := KnownFrom(s)
+    // somebody chose another one of its colours to look for
+    if not Alike(old.Own[0].Color, o.Own[0].Color) then
+      for(var i := 0; i < o.Guides.Len(); i += 1) do
+        if not Alike(old.Own[0].Color, o.Guides[i].Color) then continue
+        o.SwapOwn(i)
+        o.Tune(shots)
+        break
+    o.Anchors := old.Anchors
+    // what somebody said of these colours before
+    var changed := False
+    for var g in old.Guides do
+      for(var i := 0; i < o.Guides.Len(); i += 1) do
+        if g.Used or not Alike(g.Color, o.Guides[i].Color) then continue
+        o.Guides[i].Used := False
+        changed := True
+    if changed then o.Tune(shots)
+  PutKnown(s, o)
+  return True
+
+func Retune(s: TFlowStep; shots: array of Known::TObjectShot)
+  if (s['look.color'] = '') or (shots.Len() = 0) then return
+  var o := KnownFrom(s)
+  o.Tune(shots)
+  PutKnown(s, o)
+
+func SwapOwn(s: TFlowStep; guide: Int; shots: array of Known::TObjectShot)
+  var o := KnownFrom(s)
+  o.SwapOwn(guide)
+  if shots.Len() > 0 then o.Tune(shots)
+  PutKnown(s, o)

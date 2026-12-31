@@ -29,6 +29,10 @@ var s := SeenPixels(img.P.Pixels, img.Width, img.Height)
 var box: TBox := [94, 80, 146, 140]
 var known := LearnObject(s, box.Offset(corner - b.TopLeft), __WindowInner(w).Offset(-b.X1, -b.Y1))
 Check((known != nil) and (known.Guides.Len() >= 1) and (known.Anchors.Len() = 1), 'its colours, and the flag: ' + known.Guides.Len().ToStr() + ' and ' + known.Anchors.Len().ToStr())
+// the flag tells which one it is, as somebody has chosen
+known.Anchors[0].Used := True
+known.Long.Used := True
+known.Guides[0].Used := False
 PutKnown(find, known)
 find['wait'] := '1'
 var stop := c.Add('stop', 400, 200)
@@ -45,6 +49,18 @@ Check(again.Save() = c.Save(), 'it is saved and loaded')
 var other := KnownFrom(again.Steps[1])
 Check((other.Own[0].Color.ColorSpace = known.Own[0].Color.ColorSpace) and (other.Own[0].Count = known.Own[0].Count) and (other.Gap = known.Gap) and (other.Width = known.Width), 'with all that is known of it')
 Check((other.Guides.Len() = known.Guides.Len()) and (other.Anchors.Len() = 1) and (Abs(other.Anchors[0].Far - known.Anchors[0].Far) < 1), 'and of what is near it')
+Check((other.Anchors[0].Used) and (Abs(other.Anchors[0].Farthest - known.Anchors[0].Farthest) < 0.1) and (other.Nearby = ENearby.First), 'with its radius')
+Check(other.Long.Used and not other.Short.Used and (Abs(other.Long.Most - known.Long.Most) < 0.1) and (Abs(other.Dense.Least - known.Dense.Least) < 0.1), 'and the filters')
+Check(not other.Guides[0].Used and (other.Guides[0].Least = known.Guides[0].Least), 'and which colours are used')
+// a chart of before had less
+var older := new TFlowStep()
+older.Kind := FlowKind('find')
+older['look.color'] := '255'
+older['look.guides'] := '65280,5,1,1,1,HSL,120,0'
+older['look.anchors'] := '3289815,5,1,1,1,HSL,90,70'
+Check(not (KnownFrom(older).Anchors[0].Used) and KnownFrom(older).Guides[0].Used and not KnownFrom(older).Pixels.Used, 'an older chart is loaded')
+older['look.nearby'] := 'must'
+Check((KnownFrom(older).Anchors[0].Used) and (KnownFrom(older).Nearby = ENearby.After) and (KnownFrom(older).Anchors[0].Farthest > 90), 'also one whose flag had to be there')
 var spots: array of Int
 Check(again.Problems(spots).Len() = 0, 'nothing is missing')
 

@@ -48,9 +48,11 @@ press Record, do the work once or a few times, press F8, and there is a chart of
   by its text, and it is found when the window has moved, or the page has another size.
 - **It knows one from another.** The X of a window is red when the mouse is on it, so its picture is the one from before the
   mouse came. Of many that look the same it takes the one that has the same things around it, in the same line and window.
-- **Find an object** is for games, where nothing looks the same twice. Drag a box around a thing once. It finds the colours
-  that are common in the box and rare in the rest of the picture, other colours in it to be sure, and what is easy to see
-  near it, such as a flag. In a script that is `LearnObject(..)` of `simba/objects.xpr`.
+- **Find an object** is for games, where nothing looks the same twice. Drag a box around the object: its colours are
+  filled in, and so are the ranges for the TPA size, the short and the long side, the density and the ratio of the sides.
+  Each has a checkbox and can be changed, and the picture shows at once what is found, what is rejected and why. More samples
+  of the object, also from new pictures of the screen, fit all numbers to all of them. A nearby object, such as a flag, sets the
+  radius to search in, or is checked for after the object was found. In a script that is `LearnObject(..)` of `simba/objects.xpr`.
 - **What was done over and over is a loop.** Texts that were another each time become its list. For work that
   repeats, record it two or three times: that also shows what stays the same.
   The rounds need not be the same: a step that some of them do not have is asked for, and what was done only once is left out.
