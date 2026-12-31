@@ -13,6 +13,7 @@ import 'simba/shapes.xpr' as *
 import 'simba/points.xpr' as *
 import 'simba/matrix.xpr' as *
 {$jit max}
+{$inline on}
 
 type
   EImageMirrorStyle    = enum(WIDTH, HEIGHT, LINE)
@@ -167,18 +168,24 @@ type
     func Bounds(): TBox
       return [0, 0, self.P.Width - 1, self.P.Height - 1]
 
+    @inline
     func InImage(x, y: Int32): Bool
       return (x >= 0) and (y >= 0) and (x < self.P.Width) and (y < self.P.Height)
-
+    
+    @inline
     func __At(x, y: Int32): Int32
       if (x < 0) or (y < 0) or (x >= self.P.Width) or (y >= self.P.Height) then
         raise new Exception('(' + x.ToStr() + ', ' + y.ToStr() + ') is not in the image, which is ' + self.P.Width.ToStr() + 'x' + self.P.Height.ToStr())
       return y * self.P.Width + x
-
+    
+    @inline
     property Pixel(x, y: Int32): TColor
       return __Color(self.P.Pixels[self.__At(x, y)])
+    
+    @inline
     property Pixel(x, y: Int32; color: TColor)
       self.P.Pixels[self.__At(x, y)] := __Pixel(color)
+    
     property Alpha(x, y: Int32): UInt8
       return UInt8(self.P.Pixels[self.__At(x, y)] shr 24)
     property Alpha(x, y: Int32; value: UInt8)

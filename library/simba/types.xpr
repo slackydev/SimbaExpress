@@ -8,6 +8,7 @@ unit Types
 interface
 {$hints off}
 {$jit max}
+{$inline on}
 
 type
   TPoint = record
@@ -64,20 +65,28 @@ const __GE__ := EComparator.__GE__
 const __NE__ := EComparator.__NE__
 
 // What FPC's Math has. That is a large unit, with a compile time of its own
+@inline
 func Sqr(v: Double): Double
   return v * v
+@inline
 func Hypot(x, y: Double): Double
   return Sqrt(x * x + y * y)
+@inline
 func DegToRad(deg: Double): Double
   return deg * (PI / 180)
+@inline
 func RadToDeg(rad: Double): Double
   return rad * (180 / PI)
+@inline
 func DegNormalize(deg: Double): Double
   return deg - system::Floor(deg / 360) * 360
+@inline
 func EnsureRange(v, lo, hi: Int32): Int32
   return if(v < lo) lo else if(v > hi) hi else v
+@inline
 func EnsureRange(v, lo, hi: Int64): Int64
   return if(v < lo) lo else if(v > hi) hi else v
+@inline
 func EnsureRange(v, lo, hi: Double): Double
   return if(v < lo) lo else if(v > hi) hi else v
 
