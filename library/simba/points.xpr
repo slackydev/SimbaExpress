@@ -8,74 +8,110 @@ unit Points
 interface
 {$hints off}
 {$jit max}
+{$inline on}
+{$r-}
 import 'simba/types.xpr' as *
 import 'simba/shapes.xpr' as *
 
 // -- SlackTree --------------------------------------------------------------------
 
 type
+  TKDPointNode = record
+    X, Y: Int32
+    L, R: Int32                             // its branches, -1 for none
+  TKDPointItem = record
+    X, Y, Index: Int32
+  TKDPointNodeArray = array of TKDPointNode
+  TKDPointItemArray = array of TKDPointItem
+
   // A static k-d tree of points: what is near is found without a look at the rest.
   // From SlackTree by Jarl `slacky` Holta, which is Simba's TKDPointTree
   TKDPointTree = class
-    private var P: TPointArray                // of the nodes
-    private var L, R: TIntegerArray           // their branches, -1 for none
+    private var Nodes: TKDPointNodeArray
+    private var Up: TIntegerArray             // the node above, -1 for the first
     private var State: TByteArray             // 1: hidden, 2: all under it as well
     private var NodeOf: TIntegerArray         // of the points as they were given
-    private var FX, FY, FMaxX, FMaxY: Double  // the query that runs
     private var FFound: TPointArray
     private var FCount: Int32
     private var FBest: Double
     private var FAt: Int32
 
     constructor Create(tpa: TPointArray)
-      var n := tpa.system::Len()
-      self.P.SetLen(n)
-      self.L.SetLen(n)
-      self.R.SetLen(n)
+      var n: Int32 := tpa.system::Len()
+      self.Nodes.SetLen(n)
+      self.Up.SetLen(n)
       self.State.SetLen(n)
       self.NodeOf.SetLen(n)
-      var order: TIntegerArray
-      order.SetLen(n)
-      for (var i := 0; i < n; i += 1) do order[i] := i
+      // the points themselves are sorted, not indices to them: that is easier on the cache
+      var items: TKDPointItemArray
+      items.SetLen(n)
+      for (var i: Int32 := 0; i < n; i += 1) do
+        items[i].X := tpa[i].X
+        items[i].Y := tpa[i].Y
+        items[i].Index := i
       self.FCount := 0
-      if n > 0 then self.Build(tpa, order, 0, n - 1, 0)
+      if n > 0 then self.Build(items, 0, n - 1, 0, -1)
 
-    // order[mid] is where it belongs by the axis, with the lower ones before it
-    func Split(ref tpa: TPointArray; ref order: TIntegerArray; lo, hi, axis: Int32)
-      var mid := (lo + hi) div 2
+    func NodePoint(i: Int32): TPoint
+      Result.X := self.Nodes[i].X
+      Result.Y := self.Nodes[i].Y
+
+    // all[mid] is where it belongs by X, with the lower ones before it. SplitY is
+    // the same by Y: one of them for both axes is about 5% slower
+    func SplitX(ref all: TKDPointItemArray; lo, hi: Int32)
+      var items := all
+      var mid: Int32 := (lo + hi) div 2
       while lo < hi do
-        var q := tpa[order[(lo + hi) div 2]]
-        var pivot := if(axis = 0) q.X else q.Y
-        var i := lo
-        var j := hi
+        var pivot: Int32 := items[(lo + hi) div 2].X
+        var i: Int32 := lo
+        var j: Int32 := hi
         while i <= j do
-          while True do
-            var a := tpa[order[i]]
-            if (if(axis = 0) a.X else a.Y) >= pivot then break
-            i += 1
-          while True do
-            var b := tpa[order[j]]
-            if (if(axis = 0) b.X else b.Y) <= pivot then break
-            j -= 1
+          while items[i].X < pivot do i += 1
+          while items[j].X > pivot do j -= 1
           if i <= j then
-            var t := order[i]
-            order[i] := order[j]
-            order[j] := t
+            var t := items[i]
+            items[i] := items[j]
+            items[j] := t
             i += 1
             j -= 1
         if j < mid then lo := i
         if i > mid then hi := j
 
-    func Build(ref tpa: TPointArray; ref order: TIntegerArray; lo, hi, axis: Int32): Int32
+    func SplitY(ref all: TKDPointItemArray; lo, hi: Int32)
+      var items := all
+      var mid: Int32 := (lo + hi) div 2
+      while lo < hi do
+        var pivot: Int32 := items[(lo + hi) div 2].Y
+        var i: Int32 := lo
+        var j: Int32 := hi
+        while i <= j do
+          while items[i].Y < pivot do i += 1
+          while items[j].Y > pivot do j -= 1
+          if i <= j then
+            var t := items[i]
+            items[i] := items[j]
+            items[j] := t
+            i += 1
+            j -= 1
+        if j < mid then lo := i
+        if i > mid then hi := j
+
+    func Build(ref items: TKDPointItemArray; lo, hi, axis, up: Int32): Int32
       if lo > hi then return -1
-      self.Split(tpa, order, lo, hi, axis)
+      if lo < hi then
+        if axis = 0 then
+          self.SplitX(items, lo, hi)
+        else
+          self.SplitY(items, lo, hi)
       var mid: Int32 := (lo + hi) div 2
       Result := self.FCount
       self.FCount += 1
-      self.P[Result] := tpa[order[mid]]
-      self.NodeOf[order[mid]] := Result
-      self.L[Result] := self.Build(tpa, order, lo, mid - 1, 1 - axis)
-      self.R[Result] := self.Build(tpa, order, mid + 1, hi, 1 - axis)
+      self.Nodes[Result].X := items[mid].X
+      self.Nodes[Result].Y := items[mid].Y
+      self.NodeOf[items[mid].Index] := Result
+      self.Up[Result] := up
+      self.Nodes[Result].L := self.Build(items, lo, mid - 1, 1 - axis, Result)
+      self.Nodes[Result].R := self.Build(items, mid + 1, hi, 1 - axis, Result)
 
     func Take(p: TPoint)
       if self.FCount = self.FFound.system::Len() then self.FFound.SetLen(Max(16, self.FCount * 2))
@@ -84,20 +120,22 @@ type
 
     func Range(i, axis: Int32; ref b: TBox)
       if i < 0 then return
-      var p := self.P[i]
+      var p: TPoint
+      p.X := self.Nodes[i].X
+      p.Y := self.Nodes[i].Y
       if (p.X >= b.X1) and (p.X <= b.X2) and (p.Y >= b.Y1) and (p.Y <= b.Y2) and (self.State[i] = 0) then self.Take(p)
       if axis = 0 then
-        if p.X >= b.X1 then self.Range(self.L[i], 1, b)
-        if p.X <= b.X2 then self.Range(self.R[i], 1, b)
+        if p.X >= b.X1 then self.Range(self.Nodes[i].L, 1, b)
+        if p.X <= b.X2 then self.Range(self.Nodes[i].R, 1, b)
       else
-        if p.Y >= b.Y1 then self.Range(self.L[i], 0, b)
-        if p.Y <= b.Y2 then self.Range(self.R[i], 0, b)
+        if p.Y >= b.Y1 then self.Range(self.Nodes[i].L, 0, b)
+        if p.Y <= b.Y2 then self.Range(self.Nodes[i].R, 0, b)
 
     // The points in the box
     func RangeQuery(b: TBox): TPointArray
       self.FCount := 0
       self.FFound := []
-      if self.P.system::Len() > 0 then self.Range(0, 0, b)
+      if self.Nodes.system::Len() > 0 then self.Range(0, 0, b)
       return self.FFound.system::Slice(0, self.FCount)
 
     // The points in an ellipse around q
@@ -108,7 +146,9 @@ type
 
     func Near(i, axis: Int32; ref q: TPoint; notEqual: Bool)
       if i < 0 then return
-      var p := self.P[i]
+      var p: TPoint
+      p.X := self.Nodes[i].X
+      p.Y := self.Nodes[i].Y
       var dx := (Double(p.X) - q.X)
       var dy := (Double(p.Y) - q.Y)
       var d := dx * dx + dy * dy
@@ -117,73 +157,121 @@ type
         self.FAt := i
       var off := if(axis = 0) -dx else -dy
       if off < 0 then
-        self.Near(self.L[i], 1 - axis, q, notEqual)
-        if (self.FAt < 0) or (off * off < self.FBest) then self.Near(self.R[i], 1 - axis, q, notEqual)
+        self.Near(self.Nodes[i].L, 1 - axis, q, notEqual)
+        if (self.FAt < 0) or (off * off < self.FBest) then self.Near(self.Nodes[i].R, 1 - axis, q, notEqual)
       else
-        self.Near(self.R[i], 1 - axis, q, notEqual)
-        if (self.FAt < 0) or (off * off <= self.FBest) then self.Near(self.L[i], 1 - axis, q, notEqual)
+        self.Near(self.Nodes[i].R, 1 - axis, q, notEqual)
+        if (self.FAt < 0) or (off * off <= self.FBest) then self.Near(self.Nodes[i].L, 1 - axis, q, notEqual)
 
     // The closest point; not q itself with NotEqual. (-1, -1) if there is none
     func Nearest(q: TPoint; notEqual: Bool = False): TPoint
       self.FAt := -1
-      if self.P.system::Len() > 0 then self.Near(0, 0, q, notEqual)
+      if self.Nodes.system::Len() > 0 then self.Near(0, 0, q, notEqual)
       if self.FAt < 0 then return [-1, -1]
-      return self.P[self.FAt]
+      return self.NodePoint(self.FAt)
 
     // The K closest points, the closest first
     func KNearest(q: TPoint; k: Int32; notEqual: Bool = False): TPointArray
+      if self.Nodes.system::Len() = 0 then return Result
       while Result.system::Len() < k do
         self.FAt := -1
         self.Near(0, 0, q, notEqual)
         if self.FAt < 0 then break
-        Result.Append(self.P[self.FAt])
+        Result.Append(self.NodePoint(self.FAt))
         self.State[self.FAt] := 1
       self.State := []
-      self.State.SetLen(self.P.system::Len())
+      self.State.SetLen(self.Nodes.system::Len())
 
-    // Takes all that are close to q and hides them. A branch that is hidden all
-    // through is not looked at again, or this would be O(n^2)
-    func Collect(i, axis: Int32; ref q: TPoint)
-      if self.State[i] = 2 then return
-      var p := self.P[i]
-      var l := self.L[i]
-      var r := self.R[i]
-      var dx := (Double(q.X) - p.X)
-      var dy := (Double(q.Y) - p.Y)
-      var inside := (Abs(dx) <= self.FX) and (Abs(dy) <= self.FY) and (dx * dx * self.FMaxY + dy * dy * self.FMaxX <= self.FMaxX * self.FMaxY)
-      if (self.State[i] = 0) and inside then
-        self.State[i] := 1
-        self.Take(p)
-      var d := if(axis = 0) dx else dy
-      var room := if(axis = 0) self.FX else self.FY
-      if (l >= 0) and (d - room <= 0) then self.Collect(l, 1 - axis, q)
-      if (r >= 0) and (d + room >= 0) then self.Collect(r, 1 - axis, q)
-      if self.State[i] = 1 then
-        if (l < 0) or (self.State[l] = 2) then
-          if (r < 0) or (self.State[r] = 2) then self.State[i] := 2
+    // Node i was hidden. If all under it is as well, that is noted for it and for
+    // those above, so that no search goes there again, or this would be O(n^2)
+    func Finish(i: Int32)
+      while i >= 0 do
+        if self.State[i] != 1 then return
+        var l: Int32 := self.Nodes[i].L
+        var r: Int32 := self.Nodes[i].R
+        if l >= 0 then
+          if self.State[l] != 2 then return
+        if r >= 0 then
+          if self.State[r] != 2 then return
+        self.State[i] := 2
+        i := self.Up[i]
 
-    // The points in groups: one is in a group if it is close to any that are in it
+    // The points in groups: one is in a group if it is close to any that are in it.
+    // The last one found is searched around first: when the search gets back to the
+    // others, most of what is around them is hidden already
     func Clusters(radX, radY: Double): T2DPointArray
-      self.FX := radX
-      self.FY := radY
-      self.FMaxX := radX * radX
-      self.FMaxY := radY * radY
-      for var node in self.NodeOf do
-        if self.State[node] != 0 then continue
-        self.FFound := []
-        self.FCount := 0
-        self.State[node] := 1
-        self.Take(self.P[node])
-        var done := 0
-        while done < self.FCount do
-          var q := self.FFound[done]
-          self.Collect(0, 0, q)
-          done += 1
-        self.FFound.SetLen(self.FCount)
-        Result.Append(self.FFound)
-      self.FFound := []
+      var n: Int32 := self.Nodes.system::Len()
+      var nodes := self.Nodes
+      var state := self.State
+      var maxX := radX * radX
+      var maxY := radY * radY
+      var limit := maxX * maxY
+      var group: TPointArray
+      group.SetLen(n)
+      var queue: TIntegerArray
+      queue.SetLen(n)
+      var stack: TIntegerArray                // branches to go to: node * 2 + axis
+      stack.SetLen(64)
+      for (var k: Int32 := 0; k < n; k += 1) do
+        var i: Int32 := self.NodeOf[k]
+        if state[i] != 0 then continue
+        state[i] := 1
+        self.Finish(i)
+        queue[0] := i
+        var queued: Int32 := 1
+        group[0].X := nodes[i].X
+        group[0].Y := nodes[i].Y
+        var count: Int32 := 1
+        while queued > 0 do
+          queued -= 1
+          i := queue[queued]
+          var qx: Double := nodes[i].X
+          var qy: Double := nodes[i].Y
+          var top: Int32 := 0
+          var axis: Int32 := 0
+          i := 0
+          while True do
+            if i >= 0 then
+              if state[i] != 2 then
+                var dx: Double := qx - nodes[i].X
+                var dy: Double := qy - nodes[i].Y
+                var d := dx
+                var room := radX
+                if axis != 0 then
+                  d := dy
+                  room := radY
+                axis := 1 - axis
+                if d > room then
+                  i := nodes[i].R
+                  continue
+                if d < -room then
+                  i := nodes[i].L
+                  continue
+                if state[i] = 0 then
+                  if (dx <= radX) and (dx >= -radX) and (dy <= radY) and (dy >= -radY) then
+                    if dx * dx * maxY + dy * dy * maxX <= limit then
+                      queue[queued] := i
+                      queued += 1
+                      group[count].X := nodes[i].X
+                      group[count].Y := nodes[i].Y
+                      count += 1
+                      state[i] := 1
+                      self.Finish(i)
+                var right: Int32 := nodes[i].R
+                if right >= 0 then
+                  stack[top] := right * 2 + axis
+                  top += 1
+                i := nodes[i].L
+                continue
+            if top = 0 then break
+            top -= 1
+            i := stack[top] shr 1
+            axis := stack[top] and 1
+        Result.Append(group.system::Slice(0, count))
       self.State := []
-      self.State.SetLen(self.P.system::Len())
+      self.State.SetLen(n)
+
+
 
 // -- making them ------------------------------------------------------------------
 
@@ -762,9 +850,136 @@ func TPointArray.Columns(): T2DPointArray
 
 // -- groups -----------------------------------------------------------------------
 
-func TPointArray.Cluster(distX, distY: Single): T2DPointArray
-  if self.system::Len() = 0 then return Result
-  return (new TKDPointTree(self.Unique())).Clusters(distX, distY)
+func TPointArray.Cluster(a, b: Single): T2DPointArray
+  // Calculate the ellipse's horizontal reach for each row.
+  var r := Trunc(b)
+  var reachPerRow: TInt64Array
+  reachPerRow.SetLen(r + 1)
+
+  var reach := Trunc(a)
+  for (var y := 0; y <= r; y += 1) do
+    while (reach > 0) and (reach*reach*b*b + y*y*a*a > a*a*b*b) do
+      reach -= 1
+    reachPerRow[y] := reach
+
+  var len := self.system::Len()
+
+  // Encode and sort points by row, then column.
+  var points: TInt64Array
+  points.SetLen(len)
+
+  var sorted := True
+  for (var i := 0; i < len; i += 1) do
+    points[i] := (Int64(self[i].Y) shl 32) + self[i].X + 2147483648
+    if (i > 0) and (points[i] < points[i - 1]) then
+      sorted := False
+
+  if not sorted then points.Sort()
+
+  // Build contiguous runs and group runs connected within the same row.
+  var first, last: TInt64Array
+  first.SetLen(len)
+  last.SetLen(len)
+
+  var chain, nextChain, parent: TIntegerArray
+  chain.SetLen(len)
+  nextChain.SetLen(len)
+  parent.SetLen(len)
+
+  var runCount := 0
+  var chainCount := 0
+
+  for (var i := 0; i < len; i += 1) do
+    var p := points[i]
+
+    if (runCount = 0) or (p > last[runCount - 1] + Min(reachPerRow[0], 1)) then
+      if (runCount = 0) or (p > last[runCount - 1] + reachPerRow[0]) then
+        parent[chainCount] := chainCount
+        chainCount += 1
+
+      first[runCount] := p
+      chain[runCount] := chainCount - 1
+      runCount += 1
+
+    last[runCount - 1] := p
+    nextChain[chainCount - 1] := runCount
+
+  // Connect runs across rows using the ellipse's reach.
+  var groupCount := chainCount
+
+  for (var y := 1; y <= r; y += 1) do
+    if groupCount <= 1 then break
+
+    var lower := (Int64(y) shl 32) - reachPerRow[y]
+    if first[0] + lower > last[runCount - 1] then break
+
+    var upper := (Int64(y) shl 32) + reachPerRow[y]
+    var search := 0
+
+    for (var i := 0; i < runCount; i += 1) do
+      while (search < runCount) and (last[search] < first[i] + lower) do
+        search += 1
+
+      if search = runCount then break
+
+      var k := search
+      while (k < runCount) and (first[k] <= last[i] + upper) do
+        var x := chain[i]
+        var z := chain[k]
+
+        // Find the roots of both chains.
+        while parent[x] != x do
+          parent[x] := parent[parent[x]]
+          x := parent[x]
+
+        while parent[z] != z do
+          parent[z] := parent[parent[z]]
+          z := parent[z]
+
+        // Merge distinct groups.
+        if x != z then
+          parent[Max(x, z)] := Min(x, z)
+          groupCount -= 1
+
+        k := nextChain[chain[k]]
+
+  // Assign each group an index in the result.
+  var groupIndex, groupSize: TIntegerArray
+  groupIndex.SetLen(chainCount)
+  groupSize.SetLen(groupCount)
+
+  groupCount := 0
+  for (var i := 0; i < chainCount; i += 1) do
+    if parent[i] = i then
+      groupIndex[i] := groupCount
+      groupCount += 1
+    else
+      parent[i] := parent[parent[i]]
+      groupIndex[i] := groupIndex[parent[i]]
+
+  // Count the points belonging to each group.
+  for (var i := 0; i < runCount; i += 1) do
+    groupSize[groupIndex[chain[i]]] += Int32(last[i] - first[i]) + 1
+
+  Result.SetLen(groupCount)
+  for (var i := 0; i < groupCount; i += 1) do
+    Result[i].SetLen(groupSize[i])
+    groupSize[i] := 0
+
+  // Expand runs into their original points.
+  for (var i := 0; i < runCount; i += 1) do
+    var group := groupIndex[chain[i]]
+    var dest := groupSize[group]
+
+    var x := Int32((first[i] & 4294967295) - 2147483648)
+    for (var k := Int32(last[i] - first[i]); k >= 0; k -= 1) do
+      Result[group][dest].X := x
+      Result[group][dest].Y := Int32(first[i] shr 32)
+      x += 1
+      dest += 1
+
+    groupSize[group] := dest
+
 func TPointArray.Cluster(dist: Single): T2DPointArray
   return self.Cluster(dist, dist)
 
