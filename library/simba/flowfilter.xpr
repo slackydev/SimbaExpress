@@ -68,8 +68,6 @@ func TSieve.Order(things: T2DPointArray; which: String): T2DPointArray
 func ColorsOf(s: TFlowStep; name: String): array of TColorTolerance
 // How large it is: 'pixels', 'width', 'height', 'short side' or 'long side'
 func Measure(tpa: TPointArray; what: String): Double
-// The sides of the smallest box around the points, turned as they are
-func SidesOf(tpa: TPointArray; ref short, long: Double)
 
 implementation
 {$hints off}
@@ -92,14 +90,6 @@ func ColorsOf(s: TFlowStep; name: String): array of TColorTolerance
     if one = '' then continue
     var p := FlowParts(one + ',1,1,1', ',')
     Result += One(p[0], p[1], p[2], p[3], p[4], EColorSpace.HSL)
-
-func SidesOf(tpa: TPointArray; ref short, long: Double)
-  var q := tpa.MinAreaRect()
-  // from the middle of a pixel to that of another it is one less than there are
-  var a := q.Top.DistanceTo(q.Right) + 1
-  var b := q.Right.DistanceTo(q.Bottom) + 1
-  short := Min(a, b)
-  long := Max(a, b)
 
 func Measure(tpa: TPointArray; what: String): Double
   switch what of

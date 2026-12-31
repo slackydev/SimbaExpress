@@ -907,4 +907,13 @@ func T2DPointArray.Intersection(): TPointArray
   for (var i := 0; i < self.system::Len(); i += 1) do
     Result := if(i = 0) self[0].Unique() else Result.Intersection(self[i])
 
+// The sides of the smallest box around the points, turned as they are
+func SidesOf(tpa: TPointArray; ref short, long: Double)
+  var q := tpa.MinAreaRect()
+  // from the middle of a pixel to that of another it is one less than there are
+  var a := q.Top.DistanceTo(q.Right) + 1
+  var b := q.Right.DistanceTo(q.Bottom) + 1
+  short := Min(a, b)
+  long := Max(a, b)
+
 implementation

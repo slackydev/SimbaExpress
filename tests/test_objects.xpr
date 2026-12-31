@@ -80,27 +80,126 @@ Check(found[0].Match > 0.85, 'and it is sure of it')
 Check(Box([560, 420], 22, 28).Contains(found[0].Spot), 'the spot is on it')
 for(var i := 1; i < found.Len(); i += 1) do Check(found[i].Match < 0.6, 'the others are not taken for it')
 
-// two that are the same: the one at the flag is the one that was shown
+// two that are the same, and it is told which one by the flag
 img := Ground(800, 600)
 Shrine(img, 150, 150)
 Shrine(img, 600, 400)
 Flag(img, 650, 440)
 s := Seen(img)
-found := thing.Find(s)
-Check((found.Len() >= 2) and (found[0].Box.Center.X > 500) and (found[0].Match > found[1].Match + 0.1), 'the one with the flag is first: ' + Says(found))
-Check(found[1].Match > 0.6, 'and the other one is one too')
-thing.Strict := True
-found := thing.Find(s)
-Check((found.Len() = 1) and (found[0].Box.Center.X > 500), 'only that one, if the flag has to be there: ' + Says(found))
+Check(not thing.Anchors[0].Used, 'the flag is a suggestion')
+Check(thing.Find(s).Len() = 2, 'so both are found: ' + Says(thing.Find(s)))
+thing.Anchors[0].Used := True
+var gone: array of TSeenObject
+func Whys(): String
+  Result := ''
+  for var f in gone do Result += f.Why + ', '
+for var way in [ENearby.First, ENearby.After] do
+  thing.Nearby := way
+  found := thing.Sift(s, True, gone)
+  Check((found.Len() = 1) and (found[0].Box.Center.X > 500), 'only the one at the flag: ' + Says(found))
+  // around the flag there is only one. Else the other one was seen, and turned down
+  Check(Whys().Contains('nearby') = (way = ENearby.After), 'the other one is ' + (if(way = ENearby.First) 'not looked at: ' else 'turned down: ') + Whys())
+  // the radius is what it is set to
+  var far := thing.Anchors[0].Farthest
+  thing.Anchors[0].Farthest := 20
+  Check(thing.Find(s).Len() = 0, 'none is that near to it')
+  thing.Anchors[0].Farthest := 2000
+  Check(thing.Find(s).Len() = 2, 'both are this near to it')
+  thing.Anchors[0].Farthest := far
+thing.Nearby := ENearby.No
+Check(thing.Find(s).Len() = 2, 'both, if the flag is not looked for')
+
+// something nearby that is chosen by hand, and one of the two is enough
+Rough(img, [120, 210, 135, 225], 235, 200, 30, 6)
+s := Seen(img)
+var lamp: TObjectColor
+Check(LearnNearby(s, [124, 117, 177, 183], [116, 206, 139, 229], lamp), 'a lamp that was pointed at')
+Check((lamp.Used) and (Abs(lamp.Far - 71) < 6) and (lamp.Farthest > 80) and (lamp.Farthest < 130), 'with how far it is: ' + lamp.Far.ToStr())
+Check(not LearnNearby(s, [124, 117, 177, 183], [20, 20, 60, 60], lamp), 'the ground is nothing to point at')
+thing.Anchors.Append(lamp)
+for var way in [ENearby.First, ENearby.After] do
+  thing.Nearby := way
+  thing.AnyOne := False
+  Check(thing.Find(s).Len() = 0, 'none has both of them')
+  thing.AnyOne := True
+  Check(thing.Find(s).Len() = 2, 'each has one of them: ' + Says(thing.Find(s)))
+thing.Anchors.Delete(1)
+thing.AnyOne := False
+thing.Nearby := ENearby.First
 // no flag at all
 img := Ground(800, 600)
 Shrine(img, 150, 150)
 s := Seen(img)
 Check(thing.Find(s).Len() = 0, 'none, without the flag')
 Check(thing.Find(s, False).Len() = 1, 'but a part of the screen says nothing about it')
-thing.Strict := False
+thing.Nearby := ENearby.No
+
+// all of its colours have to be there
+img := Ground(800, 600)
+Shrine(img, 150, 150)
+Shrine(img, 600, 400, False)
+s := Seen(img)
+Check(thing.Guides.Len() = 2, 'the silver and the gem')
+found := thing.Sift(s, True, gone)
+Check((found.Len() = 1) and (found[0].Box.Center.X < 200), 'one has no gem, so it is not one: ' + Says(found) + Whys())
+for(var i := 0; i < thing.Guides.Len(); i += 1) do
+  if thing.Guides[i].Color.Color.ToRGB().R < 90 then thing.Guides[i].Used := False
 found := thing.Find(s)
-Check((found.Len() = 1) and (found[0].Match > 0.85), 'what is not to be seen says nothing: ' + Says(found))
+Check((found.Len() = 2) , 'unless the gem is not used: ' + Says(found))
+for(var i := 0; i < thing.Guides.Len(); i += 1) do thing.Guides[i].Used := True
+
+// limits: what a sample has is filled in, and each of them counts when it is used
+img := Ground(800, 600)
+Shrine(img, 150, 150)
+s := Seen(img)
+for var name in LIMITS do
+  var l := thing.Limit(name)
+  Check(not l.Used and (l.Least < l.Most) and (l.Most > 0), name + ' is filled in and not used: ' + l.Least.ToStr() + ' - ' + l.Most.ToStr())
+for var name in LIMITS do
+  var l := thing.Limit(name)
+  l.Used := True
+  thing.SetLimit(name, l)
+Check(thing.Find(s).Len() >= 1, 'it is within its own limits: ' + Says(thing.Sift(s, True, gone)) + Whys())
+for var name in LIMITS do
+  var was := thing.Limit(name)
+  var l := was
+  l.Least := was.Most + 1
+  l.Most := was.Most + 100
+  thing.SetLimit(name, l)
+  found := thing.Sift(s, True, gone)
+  Check((found.Len() = 0) and (gone.Len() > 0) and (gone[0].Why != ''), 'and not within others, for ' + name + ': ' + Whys())
+  was.Used := False
+  thing.SetLimit(name, was)
+
+// more samples of it, of another size and in another light
+var shots: array of TObjectShot
+func Sample(more: Int32; light: Int)
+  ref shots
+  var pic := Ground(400, 300)
+  Rough(pic, Box([200, 90], 22 + more, 28 + more), 190 + light, 193 + light, 200 + light, 12)
+  Rough(pic, Box([200, 90], 17 + more, 23 + more), 110 + light, 62 + light, 30 + light, 10)
+  Rough(pic, Box([200, 90], 5, 5), 40 + light, 70 + light, 210 + light, 10)
+  var boxes: array of TBox := [Box([200, 90], 25 + more, 31 + more)]
+  shots += ObjectShot(Seen(pic), boxes)
+Sample(0, 0)
+var one := LearnObject(shots)
+Sample(8, 20)
+Sample(16, -20)
+Sample(4, 10)
+watch := MarkTime()
+var tuned := LearnObject(shots)
+print 'four samples in', Round(MarkTime() - watch), 'ms'
+Check((tuned != nil) and (tuned.Samples = 4) and (one.Samples = 1), 'it knows how many samples it has')
+print 'long side', one.Long.Least, one.Long.Most, 'and', tuned.Long.Least, tuned.Long.Most
+Check((tuned.Long.Most > one.Long.Most) and (tuned.Long.Least >= one.Long.Least), 'the limits are those of all samples')
+for var name in LIMITS do
+  var l := tuned.Limit(name)
+  l.Used := True
+  tuned.SetLimit(name, l)
+for var shot in shots do
+  var at_ := shot.Seen
+  found := tuned.Sift(at_, True, gone)
+  Check((found.Len() > 0) and (found[0].Match > 0.7), 'each sample is found with all limits on: ' + Says(found) + Whys())
 // half of it is hidden, and it is a little darker
 img := Ground(800, 600)
 Shrine(img, 400, 150)

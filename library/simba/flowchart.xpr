@@ -62,7 +62,7 @@ const NL := Chr(10) + ''
 const HEAD := 'SimbaExpress flowchart 1'
 const MYSELF := 'Myself'         // the object that is the user, or what the user steers
 // These are pictures by their names
-const PICTURES := ['look.picture', 'expect.picture', 'clue.picture', 'look.sign', 'look.around', 'look.forms',
+const PICTURES := ['look.picture', 'expect.picture', 'clue.picture', 'look.sign', 'look.around', 'look.forms', 'look.samples',
   // the other ways to know it, see flowoptions.xpr
   'as.shot', 'as.picture.picture', 'as.picture.around', 'as.picture.forms', 'as.colour.forms']
 // The setting of a group that a step in it has: 'outside.gap' is the name that its gap has there.
@@ -1285,7 +1285,7 @@ func FlowKinds(): array of TFlowKind
 
   Kind('Do', 'click', 'Click', 'select', 'Finds something on the screen and clicks on it', DONE, FAILED,
     [look, Field('button', 'How', 'left|double|right|middle|only point at it', 'left'), expect, wait, pause])
-  Kind('Do', 'find', 'Find an object', 'search', 'For games. Drag a box around a thing: it is known by the colours that set it apart, and by what is easy to see near it. The red way is for when it is not there', 'found', 'not there',
+  Kind('Do', 'find', 'Find an object', 'search', 'For games. Drag a box around an object: its colours, its shape and what is near it are how it is found, and all of that can be changed. The red way is for when it is not there', 'found', 'not there',
     [Field('look', 'The object', 'look'), Field('button', 'Then', 'left|double|right|middle|only point at it|nothing, only look', 'left'), expect, wait, pause])
   Kind('Do', 'type', 'Type a text', 'text', 'Types a text where the cursor is. %name% is what was kept under that name', DONE, '',
     [Field('text', 'Text', 'text'), pause])
@@ -1431,8 +1431,8 @@ func DefaultOf(kind: TFlowKind; name: String): String
   switch name of
     case 'look.kind':     return if(kind.Has('colour')) 'colour' else 'picture'
     case 'look.match':    return '85'
-    case 'look.nearby':   return 'help'
-    case 'look.sure':     return '60'
+    case 'look.nearby':   return 'first'
+    case 'look.together': return 'all'
     case 'look.pick':     return 'the best one'
     case 'look.part':     return 'a part of it'
     case 'look.least':    return '20'

@@ -1,0 +1,38 @@
+// SolveColors: groups of colours that find all that is wanted, and nothing of what is not
+{$hints off}
+import 'check.xpr' as *
+import 'simba/color.xpr' as *
+
+RandSeed := 99
+func Cloud(r, g, b, much, count: Int): TColorArray
+  for(var i := 0; i < count; i += 1) do
+    var x := Max(0, Min(255, r + Random(0, much * 2) - much))
+    var y := Max(0, Min(255, g + Random(0, much * 2) - much))
+    var z := Max(0, Min(255, b + Random(0, much * 2) - much))
+    Result.Append(TColor(x or (y shl 8) or (z shl 16)))
+func Missed(groups: array of TColorGroup; colors: TColorArray): Int
+  for var c in colors do
+    var hit := False
+    for var g in groups do
+      if SimilarColors(c, g.Color.Color, g.Color.Tolerance + 0.01, g.Color.ColorSpace, g.Color.Multipliers) then hit := True
+    if not hit then Result += 1
+
+var red := Cloud(200, 40, 40, 12, 80)
+var blue := Cloud(40, 60, 200, 12, 80)
+var ground := Cloud(120, 60, 120, 10, 60)
+for var space in [EColorSpace.HSL, EColorSpace.LCH, EColorSpace.RGB, EColorSpace.HSV] do
+  var one := SolveColors(red, ground, space)
+  Check((one.Len() = 1) and (Missed(one, red) = 0) and (Missed(one, ground) = ground.Len()), 'one colour is one group')
+  var t := MarkTime()
+  var two := SolveColors(red.Concat(blue), ground, space)
+  print space, two.Len(), 'groups in', Round(MarkTime() - t), 'ms'
+  Check(Missed(two, red.Concat(blue)) = 0, 'all of both colours are found')
+  Check(Missed(two, ground) = ground.Len(), 'and nothing of the ground between them')
+Check(SolveColors(red, [], EColorSpace.HSL).Len() = 1, 'nothing to reject')
+Check(SolveColors([], ground, EColorSpace.HSL).Len() = 0, 'nothing to find')
+// what can not be told apart is said
+var same := SolveColors(red, red[0..10], EColorSpace.HSL)
+var leaks := 0
+for var g in same do leaks += g.Leaks
+Check((Missed(same, red) = 0) and (leaks > 0), 'the same colour on both sides leaks')
+Done()
