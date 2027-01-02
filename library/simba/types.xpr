@@ -51,6 +51,7 @@ type
 
   EComparator   = enum(__LT__, __GT__, __EQ__, __LE__, __GE__, __NE__)
   EDistanceAlgo = enum(EUCLIDEAN, SQUARED_EUCLIDEAN, MANHATTAN, CHEBYSHEV)
+  EConvexityDefects = enum(NONE, ALL, MINIMAL)
 
   // $BBGGRR
   TColor      = Int32

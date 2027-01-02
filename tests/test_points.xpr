@@ -31,4 +31,48 @@ m[1][2] := 5
 Check((m.Width = 4) and (m.Height = 3), 'the size of a matrix')
 Check(m.ArgMax() = Point(2, 1), 'its largest')
 Check(m.Sum() = 5, 'its sum')
+
+// concave hulls: the dents are where Simba finds them
+func Boxes(list: TBoxArray): TPointArray
+  for var b in list do Result += TPointArray.CreateFromBox(b, True)
+var gate := Boxes([[10, 10, 110, 30], [10, 31, 30, 90], [91, 31, 110, 90]])
+var around := gate.ConcaveHull()
+Check(around.Bounds() = TBox([9, 9, 110, 90]), 'a concave hull is around all')
+Check(around.Contains(Point(20, 80)) and around.Contains(Point(100, 80)), 'with its legs')
+Check(not around.Contains(Point(60, 60)), 'and not what is between them')
+Check(around.ConvexityDefects(5).Equals([Point(33, 30)]), 'the dent')
+Check(around.ConvexityDefects(5, EConvexityDefects.MINIMAL).Equals([Point(9, 90), Point(33, 30), Point(110, 90)]), 'and what is on both sides of it')
+Check(around.ConvexityDefects(5, EConvexityDefects.ALL).Len() > 4, 'and all that is convex')
+// the same for a dent that the first point of the outline is next to, and the other way around
+var bowl := Boxes([[10, 10, 30, 90], [31, 70, 90, 90], [91, 10, 110, 90]]).ConcaveHull()
+var dent := bowl.ConvexityDefects(5)
+Check((dent.Len() = 1) and (dent[0].Y > 60), 'the dent of a bowl')
+Check(bowl.Reversed().ConvexityDefects(5).Equals(dent), 'whatever way around it goes')
+Check(around.ConvexityDefects(100).Len() = 0, 'no dent is that deep')
+var plus := Boxes([[50, 10, 70, 110], [10, 50, 110, 70]])
+Check(plus.ConcaveHull().ConvexityDefects(5).Len() = 4, 'four dents')
+var apart := Boxes([[10, 10, 40, 40], [100, 10, 140, 60]])
+Check(apart.ConcaveHullEx().Len() = 2, 'a polygon for each part')
+Check(apart.ConcaveHullEx(70).Len() = 1, 'or one, when it may leap that far')
+Check(gate.ConcaveHullEx()[0].ConvexityDefects(5).Len() = 1, 'the dent, by distance')
+var few: TPointArray
+Check((few.ConcaveHull().Len() = 0) and (few.ConcaveHullEx().Len() = 0) and (few.ConvexityDefects(1).Len() = 0), 'nothing around nothing')
+few := [Point(5, 5)]
+Check((few.ConcaveHull().Len() = 1) and (few.ConcaveHull(0.5).Len() = 1) and (few.ConcaveHullEx().Len() = 1), 'a point')
+few := [Point(0, 0), Point(300, 0), Point(0, 300), Point(300, 300)]
+Check(few.ConcaveHullEx(10).Len() = 0, 'none has a neighbour')
+
+// triangles: together they are the polygon
+func Covered(poly: TPolygon): Bool
+  var area := 0.0
+  for var t in poly.Triangulate() do
+    area += Abs(Double(CrossProduct(t.A, t.B, t.C))) / 2
+    if not poly.Contains(t.Centroid()) then return False
+  return Abs(area - poly.Area()) < 0.01
+Check(around.Triangulate().Len() = around.Len() - 2, 'the triangles of a gate')
+Check(Covered(around) and Covered(bowl) and Covered(plus.ConcaveHull()), 'they fill it')
+Check(Covered(bowl.Reversed()), 'whatever way around it goes')
+Check(around.Triangulate(50, 3).Len() < around.Triangulate().Len(), 'without the small ones')
+var two: TPolygon := [Point(0, 0), Point(9, 9)]
+Check(two.Triangulate().Len() = 0, 'a line has none')
 Done()

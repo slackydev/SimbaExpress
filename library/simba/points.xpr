@@ -907,4 +907,172 @@ func T2DPointArray.Intersection(): TPointArray
   for (var i := 0; i < self.system::Len(); i += 1) do
     Result := if(i = 0) self[0].Unique() else Result.Intersection(self[i])
 
+// -- concave hulls ----------------------------------------------------------------
+
+// From Simba, by Jarl `slacky` Holta. They are not by the book, and meant to be as they are.
+// The outline goes around the points, so it is one further out than they are
+
+// one point for each box of a grid, of about twice epsilon
+func __Thinned(tpa: TPointArray; epsilon: Double): TPointArray
+  var b := tpa.Bounds()
+  var e := Int32(Round(epsilon))
+  var size := Int32(Max(1, Round(epsilon * 2 - 1)))
+  return tpa.PartitionEx(Point(b.X1 - e, b.Y1 - e), size, size).Means()
+
+// The empty places around the points, in the order of a walk along them: from the top,
+// and down the left side. Only one group of points is walked around
+func __WalkAround(tpa: TPointArray): TPointArray
+  if tpa.system::Len() = 0 then return Result
+  var m := __MaskOf(tpa, 1)
+  var start := 0
+  while m.Cells[start] != 1 do start += 1
+  // counterclockwise on a screen, from the one above
+  var dx: TIntegerArray := [0, -1, -1, -1, 0, 1, 1, 1]
+  var dy: TIntegerArray := [-1, -1, 0, 1, 1, 1, 0, -1]
+  var here := start
+  var back := 0 // the direction of where it came from
+  var visits := 0
+  while True do
+    if here = start then
+      visits += 1
+      if visits = 3 then break // twice around: the start can be where two parts meet
+    var next := here
+    for (var k := 1; k <= 8; k += 1) do
+      var d := (back + k) and 7
+      var i := here + dy[d] * m.W + dx[d]
+      if m.Cells[i] = 1 then
+        next := i
+        back := (d + 4) and 7
+        break
+      if m.Cells[i] = 0 then
+        m.Cells[i] := 2
+        Result.Append(Point(m.B.X1 + i % m.W, m.B.Y1 + i div m.W))
+    here := next
+
+func __OutlineOf(tpa: TPointArray; epsilon: Double): TPolygon
+  var walk: TPolygon := __WalkAround(tpa)
+  return walk.DouglasPeucker(epsilon)
+
+// Around the hulls of each point with the kCount that are closest to it (itself is one).
+// No distance is needed, but the points should be spread evenly. If parts are cut off,
+// a larger epsilon is faster, and a larger kCount is more precise
+func TPointArray.ConcaveHull(epsilon: Double = 2.5; kCount: Int32 = 5): TPolygon
+  var tpa := __Thinned(self, epsilon)
+  if tpa.system::Len() <= 2 then return tpa
+  var tree := new TKDPointTree(tpa)
+  var hulls: T2DPointArray
+  for var p in tpa do
+    var near := tree.KNearest(p, kCount)
+    if near.system::Len() > 1 then hulls.Append(near.ConvexHull().Connect())
+  return __OutlineOf(hulls.Merge(), Max(2.0, epsilon / 2))
+
+// Around the hulls of each point with those within maxLeap of it. What is further apart is
+// a polygon of its own. -1: maxLeap is by how dense the points are in their convex hull
+func TPointArray.ConcaveHullEx(maxLeap: Double = -1; epsilon: Double = 2): TPolygonArray
+  if self.system::Len() = 0 then return Result
+  var tpa := __Thinned(self, epsilon)
+  if tpa.system::Len() <= 2 then return [tpa]
+  if maxLeap = -1 then maxLeap := Ceil(Sqrt(Abs(tpa.ConvexHull().Area()) / tpa.system::Len()) * Sqrt(2.0))
+  maxLeap := Max(maxLeap, epsilon * 2)
+  var tree := new TKDPointTree(tpa)
+  var hulls: T2DPointArray
+  for var p in tpa do
+    var near := tree.RangeQueryEx(p, maxLeap, maxLeap)
+    if near.system::Len() > 1 then hulls.Append(near.ConvexHull().Connect())
+  for var group in hulls.Merge().Cluster(2) do Result.Append(__OutlineOf(group, epsilon))
+
+func __IndexOf(tpa: TPointArray; p: TPoint): Int32
+  for (var i := 0; i < tpa.system::Len(); i += 1) do
+    if tpa[i] = p then return i
+  return -1
+
+// The corners the way around that the outlines above have: down the left side
+func __TurnedLikeHulls(poly: TPointArray): TPointArray
+  var area := 0.0
+  var n := poly.system::Len()
+  for (var i := 0; i < n; i += 1) do
+    var q := poly[(i + 1) % n]
+    area += Double(poly[i].X) * q.Y - Double(q.X) * poly[i].Y
+  if area <= 0 then return poly
+  for (var i := n - 1; i >= 0; i -= 1) do Result.Append(poly[i])
+
+// Of a concave hull: the point of each dent that is the furthest from the convex hull, if
+// that is epsilon or more.
+//   NONE: only those.  ALL: and all points of the convex hull.
+//   MINIMAL: and the points of the convex hull on both sides of a dent.
+func TPointArray.ConvexityDefects(epsilon: Single; mode: EConvexityDefects = EConvexityDefects.NONE): TPointArray
+  var poly := __TurnedLikeHulls(self)
+  var count := poly.system::Len()
+  var convex: TPointArray := poly.ConvexHull()
+  for (var x := 0; x < count; x += 1) do
+    var i := __IndexOf(convex, poly[x])
+    if i < 0 then continue
+    var a := convex[i]
+    var b := convex[(i + 1) % convex.system::Len()] // it comes before a in the polygon
+    var k := __IndexOf(poly, b)
+    var best: Single := 0
+    var deepest: TPoint
+    while k != x do
+      var d: Single := DistToLine(poly[k], a, b)
+      if d > best then
+        best := d
+        deepest := poly[k]
+      k := (k + 1) % count // the dent can go on past the end of the polygon
+    if (best > 0) and (best >= epsilon) then
+      if mode = EConvexityDefects.MINIMAL then
+        var last := Result.system::High()
+        if (last < 0) or (Result[last] != b) then Result.Append(b)
+      Result.Append(deepest)
+      if mode = EConvexityDefects.MINIMAL then Result.Append(a)
+    if mode = EConvexityDefects.ALL then Result.Append(a)
+
+// -- triangles --------------------------------------------------------------------
+
+// are both on the same side of the line, and not on it?
+func __SameSide(a, b, p, q: TPoint): Bool
+  var c := CrossProduct(a, b, p)
+  var d := CrossProduct(a, b, q)
+  return ((c > 0) and (d > 0)) or ((c < 0) and (d < 0))
+
+// does the line from a to b meet an edge, other than at a corner that it starts or ends at?
+func __MeetsEdge(poly: TPointArray; a, b: TPoint): Bool
+  var n := poly.system::Len()
+  for (var i := 0; i < n; i += 1) do
+    var p := poly[i]
+    var q := poly[(i + 1) % n]
+    if (a = p) or (a = q) or (b = p) or (b = q) then continue
+    if (Max(a.X, b.X) < Min(p.X, q.X)) or (Max(p.X, q.X) < Min(a.X, b.X)) then continue
+    if (Max(a.Y, b.Y) < Min(p.Y, q.Y)) or (Max(p.Y, q.Y) < Min(a.Y, b.Y)) then continue
+    if __SameSide(a, b, p, q) or __SameSide(p, q, a, b) then continue
+    return True
+  return False
+
+// The triangles that the polygon is made of, by Jarl `slacky` Holta, as in Simba. Corners
+// are cut off all the way around, every other one at most, and again on what that leaves:
+// it gives fewer slivers than one corner after another would.
+// In the first maxDepth rounds, those of minArea or less are cut off and left out
+func TPolygon.Triangulate(minArea: Single = 0; maxDepth: Int32 = 0): TTriangleArray
+  var left: TPointArray := __TurnedLikeHulls(self).Reversed().Unique()
+  var round := 0
+  while left.system::Len() > 3 do
+    round += 1
+    var n := left.system::Len()
+    var keep: TPointArray
+    var i := 0
+    while i < n - 1 do
+      var a := left[i]
+      var b := left[i + 1]
+      var c := left[(i + 2) % n]
+      keep.Append(a)
+      var twice := CrossProduct(a, b, c)
+      if (twice >= 0) and not __MeetsEdge(self, a, c) then
+        if (twice > 0) and ((round >= maxDepth) or (twice / 2 > minArea)) then Result.Append(TTriangle.Create(a, b, c))
+        i += 2
+      else
+        i += 1
+    if i = n - 1 then keep.Append(left[i])
+    if keep.system::Len() = n then return Result
+    left := keep
+  if (left.system::Len() = 3) and (CrossProduct(left[0], left[1], left[2]) != 0) then Result.Append(TTriangle.Create(left[0], left[1], left[2]))
+
 implementation
