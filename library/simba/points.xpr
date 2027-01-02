@@ -547,17 +547,18 @@ func TPointArray.Invert(bounds: TBox): TPointArray
   var lookup: array of Bool; 
   lookup.setlen(bounds.Width*bounds.Height)
   var line := bounds.Width
-  for var p in self do if bounds.Contains(p) then lookup[p.y*line+p.x] := True
+  for var p in self do if bounds.Contains(p) then lookup[(p.y-bounds.Y1)*line+p.x-bounds.X1] := True
   
   var c := 0;
   result.SetLen(16)
   for (var y := bounds.Y1; y <= bounds.Y2; y += 1) do
     for (var x := bounds.X1; x <= bounds.X2; x += 1) do
-      if not lookup[y*line+x] then 
+      if not lookup[(y-bounds.Y1)*line+x-bounds.X1] then 
         if c >= result.Len() then result.SetLen(c*2)
         result[c] := [x,y]
         c += 1
-      
+  result.SetLen(c)
+
 func TPointArray.Invert(): TPointArray
   return self.Invert(self.Bounds())
 
