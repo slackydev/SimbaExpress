@@ -314,7 +314,6 @@ type
     // the letter that starts there with more hits than Hits
     func Match(x, y: Int32): TPixelGlyph
       Result := nil
-      var room := if(self.Font.HasShadow) 0 else 1
       if self.Corners.Len() > 0 then
         var from := y * self.W + x
         var which := -1
@@ -334,6 +333,8 @@ type
         return Result
       for var g in self.Font.Glyphs do
         if g.Best <= self.Hits then continue
+        // what is around it is looked at as well. A font can have letters with a shadow and some without
+        var room := if(g.A.Len() > 0) 1 else 0
         if (x + g.Bounds.X1 < room) or (y + g.Bounds.Y1 < room) or (x + g.Bounds.X2 + room >= self.W) or (y + g.Bounds.Y2 + room >= self.H) then continue
         var n := self.Compare(g, y * self.W + x)
         if n > self.Hits then
