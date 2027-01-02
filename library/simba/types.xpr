@@ -9,6 +9,7 @@ interface
 {$hints off}
 {$jit max}
 {$inline on}
+{$r-}
 
 type
   TPoint = record
@@ -128,7 +129,7 @@ type
       self.Keys[i] := key
       self.Count += 1
       return True
-
+    
     func Has(p: TPoint): Bool
       return self.Used[self.Find(__Key(p.X, p.Y))] != 0
 

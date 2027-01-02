@@ -544,10 +544,20 @@ func __TMask.Flood(start: Int32; from, to_: UInt8; eightWay: Bool)
           todo.Append(k)
 
 func TPointArray.Invert(bounds: TBox): TPointArray
-  var here := __SetOf(self)
+  var lookup: array of Bool; 
+  lookup.setlen(bounds.Width*bounds.Height)
+  var line := bounds.Width
+  for var p in self do if bounds.Contains(p) then lookup[p.y*line+p.x] := True
+  
+  var c := 0;
+  result.SetLen(16)
   for (var y := bounds.Y1; y <= bounds.Y2; y += 1) do
     for (var x := bounds.X1; x <= bounds.X2; x += 1) do
-      if not here.Has(Point(x, y)) then Result.Append(Point(x, y))
+      if not lookup[y*line+x] then 
+        if c >= result.Len() then result.SetLen(c*2)
+        result[c] := [x,y]
+        c += 1
+      
 func TPointArray.Invert(): TPointArray
   return self.Invert(self.Bounds())
 
