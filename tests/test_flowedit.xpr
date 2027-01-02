@@ -8,6 +8,9 @@ import 'ide/flowpick.xpr' as *
 import 'ide/flowshelf.xpr' as *
 import 'ide/host.xpr' as *
 import 'simba/flowchart.xpr' as Model
+import 'simba/flowobject.xpr' as Knows
+import 'simba/flowoptions.xpr' as *
+import 'ide/flowwhat.xpr' as *
 
 var failed := 0
 func Expect(ok: Bool; what: String)
@@ -105,6 +108,88 @@ Expect((picker.Now.Count > 380) and (picker.Now.Count < 480), 'the colour of the
 picker.win.Render(1)
 picker.Take()
 Expect(took = picker.Now, 'taken')
+
+// an object is chosen by hand: a box around it, more samples, and what is nearby
+func World(x, y: Int; size: Int): TShot
+  var img := new TImage(420, 300)
+  img.Canvas.Rect(0, 0, 420, 300, $406040)
+  img.Canvas.Rect(x, y, size, size, $C02020)
+  img.Canvas.Rect(x + 6, y + 6, size - 12, size - 12, $2040C0)
+  // a flag near it, and one that looks the same elsewhere, but is a little smaller
+  img.Canvas.Rect(x + 60, y - 10, 16, 12, $F0E020)
+  img.Canvas.Rect(20, 20, 34, 34, $C02020)
+  img.Canvas.Rect(26, 26, 22, 22, $2040C0)
+  img.Save(folder + '/world.png')
+  return LoadShot(folder + '/world.png')
+func Drag_(x1, y1, x2, y2: Int)
+  At_(x1, y1, EPen.Down)
+  At_((x1 + x2) div 2, (y1 + y2) div 2, EPen.Move)
+  At_(x2, y2, EPen.Move)
+  At_(x2, y2, EPen.Up)
+func Whys(): String
+  Result := picker.Found.Len().ToStr() + ' found, '
+  for var d in picker.Dropped do Result += d.Why + '; '
+picker := new TPicker(World(200, 120, 40), ['object', 'picture'], 'Point at it', nil)
+picker.win.Render(1)
+Drag_(300, 200, 340, 240)
+Expect((picker.Now.Step['look.color'] = '') and (picker.Now.Samples.Len() = 0), 'nothing sets the ground apart')
+Drag_(195, 115, 245, 165)
+var step_ := picker.Now.Step
+Expect((step_['look.color'] != '') and (picker.Now.Samples.Len() = 1), 'its colours are filled in')
+Expect((picker.Found.Len() = 2) and (Knows::LimitFrom(step_, 'long').Most > 30) and not Knows::LimitFrom(step_, 'long').Used, 'the filters are filled in, and off: ' + Whys())
+Expect((Knows::PartCount(step_, 'look.anchors') > 0) and not Knows::PartFrom(step_, 'look.anchors', 0).Used, 'what is nearby is only suggested')
+picker.win.Render(1)
+// a filter is switched on in the panel
+func CheckNamed(w: TWidget; caption: String): TCheck
+  if (w is TCheck) and (w.Title = caption) then return TCheck(w)
+  for var k in w.Kids do
+    var c := CheckNamed(k, caption)
+    if c != nil then return c
+  return nil
+var l := Knows::LimitFrom(step_, 'pixels')
+l.Least := Model::FlowNumber(step_['look.count'], 0) * 0.9
+Knows::PutLimit(step_, 'pixels', l)
+picker.win.Click(CheckNamed(TStage(picker.win.Inside).Root, 'TPA size'))
+picker.win.Advance(400)
+Expect(Knows::LimitFrom(step_, 'pixels').Used and (picker.Found.Len() = 1) and (picker.Dropped.Len() = 1) and picker.Dropped[0].Why.Contains('pixels'), 'the small one is turned down, and it says why: ' + Whys())
+l := Knows::LimitFrom(step_, 'pixels')
+l.Used := False
+Knows::PutLimit(step_, 'pixels', l)
+// the flag is clicked: only around it there is one
+picker.DoWork('near')
+At_(268, 116, EPen.Down)
+At_(268, 116, EPen.Up)
+var used := 0
+for(var i := 0; i < Knows::PartCount(step_, 'look.anchors'); i += 1) do
+  if Knows::PartFrom(step_, 'look.anchors', i).Used then used += 1
+Expect((used = 1) and (picker.Found.Len() = 1), 'only the one at the flag: ' + Whys())
+picker.win.Render(1)
+// another picture, where it is larger. It is a sample too
+picker.SetShot(World(100, 150, 70))
+Expect((picker.Now.Samples.Len() = 1) and (picker.Now.Samples[0].Shot.Width < 200), 'the first sample is a small picture now')
+var most := Knows::LimitFrom(step_, 'long').Most
+Drag_(95, 145, 175, 225)
+Expect((picker.Now.Samples.Len() = 2) and (step_['look.many'] = '2'), 'two samples')
+Expect((Knows::LimitFrom(step_, 'long').Most > most) and (Knows::LimitFrom(step_, 'long').Least < 40), 'the numbers are those of both: ' + step_['look.limits'])
+Expect(picker.Found.Len() = 1, 'the flag still tells which one: ' + Whys())
+var finds := ed.AddStep('find', 0, 0, nil, 'yes')
+Expect(finds['look.kind'] = 'object', 'the step is about an object')
+ed.win.Render(1)
+picker.Finish()
+ed.Take_(finds, 'look', False, picker.Now)
+ed.win.Render(1)
+Expect((finds['look.color'] != '') and (ed.Chart.Picture(finds['look.picture']) != ''), 'its colours and its picture are kept')
+var pics := Model::FlowParts(finds['look.samples'], '|')
+Expect((pics.Len() = 2) and (ed.Chart.Picture(pics[1]) != '') and (finds['look.limits'] = step_['look.limits']), 'with both samples')
+// opened again it is all there, and nothing is a new picture
+picker := ed.PickerFor(finds, World(200, 120, 40), ['object'])
+picker.win.Render(1)
+Expect((picker.Now.Samples.Len() = 2) and (picker.Now.Samples[1].Name = pics[1]) and (picker.Found.Len() = 1), 'and can be changed later: ' + Whys())
+ed.DropSample(finds, 1)
+ed.win.Advance(50)
+ed.win.Render(1)
+Expect((finds['look.samples'] = pics[0]) and (finds['look.many'] = '1') and (Knows::LimitFrom(finds, 'long').Most <= most + 8), 'a sample is removed: ' + finds['look.limits'])
+ed.Chart.Remove(finds)
 
 // another part of a picture that was recorded: more of it to its left, and less at its right
 var all := shot.Part([80, 60, 219, 129])
@@ -257,6 +342,82 @@ Expect((formed['look.ask'] = '') and (asker.FormsWindow() = nil), 'it was answer
 asker.win.Render(1)
 Model::DropForm(formed, 1)
 Expect((formed['look.also'] = '529499,1,1,1,1') and (formed['look.forms'] = ''), 'none is left')
+
+// a click that was recorded has all of its options, and the user says which one it is
+var chooser := new TFlowEditor('', settings, folder)
+chooser.win.Render(1)
+var pictured: TShot
+pictured.Width := 40
+pictured.Height := 30
+for(var i := 0; i < 1200; i += 1) do pictured.Pixels.Append(if((i % 40 >= 15) and (i % 40 < 25)) $FFA86040 else $FF306020)
+func Recorded(text, texts: String): TFlowStep
+  ref chooser, pictured
+  Result := chooser.Chart.Add('click', 0, 0)
+  Result['look.kind'] := 'colour'
+  Result['look.color'] := '4219048'
+  Result['look.tolerance'] := '3'
+  Result['look.says'] := text
+  Result['as.shot'] := chooser.Chart.AddPicture('shot', TextOfShot(pictured))
+  Result['as.at'] := '20,15'
+  Result['as.ask'] := 'yes'
+  Result['as.guess'] := 'yes'
+  Result['as.texts'] := texts
+  Result['as.saysin'] := '4,3,200,20'
+  Result['as.picture.kept'] := 'yes'
+  Result['as.picture.picture'] := chooser.Chart.AddPicture('picture', TextOfShot(pictured.Part([15, 5, 24, 24])))
+  Result['as.picture.dx'] := '1'
+  Result['as.place.kept'] := 'yes'
+  Result['as.place.x'] := '120'
+  Result['as.place.y'] := '80'
+var clicked := [Recorded('Mine Rocks', 'Mine Rocks|Walk here'), Recorded('Mine Rocks', 'Mine Rocks|Walk here'), Recorded('Attack Goblin', 'Attack Goblin'), Recorded('', '')]
+chooser.Chart.CollectObjects()
+chooser.Rebuild(True)
+Expect((clicked[0]['look.object'] = 'Mine Rocks') and (clicked[2]['look.object'] = 'Attack Goblin'), 'what it says is the name of the object')
+var lit := OptionPicture(chooser.Chart, clicked[0], 'colour')
+Expect(((Int(lit.Pixels[16, 3]) and $FFFFFF) = $A86040) and ((Int(lit.Pixels[3, 3]) and $FFFFFF) != $306020), 'only what has the colour is lit up')
+var what := chooser.ClicksWindow()
+what.Render(1)
+func ButtonsNamed(w: TWidget; caption: String): array of TButton
+  if (w is TButton) and (TButton(w).Caption = caption) then Result.Append(TButton(w))
+  for var k in w.Kids do
+    for var b in ButtonsNamed(k, caption) do Result.Append(b)
+func ScrollOf(w: TWidget): TScroller
+  if w is TScroller then return TScroller(w)
+  for var k in w.Kids do
+    Result := ScrollOf(k)
+    if Result != nil then return Result
+  return nil
+func Press(caption: String; n: Int)
+  ref what
+  var all := ButtonsNamed(TStage(what.Inside).Root, caption)
+  // each of them is as high
+  ScrollOf(TStage(what.Inside).Root).ScrollTo(0, 270 * n)
+  what.Advance(400)
+  what.Render(1)
+  what.Click(all[n])
+  what.Advance(20)
+Expect(ButtonsNamed(TStage(what.Inside).Root, 'This picture').Len() = 3, 'the same object is asked about once')
+Press('Walk here', 0)
+Press('This picture', 1)
+Press('This place', 2)
+Press('Done', 0)
+chooser.win.Render(1)
+Expect((chooser.Chart.Seen(clicked[0])['look.says'] = 'Walk here') and (chooser.Chart.Seen(clicked[1])['look.says'] = 'Walk here'), 'the other text is expected, in both of its steps')
+Expect((clicked[0]['look.object'] = 'Walk here') and (clicked[1]['look.object'] = 'Walk here') and (chooser.Chart.Object_('Mine Rocks') = nil), 'and it is one object with that name')
+Expect((clicked[2]['look.kind'] = 'picture') and (chooser.Chart.Picture(clicked[2]['look.picture']) != '') and (clicked[2]['look.dx'] = '1') and (clicked[2]['look.says'] = 'Attack Goblin'), 'a picture, with the same text')
+Expect((clicked[2]['look.object'] = '') and (chooser.Chart.Object_('Attack Goblin') = nil), 'which is no object any more')
+Expect((clicked[3]['look.kind'] = 'place') and (clicked[3]['look.x'] = '120'), 'a pixel')
+Expect(chooser.ClicksWindow() = nil, 'it was answered')
+// and it can be changed later, also after it was saved
+var stored := new Model::TFlowChart()
+stored.Load(chooser.Chart.Save())
+var again := stored.Step(clicked[2].Id)
+ChooseOption(stored, again, 'colour', 'Attack Goblin')
+Expect((stored.Seen(again)['look.color'] = '4219048') and (again['look.object'] = 'Attack Goblin'), 'back to the colour')
+ChooseOption(stored, again, 'colour', '')
+Expect((stored.Seen(again)['look.says'] = '') and (stored.Object_('Attack Goblin') = nil), 'without a text')
+ChooseOption(stored, again, 'picture', '')
+Expect(stored.Picture(again['look.picture']) != '', 'and its picture was kept')
 
 // steps of three rounds become a loop
 var looper := new TFlowEditor('', settings, folder)

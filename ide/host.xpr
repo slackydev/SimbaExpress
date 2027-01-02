@@ -65,6 +65,8 @@ func WindowTitle(w: TWindowId): String
 func WindowClass(w: TWindowId): String
 @native('!host::WindowPID')
 func WindowPID(w: TWindowId): Int32
+@native('!host::WindowInner')
+func InnerArea(w: TWindowId): TArea          // without its title and its frame
 @native('!host::WindowBounds')
 func WindowArea(w: TWindowId): TArea
 @native('!host::WindowAt')

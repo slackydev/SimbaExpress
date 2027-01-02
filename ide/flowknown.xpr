@@ -1,0 +1,237 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  All that an object is known by, to be changed by hand: its colours, the things nearby, and the
+  limits. The numbers are filled in from its samples. It is in the form of a step, and beside the
+  picture where the object is chosen.
+*)
+unit IDEFlowKnown
+
+interface
+{$hints off}
+import 'system/ui.xpr' as *
+import 'ide/host.xpr' as *
+import 'simba/flowchart.xpr' as *
+import 'simba/flowobject.xpr' as *
+import 'simba/objects.xpr' as Objects
+import 'simba/types.xpr' as Simba
+
+type
+  TFieldProc = lambda(String, String)
+  TSamplesProc = lambda(): array of Objects::TObjectShot
+
+  TKnownPanel = class
+    var Step: TFlowStep
+    var OnField: TFieldProc             // a field gets this value
+    var OnAgain: TUIJob                 // and the panel has to be made again
+    var Samples: TSamplesProc
+
+    constructor Create(s: TFlowStep; field: TFieldProc; again: TUIJob; samples: TSamplesProc)
+      self.Step := s
+      self.OnField := field
+      self.OnAgain := again
+      self.Samples := samples
+
+    func Rows(): array of TWidget
+
+    // These change the step at once, and tell about the field afterwards
+    func Told_(field: String)
+      self.OnField(field, self.Step[field])
+    func Number_(value: Double; hint: String; width: Int; done: lambda(Double)): TInput
+    func Colour_(color: Int; says: String): TRow
+    func Guide_(which: Int): TWidget
+    func Nearby_(which: Int): TWidget
+    func Limit_(name, title, tip: String): TWidget
+    func Line_(title, field: String; tip: String): TWidget
+
+// The pictures of the samples that a step has
+func SamplesOf(chart: TFlowChart; s: TFlowStep): array of Objects::TObjectShot
+func SampleBoxes(s: TFlowStep): array of TArea
+func BoxFrom(a: TArea): Simba::TBox
+
+implementation
+{$hints off}
+
+func BoxFrom(a: TArea): Simba::TBox
+  return [a.X1, a.Y1, a.X2, a.Y2]
+
+func SampleBoxes(s: TFlowStep): array of TArea
+  for var one in FlowParts(s['look.sampled'], '|') do
+    var p := FlowParts(one, ',')
+    if p.Len() != 4 then continue
+    var a: TArea := [Int32(StrToInt(p[0], 0)), Int32(StrToInt(p[1], 0)), Int32(StrToInt(p[2], 0)), Int32(StrToInt(p[3], 0))]
+    Result.Append(a)
+
+func SamplesOf(chart: TFlowChart; s: TFlowStep): array of Objects::TObjectShot
+  var names := FlowParts(s['look.samples'], '|')
+  var areas := SampleBoxes(s)
+  func Add(data: String; a: TArea; whole: Bool)
+    if data = '' then return
+    var shot := ShotFromText(data)
+    if whole then a := [0, 0, shot.Width - 1, shot.Height - 1]
+    var one: Objects::TObjectShot
+    one.Seen := Objects::SeenPixels(shot.Pixels, shot.Width, shot.Height)
+    one.Boxes += BoxFrom(a)
+    Result += one
+  if s['look.samples'] != '' then
+    for(var i := 0; i < Min(names.Len(), areas.Len()); i += 1) do Add(chart.Picture(names[i]), areas[i], False)
+  elif s['look.picture'] != '' then
+    // of before there were samples: only the object itself
+    var none: TArea
+    Add(chart.Picture(FlowParts(s['look.picture'], '|')[0]), none, True)
+
+func Short_(x: Double): String
+  return if(x >= 1e9) '' else FlowText(Round(x * 10) / 10.0)
+
+func TKnownPanel.Number_(value: Double; hint: String; width: Int; done: lambda(Double)): TInput
+  return Input(Short_(value)).Hint(hint).OnChange(lambda(text: String)
+    done(if(text = '') -1.0 else FlowNumber(text, 0))).Css('width: ' + width.ToStr())
+
+func TKnownPanel.Colour_(color: Int; says: String): TRow
+  var img := new TImage(22, 22)
+  img.Canvas.RoundRect(0, 0, 22, 22, 4, TColor(SwapRed(color)))
+  return Row([Picture(img), Text(says).Grow()]).Css('gap: 8; align: center')
+
+func TKnownPanel.Guide_(which: Int): TWidget
+  var s := self.Step
+  var c := PartFrom(s, 'look.guides', which)
+  var many := Int(Round(FlowNumber(s['look.many'], 1)))
+  var img := new TImage(22, 22)
+  img.Canvas.RoundRect(0, 0, 22, 22, 4, TColor(SwapRed(Int(c.Color.Color))))
+  var top := Row([Check('', c.Used).OnChange(lambda(yes: Bool)
+      var now := PartFrom(s, 'look.guides', which)
+      now.Used := yes
+      PutPart(s, 'look.guides', which, now)
+      self.Told_('look.guides')
+      self.OnAgain()).Tip('A match has to have this colour'), Picture(img),
+    Text(if(c.Seen < many) 'In ' + c.Seen.ToStr() + ' of ' + many.ToStr() + ' samples' else if(c.Used) 'Required' else 'Not used').Style(if(c.Used) '' else 'muted').Grow()]).Css('gap: 6; align: center')
+  if not c.Used then return top
+  top.Add(IconButton('search', 'Make this the main colour. The one that is it now takes this place').OnClick(lambda()
+    SwapOwn(s, which, self.Samples())
+    self.Told_('look.color')
+    self.OnAgain()))
+  var low := Row([Text('Tolerance').Style('muted'), self.Number_(c.Color.Tolerance, '0', 54, lambda(x: Double)
+    var now := PartFrom(s, 'look.guides', which)
+    now.Color.Tolerance := Single(Max(0.0, x))
+    PutPart(s, 'look.guides', which, now)
+    self.Told_('look.guides'))]).Css('gap: 6; align: center; pad: 0 0 0 28')
+  low.Add(Text('min').Style('muted'))
+  low.Add(self.Number_(c.Least, '1', 54, lambda(x: Double)
+    var now := PartFrom(s, 'look.guides', which)
+    now.Least := Int32(Max(1, Round(x)))
+    PutPart(s, 'look.guides', which, now)
+    self.Told_('look.guides')))
+  low.Add(Text('px').Style('muted'))
+  return Column([top, low]).Css('gap: 4; align: stretch')
+
+func TKnownPanel.Nearby_(which: Int): TWidget
+  var s := self.Step
+  var c := PartFrom(s, 'look.anchors', which)
+  var used := c.Used
+  var img := new TImage(22, 22)
+  img.Canvas.RoundRect(0, 0, 22, 22, 4, TColor(SwapRed(Int(c.Color.Color))))
+  var top := Row([Check('', used).OnChange(lambda(yes: Bool)
+      var now := PartFrom(s, 'look.anchors', which)
+      now.Used := yes
+      PutPart(s, 'look.anchors', which, now)
+      self.Told_('look.anchors')
+      self.OnAgain()),
+    Picture(img), Text((if(used) 'Was ' else 'A suggestion, ') + Int(Round(c.Far)).ToStr() + ' px away').Style(if(used) '' else 'muted').Grow(),
+    IconButton('close', 'Take it off the list').OnClick(lambda()
+      DropPart(s, 'look.anchors', which)
+      self.Told_('look.anchors')
+      self.OnAgain())]).Css('gap: 6; align: center')
+  if not used then return top
+  func Part_(value: Double; hint: String; put: lambda(ref Objects::TObjectColor, Double)): TInput
+    return self.Number_(value, hint, 54, lambda(x: Double)
+      var now := PartFrom(s, 'look.anchors', which)
+      put(now, x)
+      PutPart(s, 'look.anchors', which, now)
+      self.Told_('look.anchors'))
+  return Column([top,
+    Row([Text('Radius').Style('muted'), Part_(c.Nearest, '0', lambda(ref o: Objects::TObjectColor; x: Double)
+        o.Nearest := Max(0.0, x)),
+      Text('to').Style('muted'), Part_(c.Farthest, 'any', lambda(ref o: Objects::TObjectColor; x: Double)
+        o.Farthest := if(x < 0) 1e9 else x), Text('px').Style('muted')]).Css('gap: 6; align: center; pad: 0 0 0 28'),
+    Row([Text('Tolerance').Style('muted'), Part_(c.Color.Tolerance, '0', lambda(ref o: Objects::TObjectColor; x: Double)
+        o.Color.Tolerance := Single(Max(0.0, x))),
+      Text('min').Style('muted'), Part_(c.Least, '1', lambda(ref o: Objects::TObjectColor; x: Double)
+        o.Least := Int32(Max(1, Round(x)))), Text('px').Style('muted')]).Css('gap: 6; align: center; pad: 0 0 0 28')
+  ]).Css('gap: 4; align: stretch')
+
+func TKnownPanel.Limit_(name, title, tip: String): TWidget
+  var s := self.Step
+  var l := LimitFrom(s, name)
+  var from := self.Number_(l.Least, '0', 62, lambda(x: Double)
+    var now := LimitFrom(s, name)
+    now.Least := Max(0.0, x)
+    PutLimit(s, name, now)
+    self.Told_('look.limits'))
+  var to_ := self.Number_(l.Most, 'any', 62, lambda(x: Double)
+    var now := LimitFrom(s, name)
+    now.Most := if(x < 0) 1e9 else x
+    PutLimit(s, name, now)
+    self.Told_('look.limits'))
+  from.Enabled := l.Used
+  to_.Enabled := l.Used
+  return Row([Check(title, l.Used).OnChange(lambda(yes: Bool)
+      var now := LimitFrom(s, name)
+      now.Used := yes
+      PutLimit(s, name, now)
+      from.Enabled := yes
+      to_.Enabled := yes
+      self.Told_('look.limits')).Tip(tip).Grow(),
+    from, Text('to').Style('muted'), to_]).Css('gap: 6; align: center')
+
+func TKnownPanel.Line_(title, field: String; tip: String): TWidget
+  return Row([Text(title).Style('muted').Tip(tip).Grow(), self.Number_(FlowNumber(self.Step[field], 0), '0', 62, lambda(x: Double)
+    self.OnField(field, FlowText(Max(0.0, x))))]).Css('gap: 6; align: center')
+
+func TKnownPanel.Rows(): array of TWidget
+  var s := self.Step
+  var many := Int(Round(FlowNumber(s['look.many'], 1)))
+  func Part_(title: String; all: array of TWidget): TWidget
+    var list: array of TWidget := [Text(title).Style('heading')]
+    for var w in all do list.Append(w)
+    return Column(list).Css('gap: 8; align: stretch')
+
+  // its colours
+  var colors: array of TWidget
+  colors.Append(self.Colour_(StrToInt(s['look.color'], 0), 'Main colour'))
+  colors.Append(Row([Text('Tolerance').Style('muted'), self.Number_(FlowNumber(s['look.tolerance'], 0), '0', 54, lambda(x: Double)
+    self.OnField('look.tolerance', FlowText(Max(0.0, x))))]).Css('gap: 6; align: center; pad: 0 0 0 28'))
+  for(var i := 0; i < PartCount(s, 'look.guides'); i += 1) do
+    colors.Append(self.Guide_(i))
+  Result.Append(Part_('Colours', colors))
+
+  // the limits
+  var limits: array of TWidget
+  limits.Append(self.Limit_('pixels', 'TPA size', 'Pixels of the main colour in one cluster'))
+  limits.Append(self.Limit_('short', 'Short side', 'Of the smallest rotated rectangle around the cluster (MinAreaRect)'))
+  limits.Append(self.Limit_('long', 'Long side', 'Of the smallest rotated rectangle around the cluster (MinAreaRect)'))
+  limits.Append(self.Limit_('dense', 'Density %', 'Pixels of the cluster by the area of its convex hull'))
+  limits.Append(self.Limit_('ratio', 'Side ratio', 'Long side divided by short side. It stays the same when the object is further away'))
+  limits.Append(self.Line_('Cluster distance', 'look.gap', 'Pixels of the main colour that are this near to each other are one cluster'))
+  limits.Append(self.Line_('Min cluster size', 'look.least', 'Clusters with fewer pixels are dropped before all else'))
+  limits.Append(Button(if(many > 1) 'Fill in from the ' + many.ToStr() + ' samples' else 'Fill in from the sample').Icon('refresh').Tip('All numbers as they were in the beginning, for the colours that it has now').OnClick(lambda()
+    Retune(s, self.Samples())
+    self.Told_('look.limits')
+    self.OnAgain()))
+  Result.Append(Part_('Filters', limits))
+
+  // the things nearby
+  var near: array of TWidget
+  var used := 0
+  var ways := ['first', 'after', 'no']
+  for(var i := 0; i < PartCount(s, 'look.anchors'); i += 1) do
+    if PartFrom(s, 'look.anchors', i).Used then used += 1
+    near.Append(self.Nearby_(i))
+  if near.Len() = 0 then near.Append(Text('None yet. Point at them in the picture.').Style('hint'))
+  if used > 0 then
+    var way := if(s['look.nearby'] = 'must') 1 else Max(0, ways.IndexOf(s['look.nearby']))
+    near.Append(Select(['Search only within their radius', 'Find the object, then check for them', 'Off'], way).OnChange(lambda(i: Int)
+      self.OnField('look.nearby', ways[i])))
+  if used > 1 then
+    near.Append(Select(['All of them have to match', 'Any one of them is enough'], if(s['look.together'] = 'one') 1 else 0).OnChange(lambda(i: Int)
+      self.OnField('look.together', if(i = 1) 'one' else 'all')))
+  Result.Append(Part_('Nearby objects', near))

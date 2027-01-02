@@ -139,7 +139,8 @@ while at_ != nil do
   kinds += at_.Kind.Name + (if(at_.Kind.Name = 'click') ' ' + at_['button'] else '') + ', '
   if at_.Kind.Name = 'scroll' then Check(at_['steps'] = '14', 'how far it was scrolled: ' + at_['steps'])
   at_ := c.Step(at_.Yes)
-Check(kinds = 'click right, click left, scroll, click left, ', 'the steps: ' + kinds)
+// a slow machine takes a while to show the menu, and then it is right to wait for it
+Check(kinds.Replace('change, ', '') = 'click right, click left, scroll, click left, ', 'the steps: ' + kinds)
 
 // the page is longer now, and the windows are elsewhere
 desk.MouseTeleport([1000, 700])

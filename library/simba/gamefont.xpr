@@ -93,5 +93,5 @@ func GameFont(): TPixelFont
 // The letters have one colour, but what is behind them can shine through, and so can a
 // picture that was packed. A shadow is seldom all black
 func GameOCR(): TPixelOCR
-  Result.Tolerance := 6
+  Result.Tolerance := 85//6
   Result.ShadowTolerance := 65

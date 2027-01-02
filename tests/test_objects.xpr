@@ -1,0 +1,229 @@
+// LearnObject: what sets a thing apart from the rest of the picture, what else is in it, and
+// what is near it. The ground is rough, and there are others that have some of its colours
+{$hints off}
+import 'check.xpr' as *
+import 'simba/objects.xpr' as *
+
+// what is drawn is never one colour in a game
+func Rough(img: TImage; b: TBox; r, g, c: Int; much: Int)
+  for(var y: Int := b.Y1; y <= b.Y2; y += 1) do
+    for(var x: Int := b.X1; x <= b.X2; x += 1) do
+      var n := Random(0, much * 2) - much
+      if img.InImage(Int32(x), Int32(y)) then img.P.Pixels[y * img.Width + x] := UInt32($FF000000 or (Max(0, Min(255, r + n)) shl 16) or (Max(0, Min(255, g + n)) shl 8) or Max(0, Min(255, c + n)))
+
+func Ground(w, h: Int32): TImage
+  Result := new TImage(w, h)
+  Rough(Result, Result.Bounds(), 70, 105, 50, 14)
+  // a path, and stones of a dark grey
+  Rough(Result, [0, h div 2 - 20, w - 1, h div 2 + 20], 120, 95, 60, 12)
+  for(var i: Int32 := 0; i < 6; i += 1) do Rough(Result, Box([60 + i * (w div 6), h - 40], 14, 10), 95, 95, 98, 10)
+
+// a silver frame with wood in it, and a small blue gem
+func Shrine(img: TImage; x, y: Int32; gem: Bool = True; wood: Bool = True)
+  Rough(img, Box([x, y], 22, 28), 190, 193, 200, 12)
+  if wood then Rough(img, Box([x, y], 17, 23), 110, 62, 30, 10)
+  else Rough(img, Box([x, y], 17, 23), 70, 105, 50, 14)
+  if gem then Rough(img, Box([x, y], 5, 5), 40, 70, 210, 10)
+
+func Flag(img: TImage; x, y: Int32)
+  Rough(img, [x, y, x + 2, y + 40], 60, 40, 25, 6)
+  Rough(img, [x + 3, y, x + 26, y + 14], 215, 30, 35, 8)
+
+func Seen(img: TImage): TSeenPixels
+  return SeenPixels(img.P.Pixels, img.Width, img.Height)
+
+func Says(all: array of TSeenObject): String
+  Result := ''
+  for var f in all do Result += '(' + f.Box.Center.X.ToStr() + ',' + f.Box.Center.Y.ToStr() + ' ' + Round(f.Match * 100).ToStr() + '%) '
+
+RandSeed := 4711
+var img := Ground(800, 600)
+Shrine(img, 300, 180)
+Flag(img, 360, 130)
+var watch := MarkTime()
+var s := Seen(img)
+// the box of a user is never exact
+var thing := LearnObject(s, [274, 147, 327, 213])
+print 'learned in', Round(MarkTime() - watch), 'ms'
+Check(thing != nil, 'something sets it apart')
+var c := thing.Own[0].Color
+print 'own', c.Color.ToRGB().R, c.Color.ToRGB().G, c.Color.ToRGB().B, c.Tolerance, c.ColorSpace, thing.Own[0].Count, 'gap', thing.Gap
+for var g in thing.Guides do print 'guide', g.Color.Color.ToRGB().R, g.Color.Color.ToRGB().G, g.Color.Color.ToRGB().B, g.Color.Tolerance, g.Count
+for var a in thing.Anchors do print 'anchor', a.Color.Color.ToRGB().R, a.Color.Color.ToRGB().G, a.Color.Color.ToRGB().B, a.Count, a.Far
+
+func Has(all: array of TObjectColor; r, g, b: Int): Bool
+  for var o in all do
+    var p := o.Color.Color.ToRGB()
+    if (Abs(Int(p.R) - r) < 30) and (Abs(Int(p.G) - g) < 30) and (Abs(Int(p.B) - b) < 30) then return True
+  return False
+// the ground is the most common colour in the box if the box is large, and never the one
+Check(not Has(thing.Own, 70, 105, 50) and not Has(thing.Guides, 70, 105, 50), 'the ground is no colour of it')
+Check((Has(thing.Own, 190, 193, 200) or Has(thing.Guides, 190, 193, 200)), 'the silver is')
+Check((Has(thing.Own, 110, 62, 30) or Has(thing.Guides, 110, 62, 30)), 'and the wood')
+Check((Has(thing.Own, 40, 70, 210) or Has(thing.Guides, 40, 70, 210)), 'and the gem')
+Check((thing.Anchors.Len() = 1) and Has(thing.Anchors, 215, 30, 35), 'the flag is what is easy to see near it')
+
+// at another place, with things that have some of its colours
+img := Ground(800, 600)
+Shrine(img, 560, 420)
+Flag(img, 500, 380)
+Shrine(img, 120, 120, False, False)
+Rough(img, [350, 60, 460, 64], 190, 193, 200, 12)
+Rough(img, Box([650, 120], 25, 25), 110, 62, 30, 10)
+Rough(img, Box([250, 480], 25, 25), 40, 70, 210, 10)
+s := Seen(img)
+watch := MarkTime()
+var found := thing.Find(s)
+print 'found in', Round(MarkTime() - watch), 'ms:', Says(found)
+Check((found.Len() > 0) and (found[0].Box.Center.DistanceTo([560, 420]) < 8), 'found where it is now')
+Check(found[0].Match > 0.85, 'and it is sure of it')
+Check(Box([560, 420], 22, 28).Contains(found[0].Spot), 'the spot is on it')
+for(var i := 1; i < found.Len(); i += 1) do Check(found[i].Match < 0.6, 'the others are not taken for it')
+
+// two that are the same, and it is told which one by the flag
+img := Ground(800, 600)
+Shrine(img, 150, 150)
+Shrine(img, 600, 400)
+Flag(img, 650, 440)
+s := Seen(img)
+Check(not thing.Anchors[0].Used, 'the flag is a suggestion')
+Check(thing.Find(s).Len() = 2, 'so both are found: ' + Says(thing.Find(s)))
+thing.Anchors[0].Used := True
+var gone: array of TSeenObject
+func Whys(): String
+  Result := ''
+  for var f in gone do Result += f.Why + ', '
+for var way in [ENearby.First, ENearby.After] do
+  thing.Nearby := way
+  found := thing.Sift(s, True, gone)
+  Check((found.Len() = 1) and (found[0].Box.Center.X > 500), 'only the one at the flag: ' + Says(found))
+  // around the flag there is only one. Else the other one was seen, and turned down
+  Check(Whys().Contains('nearby') = (way = ENearby.After), 'the other one is ' + (if(way = ENearby.First) 'not looked at: ' else 'turned down: ') + Whys())
+  // the radius is what it is set to
+  var far := thing.Anchors[0].Farthest
+  thing.Anchors[0].Farthest := 20
+  Check(thing.Find(s).Len() = 0, 'none is that near to it')
+  thing.Anchors[0].Farthest := 2000
+  Check(thing.Find(s).Len() = 2, 'both are this near to it')
+  thing.Anchors[0].Farthest := far
+thing.Nearby := ENearby.No
+Check(thing.Find(s).Len() = 2, 'both, if the flag is not looked for')
+
+// something nearby that is chosen by hand, and one of the two is enough
+Rough(img, [120, 210, 135, 225], 235, 200, 30, 6)
+s := Seen(img)
+var lamp: TObjectColor
+Check(LearnNearby(s, [124, 117, 177, 183], [116, 206, 139, 229], lamp), 'a lamp that was pointed at')
+Check((lamp.Used) and (Abs(lamp.Far - 71) < 6) and (lamp.Farthest > 80) and (lamp.Farthest < 130), 'with how far it is: ' + lamp.Far.ToStr())
+Check(not LearnNearby(s, [124, 117, 177, 183], [20, 20, 60, 60], lamp), 'the ground is nothing to point at')
+thing.Anchors.Append(lamp)
+for var way in [ENearby.First, ENearby.After] do
+  thing.Nearby := way
+  thing.AnyOne := False
+  Check(thing.Find(s).Len() = 0, 'none has both of them')
+  thing.AnyOne := True
+  Check(thing.Find(s).Len() = 2, 'each has one of them: ' + Says(thing.Find(s)))
+thing.Anchors.Delete(1)
+thing.AnyOne := False
+thing.Nearby := ENearby.First
+// no flag at all
+img := Ground(800, 600)
+Shrine(img, 150, 150)
+s := Seen(img)
+Check(thing.Find(s).Len() = 0, 'none, without the flag')
+Check(thing.Find(s, False).Len() = 1, 'but a part of the screen says nothing about it')
+thing.Nearby := ENearby.No
+
+// all of its colours have to be there
+img := Ground(800, 600)
+Shrine(img, 150, 150)
+Shrine(img, 600, 400, False)
+s := Seen(img)
+Check(thing.Guides.Len() = 2, 'the silver and the gem')
+found := thing.Sift(s, True, gone)
+Check((found.Len() = 1) and (found[0].Box.Center.X < 200), 'one has no gem, so it is not one: ' + Says(found) + Whys())
+for(var i := 0; i < thing.Guides.Len(); i += 1) do
+  if thing.Guides[i].Color.Color.ToRGB().R < 90 then thing.Guides[i].Used := False
+found := thing.Find(s)
+Check((found.Len() = 2) , 'unless the gem is not used: ' + Says(found))
+for(var i := 0; i < thing.Guides.Len(); i += 1) do thing.Guides[i].Used := True
+
+// limits: what a sample has is filled in, and each of them counts when it is used
+img := Ground(800, 600)
+Shrine(img, 150, 150)
+s := Seen(img)
+for var name in LIMITS do
+  var l := thing.Limit(name)
+  Check(not l.Used and (l.Least < l.Most) and (l.Most > 0), name + ' is filled in and not used: ' + l.Least.ToStr() + ' - ' + l.Most.ToStr())
+for var name in LIMITS do
+  var l := thing.Limit(name)
+  l.Used := True
+  thing.SetLimit(name, l)
+Check(thing.Find(s).Len() >= 1, 'it is within its own limits: ' + Says(thing.Sift(s, True, gone)) + Whys())
+for var name in LIMITS do
+  var was := thing.Limit(name)
+  var l := was
+  l.Least := was.Most + 1
+  l.Most := was.Most + 100
+  thing.SetLimit(name, l)
+  found := thing.Sift(s, True, gone)
+  Check((found.Len() = 0) and (gone.Len() > 0) and (gone[0].Why != ''), 'and not within others, for ' + name + ': ' + Whys())
+  was.Used := False
+  thing.SetLimit(name, was)
+
+// more samples of it, of another size and in another light
+var shots: array of TObjectShot
+func Sample(more: Int32; light: Int)
+  ref shots
+  var pic := Ground(400, 300)
+  Rough(pic, Box([200, 90], 22 + more, 28 + more), 190 + light, 193 + light, 200 + light, 12)
+  Rough(pic, Box([200, 90], 17 + more, 23 + more), 110 + light, 62 + light, 30 + light, 10)
+  Rough(pic, Box([200, 90], 5, 5), 40 + light, 70 + light, 210 + light, 10)
+  var boxes: array of TBox := [Box([200, 90], 25 + more, 31 + more)]
+  shots += ObjectShot(Seen(pic), boxes)
+Sample(0, 0)
+var one := LearnObject(shots)
+Sample(8, 20)
+Sample(16, -20)
+Sample(4, 10)
+watch := MarkTime()
+var tuned := LearnObject(shots)
+print 'four samples in', Round(MarkTime() - watch), 'ms'
+Check((tuned != nil) and (tuned.Samples = 4) and (one.Samples = 1), 'it knows how many samples it has')
+print 'long side', one.Long.Least, one.Long.Most, 'and', tuned.Long.Least, tuned.Long.Most
+Check((tuned.Long.Most > one.Long.Most) and (tuned.Long.Least >= one.Long.Least), 'the limits are those of all samples')
+for var name in LIMITS do
+  var l := tuned.Limit(name)
+  l.Used := True
+  tuned.SetLimit(name, l)
+for var shot in shots do
+  var at_ := shot.Seen
+  found := tuned.Sift(at_, True, gone)
+  Check((found.Len() > 0) and (found[0].Match > 0.7), 'each sample is found with all limits on: ' + Says(found) + Whys())
+// half of it is hidden, and it is a little darker
+img := Ground(800, 600)
+Shrine(img, 400, 150)
+Rough(img, [360, 165, 440, 190], 70, 105, 50, 14)
+s := Seen(img)
+found := thing.Find(s)
+Check((found.Len() > 0) and (found[0].Match > 0.6), 'found when a part of it is hidden: ' + Says(found))
+// it is gone
+img := Ground(800, 600)
+s := Seen(img)
+found := thing.Find(s)
+Check((found.Len() = 0) or (found[0].Match < 0.6), 'not found where there is none: ' + Says(found))
+// the icon in the title of a window is easy to see too, but does not come along
+img := Ground(800, 600)
+Rough(img, [0, 0, 799, 30], 243, 243, 243, 0)
+Rough(img, [20, 8, 35, 23], 240, 80, 48, 0)
+Shrine(img, 100, 100)
+Flag(img, 160, 60)
+s := Seen(img)
+Check(LearnObject(s, [74, 67, 127, 133]).Anchors.Len() = 2, 'the flag and the icon')
+thing := LearnObject(s, [74, 67, 127, 133], [0, 31, 799, 599])
+Check((thing.Anchors.Len() = 1) and Has(thing.Anchors, 215, 30, 35), 'only the flag, without the title')
+img := Ground(800, 600)
+s := Seen(img)
+// only ground in the box
+Check(LearnObject(s, [100, 100, 150, 150]) = nil, 'the ground has nothing of its own')
+Done()

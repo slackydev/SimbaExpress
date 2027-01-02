@@ -8,6 +8,7 @@ unit Shapes
 interface
 {$hints off}
 {$jit max}
+{$inline on}
 import 'simba/types.xpr' as *
 
 // -- numbers and lines ------------------------------------------------------------
@@ -23,53 +24,71 @@ func Distance(x1, y1, x2, y2: Double; algo: EDistanceAlgo = EDistanceAlgo.EUCLID
 func Distance(p1, p2: TPoint; algo: EDistanceAlgo = EDistanceAlgo.EUCLIDEAN): Double
   return Distance(Double(p1.X), Double(p1.Y), Double(p2.X), Double(p2.Y), algo)
 
+@inline
 func Modulo(x, y: Int32): Int32
   Result := x - (x div y) * y
   if (Result != 0) and ((Result < 0) != (y < 0)) then Result += y
 
+@inline
 func Modulo(x, y: Double): Double
   return x - Floor(x / y) * y
 
+@inline
 func RadNormalize(rad: Double): Double
   return Modulo(rad, PI * 2)
 
 // how far it is from a to b, the short way: negative to the left
+@inline
 func DeltaAngle(degreesA, degreesB: Double; r: Double = 360): Double
   return Modulo(degreesA - degreesB + r / 2, r) - r / 2
 
+@inline
 func NextPower2(n: Int64): Int64
   Result := 1
   while Result < n do Result *= 2
 
+@inline
 func CrossProduct(r, p, q: TPoint): Int64
   return Int64(p.X - r.X) * (q.Y - r.Y) - Int64(p.Y - r.Y) * (q.X - r.X)
 
+@inline
 func CrossProduct(rx, ry, px, py, qx, qy: Double): Double
   return (px - rx) * (qy - ry) - (py - ry) * (qx - rx)
 
+@inline
 func Point(x, y: Int32): TPoint
   return [x, y]
 
+@inline
 func Box(x1, y1, x2, y2: Int32): TBox
   return [x1, y1, x2, y2]
 
+@inline
 func Box(mid: TPoint; xRad, yRad: Int32): TBox
   return [mid.X - xRad, mid.Y - yRad, mid.X + xRad, mid.Y + yRad]
 
+@inline
 operator + (l, r: TPoint): TPoint
   return Point(l.X + r.X, l.Y + r.Y)
+@inline
 operator - (l, r: TPoint): TPoint
   return Point(l.X - r.X, l.Y - r.Y)
+@inline
 operator * (l: TPoint; r: Double): TPoint
   return Point(Int32(Round(l.X * r)), Int32(Round(l.Y * r)))
+@inline
 operator = (l, r: TPoint): Bool
   return (l.X = r.X) and (l.Y = r.Y)
+@inline
 operator != (l, r: TPoint): Bool
   return (l.X != r.X) or (l.Y != r.Y)
+@inline
 operator = (l, r: TBox): Bool
   return (l.X1 = r.X1) and (l.Y1 = r.Y1) and (l.X2 = r.X2) and (l.Y2 = r.Y2)
+@inline
 operator != (l, r: TBox): Bool
   return not (l = r)
+@inline
 operator = (l, r: TQuad): Bool
   return (l.Top = r.Top) and (l.Right = r.Right) and (l.Bottom = r.Bottom) and (l.Left = r.Left)
 
@@ -84,10 +103,12 @@ func LinesIntersect(p1, p2, q1, q2: TPoint; ref place: TPoint): Bool
   place := Point(Int32(Round(p1.X + s * d1.X)), Int32(Round(p1.Y + s * d1.Y)))
   return True
 
+@inline
 func LinesIntersect(p1, p2, q1, q2: TPoint): Bool
   var spot: TPoint
   return LinesIntersect(p1, p2, q1, q2, spot)
 
+@inline
 func DistToLine(p, p1, p2: TPoint; ref nearest: TPoint): Double
   var dx := Double(p2.X - p1.X)
   var dy := Double(p2.Y - p1.Y)
@@ -96,6 +117,7 @@ func DistToLine(p, p1, p2: TPoint; ref nearest: TPoint): Double
   nearest := Point(Int32(Round(p1.X + t * dx)), Int32(Round(p1.Y + t * dy)))
   return Distance(Double(p.X), Double(p.Y), p1.X + t * dx, p1.Y + t * dy)
 
+@inline
 func DistToLine(p, p1, p2: TPoint): Double
   var spot: TPoint
   return DistToLine(p, p1, p2, spot)
@@ -103,6 +125,7 @@ func DistToLine(p, p1, p2: TPoint): Double
 // -- random numbers ---------------------------------------------------------------
 
 // about Mean, by Box and Muller
+@inline
 func GaussRand(mean, dev: Double): Double
   return mean + dev * Sqrt(-2 * Ln(1 - Random())) * Cos(2 * PI * Random())
 
@@ -131,9 +154,11 @@ func RandomMean(lo, hi: Int64): Int64
 func TPoint.Create(x, y: Int32): TPoint
   return [x, y]
 
+@inline
 func TPoint.DistanceTo(other: TPoint): Double
   return Hypot(Double(self.X) - other.X, Double(self.Y) - other.Y)
 
+@inline
 func TPoint.Rotate(radians: Double; center: TPoint): TPoint
   var s := Sin(radians)
   var c := Cos(radians)
@@ -141,19 +166,25 @@ func TPoint.Rotate(radians: Double; center: TPoint): TPoint
   var y := Double(self.Y - center.Y)
   return Point(Int32(Round(center.X + c * x - s * y)), Int32(Round(center.Y + s * x + c * y)))
 
+@inline
 func TPoint.Magnitude(): Double
   return Hypot(Double(self.X), Double(self.Y))
 
+@inline
 func TPoint.AngleBetween(other: TPoint): Double
   return DegNormalize(RadToDeg(ArcTan2(Double(other.Y - self.Y), Double(other.X - self.X))) + 90)
 
+@inline
 func TPoint.Offset(x, y: Int32): TPoint
   return Point(self.X + x, self.Y + y)
+@inline
 func TPoint.Offset(p: TPoint): TPoint
   return Point(self.X + p.X, self.Y + p.Y)
 
+@inline
 func TPoint.Random(min_, max_: Int32): TPoint
   return Point(self.X + Int32(RandInt(min_, max_)), self.Y + Int32(RandInt(min_, max_)))
+@inline
 func TPoint.Random(value: Int32): TPoint
   return self.Random(-value, value)
 

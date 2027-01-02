@@ -73,6 +73,8 @@ told += recorder.ReadString()
 if not FileExists(CHART) then
   print told
   game.Terminate()
+  Check(False, 'there is a chart')
+  Done()
 var c := new TFlowChart()
 c.Load(FileRead(CHART))
 var click, times: TFlowStep
@@ -81,8 +83,14 @@ for var s in c.Steps do
   if s.Kind.Name = 'times' then times := s
 Check(CountOf('rock') = 3, 'three rocks were clicked while recording')
 Check((c.Steps.Len() = 3) and (click != nil) and (times != nil), 'three clicks are one step that is done three times')
+if (click = nil) or (times = nil) then
+  // its window would cover those of the next test
+  print told
+  for var s in c.Steps do print s.Kind.Name, s['look.kind'], s['look.color'], s['look.says'], s['as.colour.color'], s['as.colour.tolerance'], s['as.at']
+  game.Terminate()
+  Done()
 if (c.Steps.Len() != 3) or (click['look.says'] = '') then
-  for var s in c.Steps do print s.Kind.Name, s['look.kind'], s['look.color'], s['look.says'], s['look.saysin'], s['look.short'], s['look.long'], s['look.dense']
+  for var s in c.Steps do print s.Kind.Name, s['look.kind'], s['look.color'], s['look.says'], s['as.colour.color'], s['as.colour.tolerance'], s['as.at'], s['look.saysin'], s['look.short'], s['look.long'], s['look.dense']
   print told
 Check(click['look.kind'] = 'colour', 'it is known by its colour')
 Check(click['look.says'] = 'Mine Rocks', 'what the game says about it was read: ' + click['look.says'])

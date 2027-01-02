@@ -1,0 +1,191 @@
+(*
+  SimbaExpress - Copyright (c) 2026, Jarl K. Holta. Apache License 2.0.
+
+  The preview: the screen as it was a moment ago, with what the steps of a "For each" or of a
+  group find in it. A step at the left shows what is left after it, in green, and what was
+  turned down on the way, in red. A click on a thing says how large it is.
+*)
+unit IDEFlowSee
+
+interface
+{$hints off}
+import 'system/ui/world.xpr' as *
+import 'system/ui/text.xpr' as *
+import 'system/ui/controls.xpr' as *
+import 'system/ui/layout.xpr' as *
+import 'ide/host.xpr' as *
+import 'ide/flowrow.xpr' as *
+import 'ide/flowsift.xpr' as *
+import 'simba/flowchart.xpr' as *
+{$jit max}
+
+const GOOD: TColor := $30D070
+const BAD: TColor := $F05048
+
+type
+  TSiftedProc = lambda(TSifted)
+  TSecondsProc = lambda(Double)
+
+  TFlowSee = class
+    var win: TWindow
+    var Row: TFlowRow
+    var Found: TSifting
+    var Picked: TSifted                 // the thing that was clicked
+    var OnStep: TRowProc                // another step was clicked
+    var OnSize: TSiftedProc             // things have to be as large as this one
+    var OnShoot: TSecondsProc           // the screen is to be taken again, after so many seconds
+    private var FChart: TFlowChart
+    private var FView: TImageView
+    private var FShot: TShot
+    private var FMouse, FAt: TPlace
+    private var FWhole, FWait: Int
+    private var FHint, FTold: TText
+    private var FSize: TButton
+    private var FDropped: TCheck
+    private var FName: TText
+
+    constructor Create(chart: TFlowChart; owner: TFlowStep)
+      self.FChart := chart
+      self.Row := new TFlowRow(chart, owner)
+      self.Row.CanAdd := False
+      self.Row.OnPick := lambda(r: TFlowRow)
+        self.Look()
+        if self.OnStep != nil then self.OnStep(r)
+      self.FView := Canvas().OnDraw(addr(self.Pen)).OnPaintAbove(addr(self.PaintThings))
+      self.FView.Checks := False
+      self.FHint := Text('').Style('muted')
+      self.FTold := Text('').Style('muted')
+      self.FName := Text('').Style('heading')
+      self.FDropped := Check('What was turned down', True).OnChange(lambda(yes: Bool)
+        self.FView.Repaint())
+      self.FSize := Button('This is the right size').Icon('check').Tip('Things have to be about as large as this one').OnClick(lambda()
+        if (self.Picked != nil) and (self.OnSize != nil) then self.OnSize(self.Picked))
+      self.FSize.Enabled := False
+      self.win := Window('What it finds', 1100, 720)
+      self.win.Content(Column([
+        Row([Button('Look again').Icon('refresh').Style('primary').Tip('Takes the screen as it is now').OnClick(lambda()
+            self.Shoot(0)),
+          Button('In 3 seconds').Icon('clock').Tip('Time to put the mouse somewhere, or to open something').OnClick(lambda()
+            self.Shoot(3)),
+          Divider(), self.FDropped, Spacer(), self.FHint]).Style('toolbar'),
+        Row([
+          Column([self.FName, self.Row,
+            Text('Click a step to see what is left after it. The numbers are how many that is.').Style('hint'),
+            Spacer(), self.FTold, self.FSize]).Css('width: 270; pad: 10; gap: 8; align: stretch'),
+          self.FView.Grow()]).Css('align: stretch; gap: 0').Grow()]).Style('full'))
+
+    func Shoot(seconds: Double)
+      if self.OnShoot != nil then self.OnShoot(seconds)
+
+    // The screen, or the part of it that is at this place. whole is how large all of it is
+    func SetShot(shot: TShot; at_, mouse: TPlace; whole: Int)
+      self.FShot := shot
+      self.FAt := at_
+      self.FMouse := mouse
+      self.FWhole := whole
+      self.FView.Image := shot.ToImage()
+      self.Look()
+      self.win.After(300, addr(self.FView.ShowAll))
+
+    // These steps, up to the one with this id. Without one it is all of them
+    func Show(chart: TFlowChart; owner: TFlowStep; id: Int)
+      self.FChart := chart
+      self.Row.Chart := chart
+      self.Row.Owner := owner
+      self.Row.Picked := []
+      if id != 0 then self.Row.Picked.Append(id)
+      self.Row.Again()
+      self.Look()
+
+    // A field was changed: when the typing is over it looks again
+    func Soon()
+      self.FWait += 1
+      var mine := self.FWait
+      self.Row.Again()
+      self.win.After(250, lambda()
+        if mine = self.FWait then self.Look())
+
+    func Look()
+      var owner := self.Row.Owner
+      self.FName.Text := if(owner['name'] != '') owner['name'] else owner.Caption()
+      if self.FShot.Pixels.Len() = 0 then
+        self.FHint.Text := 'Press "Look again"'
+        return
+      var upto := owner.Row.High()
+      if self.Row.Picked.Len() > 0 then upto := self.Row.PlaceOf(self.Row.Picked[self.Row.Picked.High()])
+      if upto < 0 then upto := owner.Row.High()
+      try
+        self.Found := Sift(self.FChart, owner.Row, upto, self.FShot.Pixels, self.FShot.Width, self.FShot.Height, self.FAt.X, self.FAt.Y, self.FMouse.X, self.FMouse.Y, self.FWhole)
+      except on e: Exception do
+        self.Found := new TSifting()
+        self.Found.Reason := e.Message
+      self.Row.Counts := self.Found.Left
+      self.Row.Repaint()
+      var n := self.Found.Count()
+      self.FHint.Text := if(self.Found.Reason != '') self.Found.Reason else if(n = 0) 'Nothing is left' else if(n = 1) 'One thing, ' + self.Found.Marks.Len().ToStr() + ' pixels' else n.ToStr() + ' things'
+      self.Paint_()
+      self.Pick_(nil)
+
+    // What is left as it is, in green, and all else darker
+    func Paint_()
+      var shot := self.FShot
+      var img := self.FView.Image
+      var data: ^UInt32 := img.Sync().Data
+      for(var i := 0; i < shot.Pixels.Len(); i += 1) do
+        (data + i * 4)^ := $FF000000 or (((shot.Pixels[i] shr 1) and $7F7F7F) + $101010)
+      for var at_ in self.Found.Marks do
+        var c := shot.Pixels[at_]
+        (data + at_ * 4)^ := $FF000000 or (((c shr 1) and $7F7F7F) + $186820)
+      img.Touched()
+      self.FView.Repaint()
+
+    func Pick_(t: TSifted)
+      self.Picked := t
+      self.FSize.Enabled := t != nil
+      if t = nil then self.FTold.Text := 'Click a thing in the picture to see how large it is.'
+      else
+        var s := self.FChart.Step(t.Step)
+        self.FTold.Text := (t.Pixels.ToStr() + ' pixels' + Chr(10) + (t.X2 - t.X1 + 1).ToStr() + ' wide, ' + (t.Y2 - t.Y1 + 1).ToStr() + ' high' + Chr(10) +
+          'Sides ' + FlowText(Round(t.Size('short side'))) + ' and ' + FlowText(Round(t.Size('long side'))) + Chr(10) + FlowText(Round(t.Filled())) + '% filled' +
+          (if(t.Step = 0) '' else Chr(10) + 'Turned down by "' + (if(s = nil) '' else s.Caption()) + '": ' + t.What))
+      self.FView.Repaint()
+
+    func ThingAt(x, y: Double): TSifted
+      // the smallest one there
+      var least := 1e18
+      for var t in self.Found.Things do
+        if (t.Step != 0) and not self.FDropped.Checked then continue
+        if (x < t.X1) or (y < t.Y1) or (x > t.X2 + 1) or (y > t.Y2 + 1) then continue
+        var size := Double(t.X2 - t.X1 + 1) * (t.Y2 - t.Y1 + 1) * (if(t.Step = 0) 1 else 1000)
+        if size >= least then continue
+        least := size
+        Result := t
+
+    func Pen(p: TPenPoint)
+      if (p.Kind = EPen.Up) and (self.Found != nil) then self.Pick_(self.ThingAt(p.X, p.Y))
+
+    func PaintThings(c: TCanvas)
+      if self.Found = nil then return
+      var told := 0
+      var drawn := 0
+      var by := if(self.Row.Picked.Len() = 0) 0 else self.Row.Picked[self.Row.Picked.High()]
+      func Box_(t: TSifted)
+        var p := self.FView.FromWorld(t.X1, t.Y1)
+        var q := self.FView.FromWorld(t.X2 + 1, t.Y2 + 1)
+        if (q.x < 0) or (q.y < 0) or (p.x > self.FView.Width) or (p.y > self.FView.Height) then return
+        var here := t = self.Picked
+        if (t.Step != 0) and not here and (q.x - p.x < 4) and (q.y - p.y < 4) then return
+        drawn += 1
+        if drawn > 3000 then return
+        var color: TColor := if(t.Step = 0) GOOD else BAD
+        c.Rect(p.x - 1, p.y - 1, q.x - p.x + 2, q.y - p.y + 2, NO_COLOR, if((t.Step = 0) or (t.Step = by) or here) color else Fade(color, 0.45), if(here) 3 else 1.5)
+        // why, for those that this step turned down
+        if (t.Step != 0) and (t.Step = by) and (told < 60) and (q.x - p.x > 14) then
+          told += 1
+          c.Text(p.x, q.y + 2, t.What, BAD, self.FView.Shown.Font)
+      if self.FDropped.Checked then
+        for var t in self.Found.Things do
+          if t.Step != 0 then Box_(t)
+      for var t in self.Found.Things do
+        if t.Step = 0 then Box_(t)
+      if self.Picked != nil then Box_(self.Picked)

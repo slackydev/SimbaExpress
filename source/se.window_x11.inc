@@ -348,6 +348,12 @@ begin
   Result := Bx(px, py, px + A.width - 1, py + A.height - 1);
 end;
 
+// the frame is a window of its own here
+function WindowInner(W: TWindowId): TBox;
+begin
+  Result := WindowBounds(W);
+end;
+
 procedure MoveWindowTo(W: TWindowId; const B: TBox);
 begin
   XMoveResizeWindow(X, W, B.X1, B.Y1, B.Width, B.Height);
